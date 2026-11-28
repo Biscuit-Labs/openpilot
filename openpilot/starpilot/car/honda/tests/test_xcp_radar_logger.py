@@ -2434,3 +2434,151 @@ def test_depth2_held_alone_read_goes_out_unwidened_after_the_quiet_window(monkey
   lg._process_dto_locked(b"\xFF" + bytes(range(9, 9 + x[3])), done + 60_000_000)
   assert len(lg._reads_buf) == reads0 + 1 and lg.pipeline_len_mismatch_count == 0
   lg.close()
+
+
+def _write_slot_tla(ram: bytearray, slot: int, cfg: dict) -> None:
+  """Write a 36802TLA 8-byte-header Array B slot (+2 shift on X/Vx/Ax/Y/sentinel/Vy) plus sentinel noise at +16/+26."""
+  base = slot * STRIDE
+  ram[base + 2 : base + 4] = int(cfg["age"]).to_bytes(2, "big")
+  ram[base + 4 : base + 6] = (0x2000).to_bytes(2, "big")
+  ram[base + 6 : base + 8] = int(cfg["sub"]).to_bytes(2, "big")
+  ram[base + 8] = slot
+  # Deliberately populate +16..+17 and +26..+27 so Civic +16/+22 reads would decode corrupted kinematics/vyRel.
+  ram[base + 16 : base + 18] = (0x5A5A).to_bytes(2, "big")
+  ram[base + 18 : base + 20] = int(round(cfg["x"] * 128)).to_bytes(2, "big", signed=True)
+  ram[base + 20 : base + 22] = int(round(cfg["vx"] * 256)).to_bytes(2, "big", signed=True)
+  ram[base + 22 : base + 24] = int(round(cfg["ax"] * 2048)).to_bytes(2, "big", signed=True)
+  ram[base + 24 : base + 26] = int(round(cfg["y"] * 128)).to_bytes(2, "big", signed=True)
+  ram[base + 26 : base + 28] = (0x8000).to_bytes(2, "big")
+  ram[base + 28 : base + 30] = int(round(cfg["vy"] * 256)).to_bytes(2, "big", signed=True)
+  ram[base + 106 : base + 108] = int(cfg["flags"]).to_bytes(2, "big")
+  ram[base + 127] = cfg["qual"]
+  ram[base + 128] = cfg["cls"]
+
+
+def test_crv_tla_8byte_header_and_plus2_kinematic_offsets(monkeypatch, tmp_path):
+  import json
+  rows = _capture_events(monkeypatch)
+  ram = bytearray(NUM_SLOTS * STRIDE)
+  _write_slot_tla(
+    ram,
+    3,
+    {"x": 24.5, "vx": -1.75, "ax": -0.625, "y": -0.375, "vy": 0.125, "flags": 0xE0C0, "sub": 0x0400, "age": 42, "qual": 27, "cls": 85},
+  )
+
+  crv_rec0 = 0x40034CB0
+  for fp in ("HONDA_CRV_5G", "HONDA_CRV_HYBRID"):
+    rows.clear()
+    ui_path = tmp_path / f"{fp}_points.json"
+    assist_path = tmp_path / f"{fp}_assist.json"
+    cp = SimpleNamespace(brand="honda", carFingerprint=fp, flags=int(HondaFlags.BOSCH | HondaFlags.BOSCH_ALT_BRAKE), passive=False)
+    lg = XcpRadarLogger(cp, shm_path=ui_path, assist_shm_path=assist_path, assist_fast_publish=True)
+    assert lg.enabled and lg._rec0 == crv_rec0 and lg._kin_offset == 18 and lg._lat_offset == 24
+    lg.state = "READY"
+    t = 5_000_000_000
+    assert lg.next_can_sends(t) == []
+    t += 600_000_000
+
+    for _ in range(90):
+      sends = lg.next_can_sends(t)
+      if sends:
+        pkt = bytes(sends[0].dat)
+        assert pkt[0] == 0xF4
+        sz = pkt[1]
+        addr = int.from_bytes(pkt[4:8], "big")
+        assert crv_rec0 <= addr < crv_rec0 + NUM_SLOTS * STRIDE
+        off = addr - crv_rec0
+        rep = b"\xFF" + bytes(ram[off : off + sz])
+        lg.observe_can([(t, [(XCP_DTO, rep, XCP_BUS)])], t + 8_000_000, v_ego=15.0)
+      t += 10_000_000
+
+    lg.observe_can([], t + 60_000_000, v_ego=15.0)
+    assert assist_path.exists()
+    assist = json.loads(assist_path.read_text())
+    assert assist["targets"] and abs(assist["targets"][0]["vRel_mps"] - (-1.75)) < 1e-4
+    lg.close()
+    assert not assist_path.exists()
+    assert rows
+    lead = rows[-1]["lead"]
+    assert lead is not None and lead["slot"] == 3
+    assert abs(lead["dRel_m"] - 24.5) < 1e-4
+    assert abs(lead["vRel_mps"] - (-1.75)) < 1e-4
+    assert abs(lead["ax_mps2"] - (-0.625)) < 1e-4
+    assert abs(lead["yRel_m"] - (-0.375)) < 1e-4
+    assert abs(lead["vyRel_mps"] - 0.125) < 1e-4
+
+
+def test_crv_tla_depth2_widens_18_and_24_and_does_not_mutate_civic_globals(monkeypatch):
+  _capture_events(monkeypatch)
+  ram = bytearray(NUM_SLOTS * STRIDE)
+  _write_slot_tla(
+    ram,
+    2,
+    {"x": 45.0, "vx": -1.0, "ax": 0.0, "y": 0.2, "vy": 0.0, "flags": 0xE0C0, "sub": 0x0400, "age": 30, "qual": 20, "cls": 80},
+  )
+  _write_slot_tla(
+    ram,
+    5,
+    {"x": 20.0, "vx": -2.0, "ax": -0.5, "y": 1.5, "vy": -1.0, "flags": 0xE0C0, "sub": 0x0000, "age": 30, "qual": 20, "cls": 80},
+  )
+  _write_slot_tla(
+    ram,
+    6,
+    {"x": 30.0, "vx": -1.5, "ax": -0.25, "y": -1.75, "vy": 0.5, "flags": 0xE0C0, "sub": 0x0000, "age": 30, "qual": 20, "cls": 80},
+  )
+  crv_rec0 = 0x40034CB0
+  cp_crv = SimpleNamespace(brand="honda", carFingerprint="HONDA_CRV_5G", flags=int(HondaFlags.BOSCH), passive=False)
+  lg = XcpRadarLogger(cp_crv, pipeline_depth=2)
+  lg.state = "READY"
+  lg.last_v_ego = 18.0
+  assert (lg._wayb_t1_base, lg._wayb_out18_base, lg._wayb_p_base) == (0x40030818, 0x40034358, 0x40039834)
+  assert (xcp_mod.ARRAY_B_BASE, xcp_mod.REC0) == (0x400371A4, 0x400371B4)
+
+  t0 = 20_000_000_000
+  for s in (2, 5, 6):
+    rec = lg.slot_cache[s]
+    rec.update({
+      "X_raw": int.from_bytes(ram[s * STRIDE + 18 : s * STRIDE + 20], "big", signed=True),
+      "Vx_raw": int.from_bytes(ram[s * STRIDE + 20 : s * STRIDE + 22], "big", signed=True),
+      "Ax_raw": int.from_bytes(ram[s * STRIDE + 22 : s * STRIDE + 24], "big", signed=True),
+      "Y_raw": int.from_bytes(ram[s * STRIDE + 24 : s * STRIDE + 26], "big", signed=True),
+      "Vy_raw": int.from_bytes(ram[s * STRIDE + 28 : s * STRIDE + 30], "big", signed=True),
+      "age": 30, "flags": 0xE0C0, "subflags": 0x0000,
+      "flags_updated_ns": t0, "age_updated_ns": t0,
+      "lat_updated_ns": t0 - (300_000_000 if s == 6 else 0),
+      "kin_updated_ns": t0 - (300_000_000 if s == 5 else 0),
+      "qual_updated_ns": t0,
+    })
+    lg.active_slots[s] = rec
+  lg._op_lead_slot = 2
+  lg._last_probe_seq = lg._read_seq
+  lg._tx_armed, lg._tx_armed_ns = True, 0
+
+  pkts = lg._build_ctos_locked(t0)
+  assert len(pkts) == 2 and lg._outstanding_count_locked() == 2
+  assert lg.pipeline_widened_count == 1
+  head = lg.in_flight
+  tail = lg._inflight_tail[0]
+  assert head is not None and tail is not None
+  assert (head[1], head[2], tail[1], tail[2]) == (5, 18, 6, 24)
+  addr2 = int.from_bytes(pkts[1][4:8], "big")
+  assert pkts[1][1] == 7 and addr2 == crv_rec0 + STRIDE * 6 + 23
+
+  # Corrupt pre-seed values slightly so we verify replies decode exact TLA bytes (+18 and +24, byte-1 stripped).
+  lg.slot_cache[5]["X_raw"] = 0
+  lg.slot_cache[6]["Y_raw"] = 0
+  for pkt in pkts:
+    sz = pkt[1]
+    off = int.from_bytes(pkt[4:8], "big") - crv_rec0
+    lg._process_dto_locked(b"\xFF" + bytes(ram[off : off + sz]), t0 + 10_000_000)
+  assert lg.pipeline_len_mismatch_count == 0
+  assert lg.slot_cache[5]["X_raw"] == int(round(20.0 * 128))
+  assert lg.slot_cache[6]["Y_raw"] == int(round(-1.75 * 128))
+  assert lg.slot_cache[6]["Vy_raw"] == int(round(0.5 * 256))
+  lg.close()
+
+  # Constructing a default Civic logger in the same process still uses Civic 16-byte-header layout.
+  cp_civic = SimpleNamespace(brand="honda", carFingerprint="HONDA_CIVIC_BOSCH", flags=int(HondaFlags.BOSCH), passive=False)
+  lg_civic = XcpRadarLogger(cp_civic)
+  assert (lg_civic._array_b_base, lg_civic._rec0, lg_civic._kin_offset, lg_civic._lat_offset) == (0x400371A4, 0x400371B4, 16, 22)
+  lg_civic.close()

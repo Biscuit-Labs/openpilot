@@ -122,6 +122,40 @@ void can_send_thread(std::vector<Panda *> pandas, bool fake_send) {
   }
 }
 
+// Honda Bosch-A XCP radar read frames. Separate service/thread so the diagnostic reads never share the
+// control sendcan queue and are gated independently by the panda honda.h XCP carve-out (addr 0x1EC00079, bus 1).
+void xcp_can_send_thread(std::vector<Panda *> pandas, bool fake_send) {
+  util::set_thread_name("pandad_xcp_send");
+
+  AlignedBuffer aligned_buf;
+  std::unique_ptr<SubSocket> subscriber(SubSocket::create("xcpSendcan", false, services.at("xcpSendcan").queue_size));
+  assert(subscriber != NULL);
+  subscriber->setTimeout(100);
+
+  // run as fast as messages come in
+  while (!do_exit && check_all_connected(pandas)) {
+    std::unique_ptr<Message> msg(subscriber->receive());
+    if (!msg) {
+      continue;
+    }
+
+    capnp::FlatArrayMessageReader cmsg(aligned_buf.align(msg.get()));
+    cereal::Event::Reader event = cmsg.getRoot<cereal::Event>();
+    if (!event.isXcpSendcan()) {
+      continue;
+    }
+
+    // Don't send if older than 1 second
+    if ((nanos_since_boot() - event.getLogMonoTime() < 1e9) && !fake_send) {
+      for (const auto& panda : pandas) {
+        panda->can_send(event.getXcpSendcan());
+      }
+    } else {
+      LOGE("xcpSendcan too old to send: %" PRIu64 ", %" PRIu64, nanos_since_boot(), event.getLogMonoTime());
+    }
+  }
+}
+
 void can_recv(std::vector<Panda *> &pandas, PubMaster *pm) {
   static std::vector<can_frame> raw_can_data;
   {
@@ -455,6 +489,7 @@ void pandad_run(std::vector<Panda *> &pandas) {
 
   // Start helper thread for event-driven sendcan.
   std::thread send_thread(can_send_thread, pandas, fake_send);
+  std::thread xcp_send_thread(xcp_can_send_thread, pandas, fake_send);
   hwmon_power.store(0);
   std::thread hardware_thread;
   if (Hardware::get_device_type() == cereal::InitData::DeviceType::TICI) {
@@ -592,6 +627,7 @@ void pandad_run(std::vector<Panda *> &pandas) {
   }
 
   send_thread.join();
+  xcp_send_thread.join();
   if (hardware_thread.joinable()) hardware_thread.join();
 }
 

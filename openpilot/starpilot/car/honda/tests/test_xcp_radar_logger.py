@@ -296,13 +296,34 @@ def test_ui_shm_snapshot_filters_roadside_stationary_clutter_and_unlinks(tmp_pat
   cp = SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False)
   logger = XcpRadarLogger(cp, shm_path=shm_path)
   targets = [
-    {"dRel_m": 20.0, "yRel_m": 3.5, "vRel_mps": -15.0, "vyRel_mps": 0.0, "age": 10, "ghost": False, "lat_updated_ns": 5_000_000_000, "kin_updated_ns": 5_000_000_000},   # stationary off-path clutter -> excluded
-    {"dRel_m": 15.0, "yRel_m": 0.5, "vRel_mps": -15.0, "vyRel_mps": 0.0, "age": 10, "ghost": False, "lat_updated_ns": 5_000_000_000, "kin_updated_ns": 5_000_000_000},   # stationary in-path -> included
-    {"dRel_m": 45.0, "yRel_m": -3.2, "vRel_mps": -2.0, "vyRel_mps": 1.0, "age": 10, "ghost": False, "lat_updated_ns": 4_900_000_000, "kin_updated_ns": 4_950_000_000},   # moving + time-aligned -> (44.9, -3.1)
-    {"dRel_m": 30.0, "yRel_m": 0.0, "vRel_mps": 0.0, "vyRel_mps": 0.0, "age": 10, "ghost": False, "lat_updated_ns": 0, "kin_updated_ns": 5_000_000_000},               # uninitialized Y -> excluded
-    {"dRel_m": 35.0, "yRel_m": -3.0, "vRel_mps": 0.0, "vyRel_mps": 0.0, "age": 10, "ghost": True, "lat_updated_ns": 5_000_000_000, "kin_updated_ns": 5_000_000_000},     # ghost -> excluded
-    {"dRel_m": 40.0, "yRel_m": -3.0, "vRel_mps": 0.0, "vyRel_mps": 0.0, "age": 2, "ghost": False, "lat_updated_ns": 5_000_000_000, "kin_updated_ns": 5_000_000_000},     # newborn age<3 -> excluded
-    {"dRel_m": -4.0, "yRel_m": 0.0, "vRel_mps": 0.0, "vyRel_mps": 0.0, "age": 10, "ghost": False, "lat_updated_ns": 5_000_000_000, "kin_updated_ns": 5_000_000_000},      # behind bumper -> excluded
+    {  # stationary off-path clutter -> excluded
+      "dRel_m": 20.0, "yRel_m": 3.5, "vRel_mps": -15.0, "vyRel_mps": 0.0, "age": 10, "ghost": False,
+      "lat_updated_ns": 5_000_000_000, "kin_updated_ns": 5_000_000_000,
+    },
+    {  # stationary in-path -> included
+      "dRel_m": 15.0, "yRel_m": 0.5, "vRel_mps": -15.0, "vyRel_mps": 0.0, "age": 10, "ghost": False,
+      "lat_updated_ns": 5_000_000_000, "kin_updated_ns": 5_000_000_000,
+    },
+    {  # moving + time-aligned -> (44.9, -3.1)
+      "dRel_m": 45.0, "yRel_m": -3.2, "vRel_mps": -2.0, "vyRel_mps": 1.0, "age": 10, "ghost": False,
+      "lat_updated_ns": 4_900_000_000, "kin_updated_ns": 4_950_000_000,
+    },
+    {  # uninitialized Y -> excluded
+      "dRel_m": 30.0, "yRel_m": 0.0, "vRel_mps": 0.0, "vyRel_mps": 0.0, "age": 10, "ghost": False,
+      "lat_updated_ns": 0, "kin_updated_ns": 5_000_000_000,
+    },
+    {  # ghost -> excluded
+      "dRel_m": 35.0, "yRel_m": -3.0, "vRel_mps": 0.0, "vyRel_mps": 0.0, "age": 10, "ghost": True,
+      "lat_updated_ns": 5_000_000_000, "kin_updated_ns": 5_000_000_000,
+    },
+    {  # newborn age<3 -> excluded
+      "dRel_m": 40.0, "yRel_m": -3.0, "vRel_mps": 0.0, "vyRel_mps": 0.0, "age": 2, "ghost": False,
+      "lat_updated_ns": 5_000_000_000, "kin_updated_ns": 5_000_000_000,
+    },
+    {  # behind bumper -> excluded
+      "dRel_m": -4.0, "yRel_m": 0.0, "vRel_mps": 0.0, "vyRel_mps": 0.0, "age": 10, "ghost": False,
+      "lat_updated_ns": 5_000_000_000, "kin_updated_ns": 5_000_000_000,
+    },
   ]
   logger._write_ui_snapshot(5_000_000_000, 15.0, targets)
   data = json.loads(shm_path.read_text())
@@ -875,6 +896,7 @@ def test_wayb_1hz_out18_scan_locks_inlane_lead_slot_and_releases_on_change(monke
     t += 20_000_000
 
   wb_rel = rows[-1].get("wayb_probe")
+  assert wb_rel is not None
   assert wb_rel["lead_slot"] is None
   assert wb_rel["lead_cam_id"] is None
   assert wb_rel["slot_source"] == "idle0"
@@ -1704,7 +1726,7 @@ def test_20hz_grid_gate_with_jittered_ticks(monkeypatch):
     logger.observe_can([], now, v_ego=15.0)
   times = [kw["mono_ns"] for n, kw in rows if n == "xcp_array_b_20hz"]
   assert abs(len(times) - 200) <= 2
-  gaps = [b - a for a, b in zip(times, times[1:])]
+  gaps = [b - a for a, b in zip(times, times[1:], strict=False)]
   # ticks 10 ms +-3 ms jitter can be 16 ms apart, so a grid fire can land 16 ms late; floor is ~34 ms
   assert min(gaps) >= 30_000_000
   logger.close()
@@ -1724,7 +1746,7 @@ def test_20hz_grid_stall_does_not_burst(monkeypatch):
   assert len(evs) - n0 == len(after)
   assert after[0] == t1  # one event right after the stall
   assert 5 <= len(after) <= 7  # 300 ms -> ~6 events, no catch-up burst
-  assert min(b - a for a, b in zip(after, after[1:])) >= 40_000_000
+  assert min(b - a for a, b in zip(after, after[1:], strict=False)) >= 40_000_000
   logger.close()
 
 
@@ -1770,7 +1792,7 @@ def test_xcp_reads_overflow_counts_dropped(monkeypatch):
   t += 1_000_000_000
   with logger._lock:
     logger._next_reads_flush_ns = t + 250_000_000
-  for i in range(xcp_mod.READS_BUF_MAX + 5):
+  for _i in range(xcp_mod.READS_BUF_MAX + 5):
     with logger._lock:
       logger.in_flight = ("F4", 4, 16, 6, t)
     logger.observe_can([(t, [(XCP_DTO, b"\xFF" + bytes(6), XCP_BUS)])], t + 1_000_000, v_ego=15.0)
@@ -1946,6 +1968,7 @@ def test_build_cto_skips_lead_urgent_ranking_when_wayb_off_and_keeps_read_order(
   logger._read_seq -= 1
   pkt = logger._build_next_cto_locked(t0)
   assert calls == []
+  assert expected is not None
   slot, off, size = expected
   assert logger.in_flight[:4] == ("F4", slot, off, size)
   assert pkt == bytes([0xF4, size, 0x00, 0x00]) + (xcp_mod.REC0 + xcp_mod.STRIDE * slot + off).to_bytes(4, "big")
@@ -2263,9 +2286,11 @@ def _pipe_sim(fault=None, fault_at=200, pad8=False, depth=2, ms=2500, nslots=3):
   """1 ms ticks against a fake radar that answers every 10 ms in send order. Returns (logger, wrong, same_size_pairs).
   wrong = accepted reads whose stored (slot, offset, size, bytes) differ from what the radar RAM holds there."""
   ram = bytearray(NUM_SLOTS * STRIDE)
-  cfgs = {2: dict(x=45.0, vx=-1.0, ax=0.0, y=0.2, vy=0.0, flags=0xE0C0, sub=0x0400, age=40, qual=25, cls=82),
-          5: dict(x=20.0, vx=-2.0, ax=-0.5, y=1.6, vy=-1.0, flags=0xE0C0, sub=0, age=20, qual=22, cls=70),
-          13: dict(x=30.0, vx=-0.5, ax=0.0, y=-3.0, vy=0.1, flags=0xE0C0, sub=0, age=30, qual=24, cls=75)}
+  cfgs = {
+    2: {"x": 45.0, "vx": -1.0, "ax": 0.0, "y": 0.2, "vy": 0.0, "flags": 0xE0C0, "sub": 0x0400, "age": 40, "qual": 25, "cls": 82},
+    5: {"x": 20.0, "vx": -2.0, "ax": -0.5, "y": 1.6, "vy": -1.0, "flags": 0xE0C0, "sub": 0, "age": 20, "qual": 22, "cls": 70},
+    13: {"x": 30.0, "vx": -0.5, "ax": 0.0, "y": -3.0, "vy": 0.1, "flags": 0xE0C0, "sub": 0, "age": 30, "qual": 24, "cls": 75},
+  }
   for s in list(cfgs)[:nslots]:
     _write_slot(ram, s, cfgs[s])
   lg = XcpRadarLogger(SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False), pipeline_depth=depth)
@@ -2281,12 +2306,13 @@ def _pipe_sim(fault=None, fault_at=200, pad8=False, depth=2, ms=2500, nslots=3):
         if pad8:
           payload = payload.ljust(8, b"\x00")
         if fault == "dup" and state == "armed":  # state-2 style: this CTO's reply is the previous one again
+          assert last is not None
           state, (addr, size, payload) = "done", last
         elif fault == "dup" and state is None and i >= fault_at:
           state = "armed"
         last = (addr, size, payload)
         lg._process_dto_locked(payload, t)
-        for kind, _, _, slot, offset, rsize, hexs in lg._reads_buf:
+        for _kind, _, _, slot, offset, rsize, hexs in lg._reads_buf:
           accepted += 1
           a = REC0 + STRIDE * slot + offset
           wrong += hexs != bytes(ram[a - REC0:a - REC0 + rsize]).hex()
@@ -2331,8 +2357,8 @@ def test_depth2_three_consecutive_mismatches_fall_back_to_depth1_and_reads_resum
 def test_depth2_accepted_reply_resets_the_mismatch_streak():
   lg, seed, t0 = _protect_logger(__import__("pytest").MonkeyPatch())
   lg._pipeline_depth = 2
-  for n in range(5):  # mismatch, mismatch, good reply, repeat: never 3 in a row
-    for k in range(2):
+  for _n in range(5):  # mismatch, mismatch, good reply, repeat: never 3 in a row
+    for _k in range(2):
       lg._arm_outstanding_locked(("F4", 5, 16, 6, t0))
       lg._process_dto_locked(b"\xFF\x00", t0 + 1)
     lg._arm_outstanding_locked(("F4", 5, 16, 6, t0))

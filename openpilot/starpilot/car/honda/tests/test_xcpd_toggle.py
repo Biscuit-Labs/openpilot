@@ -50,8 +50,10 @@ def test_rows_and_apply(tmp_path):
   assert row.choices == ("Off", "On") and row.available
 
   def request(value, **kw):
-    base = dict(key=KEY, value=value, expected=None, dependencies=(), related_source=None, display_unit=None,
-                direction=0, capability=row.capability, vehicle_fingerprint=row.vehicle_fingerprint)
+    base = {
+      "key": KEY, "value": value, "expected": None, "dependencies": (), "related_source": None, "display_unit": None,
+      "direction": 0, "capability": row.capability, "vehicle_fingerprint": row.vehicle_fingerprint,
+    }
     base.update(kw)
     return SimpleNamespace(**base)
 

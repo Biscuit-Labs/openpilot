@@ -5,7 +5,6 @@ import os
 import subprocess
 import sys
 import threading
-from pathlib import Path
 from types import SimpleNamespace
 
 from opendbc.car.honda.values import HondaFlags
@@ -163,16 +162,16 @@ def test_xcpd_disabled_by_param_exits_without_pubmaster():
 
 
 def test_xcpd_non_bosch_a_sends_zero_frames():
-  for kwargs in (
-    {"brand": "toyota", "flags": 0},
-    {"flags": int(HondaFlags.BOSCH | HondaFlags.BOSCH_RADARLESS)},
-    {"flags": int(HondaFlags.BOSCH | HondaFlags.BOSCH_CANFD)},
-    {"flags": int(HondaFlags.BOSCH), "passive": True},
+  for cp_bytes in (
+    _bosch_a_cp_bytes(brand="toyota", flags=0),
+    _bosch_a_cp_bytes(flags=int(HondaFlags.BOSCH | HondaFlags.BOSCH_RADARLESS)),
+    _bosch_a_cp_bytes(flags=int(HondaFlags.BOSCH | HondaFlags.BOSCH_CANFD)),
+    _bosch_a_cp_bytes(flags=int(HondaFlags.BOSCH), passive=True),
   ):
     stop = threading.Event()
     msg_mod = _ScriptedMessaging(bytearray(NUM_SLOTS * STRIDE), stop, [1_000_000_000])
     msg_mod.car_state_queue.append(SimpleNamespace(carState=SimpleNamespace(vEgo=0.0)))
-    params = _FakeParams({"AlphaHondaXcpDaemon": True, "CarParams": _bosch_a_cp_bytes(**kwargs)})
+    params = _FakeParams({"AlphaHondaXcpDaemon": True, "CarParams": cp_bytes})
     run_xcpd(
       params=params,
       messaging_mod=msg_mod,

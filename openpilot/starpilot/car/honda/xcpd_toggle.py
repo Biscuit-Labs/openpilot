@@ -6,7 +6,7 @@ KEY = "AlphaHondaXcpDaemon"
 LABEL = "Alpha: XCP Radar Reader (Bosch-A)"
 REASON = (
   "Reads extra radar data over XCP in its own process. Off = no XCP reads. Logging only unless XCP Radar Lag Removal "
-  "is also on; Lag Removal needs this on. Applies on the next drive."
+  + "is also on; Lag Removal needs this on. Applies on the next drive."
 )
 
 

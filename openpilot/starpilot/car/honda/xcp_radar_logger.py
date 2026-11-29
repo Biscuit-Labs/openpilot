@@ -412,7 +412,7 @@ class XcpRadarLogger:
     if sender_lock_path is _DEFAULT_SENDER_LOCK_PATH:
       resolved_lock_path = _default_sender_lock_path() if self._pm is not None else None
     else:
-      resolved_lock_path = Path(sender_lock_path) if sender_lock_path is not None else None
+      resolved_lock_path = Path(sender_lock_path) if isinstance(sender_lock_path, (str, Path)) else None
     self._wayb_probe_enabled = WAYB_PROBE_ENABLED and bool(probe_wayb if probe_wayb is not None else (pm is not None))
     self._wayb_queue: deque[tuple[str, int, int]] = deque()
     self._wayb_last_round_ns = 0
@@ -427,7 +427,7 @@ class XcpRadarLogger:
     if assist_shm_path is _DEFAULT_ASSIST_SHM_PATH:
       self._assist_shm_path = XCP_ASSIST_SHM_PATH if shm_path is XCP_UI_SHM_PATH else None
     else:
-      self._assist_shm_path = Path(assist_shm_path) if assist_shm_path is not None else None
+      self._assist_shm_path = Path(assist_shm_path) if isinstance(assist_shm_path, (str, Path)) else None
 
     self._tx_armed = False
     self._tx_armed_ns = 0
@@ -769,7 +769,7 @@ class XcpRadarLogger:
     elif cmd_type == "WAYB":
       if len(data) >= 1 + size:
         self._record_read_locked(1, now_ns, max(0, now_ns - sent_ns), slot, offset, size, bytes(data[1 : 1 + size]).hex())
-      self._handle_wayb_reply_locked(slot, size, data, now_ns)
+      self._handle_wayb_reply_locked(str(slot), size, data, now_ns)
     # Pipelining: promote the next outstanding request to head. No-op at depth 1 (tail is empty).
     if self.in_flight is None and self._inflight_tail:
       self.in_flight = self._inflight_tail.popleft()
@@ -1867,19 +1867,19 @@ class XcpRadarLogger:
         lead["lead_source"] = "xcp_fallback"
       else:
         lead = None
-    event_kwargs = dict(
-      mono_ns=now_ns,
-      v_ego=round(v_ego, 3),
-      lead=lead,
-      targets=targets,
-      op_tracks=op_tracks,
-      consecutive_f4_timeouts=consecutive_f4_timeouts,
-      f4_timeouts=f4_timeouts,
-      wayb_timeouts=wayb_timeouts,
-      handshake_timeouts=handshake_timeouts,
-      drain_discards=drain_discards,
-      debug=True,
-    )
+    event_kwargs: dict[str, object] = {
+      "mono_ns": now_ns,
+      "v_ego": round(v_ego, 3),
+      "lead": lead,
+      "targets": targets,
+      "op_tracks": op_tracks,
+      "consecutive_f4_timeouts": consecutive_f4_timeouts,
+      "f4_timeouts": f4_timeouts,
+      "wayb_timeouts": wayb_timeouts,
+      "handshake_timeouts": handshake_timeouts,
+      "drain_discards": drain_discards,
+      "debug": True,
+    }
     if wayb_probe is not None:
       event_kwargs["wayb_probe"] = wayb_probe
     cloudlog.event("xcp_array_b_20hz", **event_kwargs)

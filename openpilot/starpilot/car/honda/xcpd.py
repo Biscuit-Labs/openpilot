@@ -17,6 +17,7 @@ from openpilot.starpilot.car.honda.xcp_radar_logger import (
   XCP_UI_SHM_PATH,
   XcpRadarLogger,
 )
+from openpilot.starpilot.car.honda.xcp_tx_channel import XcpTxSender
 
 PARAM_KEY = "AlphaHondaXcpDaemon"
 
@@ -42,6 +43,7 @@ def run_xcpd(
   assist_shm_path: Path | None | object = _DEFAULT_ASSIST_SHM_PATH,
   exit_if_disabled: bool = False,
   poll_sleep_s: float = 0.05,
+  sender=None,
 ) -> None:
   params = params if params is not None else Params()
   messaging_mod = messaging_mod if messaging_mod is not None else default_messaging
@@ -76,13 +78,12 @@ def run_xcpd(
   with car.CarParams.from_bytes(cp_bytes) as CP_reader:
     CP = CP_reader.as_builder()
 
-  pm = messaging_mod.PubMaster(["xcpSendcan"])
+  sender = sender if sender is not None else XcpTxSender()
   logger = XcpRadarLogger(
     CP,
     pipeline_depth=2,
-    pm=pm,
+    sender=sender,
     params=params,
-    send_topic="xcpSendcan",
     use_io_thread=False,
     sender_lock_path=sender_lock_path,
     shm_path=shm_path,
@@ -118,6 +119,8 @@ def run_xcpd(
       del can_sock
   finally:
     logger.close()
+    if hasattr(sender, "close"):
+      sender.close()
 
 
 def main() -> None:

@@ -325,9 +325,8 @@ class XcpRadarLogger:
     CP,
     *,
     send_lock: threading.Lock | None = None,
-    pm=None,
+    sender=None,
     params=None,
-    send_topic: str = "sendcan",
     use_io_thread: bool | None = None,
     sender_lock_path: Path | None | object = _DEFAULT_SENDER_LOCK_PATH,
     shm_path: Path | None = XCP_UI_SHM_PATH,
@@ -406,14 +405,13 @@ class XcpRadarLogger:
 
     self._lock = threading.RLock()
     self._send_lock = send_lock
-    self._pm = pm
-    self._send_topic = send_topic
+    self._sender = sender
     self._sender_lock_fd: int | None = None
     if sender_lock_path is _DEFAULT_SENDER_LOCK_PATH:
-      resolved_lock_path = _default_sender_lock_path() if self._pm is not None else None
+      resolved_lock_path = _default_sender_lock_path() if self._sender is not None else None
     else:
       resolved_lock_path = Path(sender_lock_path) if isinstance(sender_lock_path, (str, Path)) else None
-    self._wayb_probe_enabled = WAYB_PROBE_ENABLED and bool(probe_wayb if probe_wayb is not None else (pm is not None))
+    self._wayb_probe_enabled = WAYB_PROBE_ENABLED and bool(probe_wayb if probe_wayb is not None else (sender is not None))
     self._wayb_queue: deque[tuple[str, int, int]] = deque()
     self._wayb_last_round_ns = 0
     self._wayb_t1_base = layout.wayb_t1_base
@@ -457,7 +455,7 @@ class XcpRadarLogger:
         self.enabled = True
         self.state = "NEED_CONNECT"
         atexit.register(self.close)
-        want_io_thread = (self._pm is not None) if use_io_thread is None else (bool(use_io_thread) and self._pm is not None)
+        want_io_thread = (self._sender is not None) if use_io_thread is None else (bool(use_io_thread) and self._sender is not None)
         if want_io_thread:
           self._use_io_thread = True
           self._io_thread = threading.Thread(target=self._io_loop, name="xcp_radar_io", daemon=True)
@@ -1582,16 +1580,14 @@ class XcpRadarLogger:
     return _done(("F4", slot, offset, size, now_ns), pkt)
 
   def _send_cto(self, pkt: bytes) -> None:
-    if self._pm is None:
+    if self._sender is None:
       return
-    from openpilot.selfdrive.pandad import can_list_to_can_capnp
-
-    frame = can_list_to_can_capnp([(XCP_CTO, pkt, XCP_BUS)], msgtype=self._send_topic, valid=True)
+    # The sender is non-fatal by contract (returns False on failure); pandad forwards each frame to the panda.
     if self._send_lock is not None:
       with self._send_lock:
-        self._pm.send(self._send_topic, frame)
+        self._sender.send(XCP_CTO, pkt, XCP_BUS)
     else:
-      self._pm.send(self._send_topic, frame)
+      self._sender.send(XCP_CTO, pkt, XCP_BUS)
 
   def arm_tx(self, now_ns: int | None = None) -> None:
     if not self.enabled:

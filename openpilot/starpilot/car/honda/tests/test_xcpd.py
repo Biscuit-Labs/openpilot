@@ -9,11 +9,9 @@ from types import SimpleNamespace
 
 from opendbc.car.honda.values import HondaFlags
 from opendbc.car.structs import car
-from openpilot.cereal import log
-from openpilot.cereal.services import QueueSize, SERVICE_LIST
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
-from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
+from openpilot.selfdrive.pandad import can_list_to_can_capnp
 import openpilot.starpilot.car.honda.xcp_radar_logger as xcp_mod
 from openpilot.starpilot.car.honda.xcp_radar_logger import NUM_SLOTS, REC0, STRIDE, XCP_BUS, XCP_CTO, XCP_DTO, XcpRadarLogger
 from openpilot.starpilot.car.honda.tests.test_xcp_radar_logger import _write_slot
@@ -48,16 +46,21 @@ class _FakeSock:
     self.topic = topic
 
 
-class _FakePM:
-  def __init__(self, topics: list[str], on_send=None) -> None:
-    self.topics = list(topics)
-    self.sent: list[tuple[str, bytes]] = []
+class _FakeSender:
+  """Stands in for XcpTxSender: records (addr, data, bus) and optionally answers like the radar."""
+
+  def __init__(self, on_send=None) -> None:
+    self.sent: list[tuple[int, bytes, int]] = []
     self._on_send = on_send
 
-  def send(self, topic: str, dat: bytes) -> None:
-    self.sent.append((topic, dat))
+  def send(self, addr: int, data: bytes, bus: int) -> bool:
+    self.sent.append((addr, bytes(data), bus))
     if self._on_send is not None:
-      self._on_send(topic, dat)
+      self._on_send(addr, bytes(data), bus)
+    return True
+
+  def close(self) -> None:
+    pass
 
 
 class _ScriptedMessaging:
@@ -68,8 +71,7 @@ class _ScriptedMessaging:
     self.stop_event = stop_event
     self.clock = clock
     self.max_cycles = max_cycles
-    self.pm: _FakePM | None = None
-    self.pm_creations: list[list[str]] = []
+    self.sender = _FakeSender(on_send=self._handle_tx)
     self.car_state_queue: list[object] = []
     self.radar_tracks_queue: list[object] = []
     self.can_queue: list[bytes] = []
@@ -86,40 +88,31 @@ class _ScriptedMessaging:
       return self.radar_tracks_queue.pop(0)
     return None
 
-  def PubMaster(self, topics: list[str]) -> _FakePM:
-    self.pm_creations.append(list(topics))
-    self.pm = _FakePM(topics, on_send=self._handle_tx)
-    return self.pm
-
-  def _handle_tx(self, topic: str, raw: bytes) -> None:
-    assert topic == "xcpSendcan"
-    decoded = can_capnp_to_list([raw], msgtype="xcpSendcan")
-    _, frames = decoded[0]
-    for addr, dat, bus in frames:
-      assert bus == XCP_BUS and addr == XCP_CTO
-      pkt = bytes(dat)
-      cmd = pkt[0]
-      if cmd == 0xFF:
-        reply = b"\xFF\x00" + bytes(6)
-      elif cmd == 0xFD:
-        reply = b"\xFF\x00\x04" + bytes(5)
-      elif cmd == 0xF8:
-        reply = b"\xFF\x04\x12\x34\x56\x78" + bytes(2)
-      elif cmd == 0xF7:
-        self._unlocked = True
-        reply = b"\xFF" + bytes(7)
-      elif cmd == 0xF4:
-        sz = pkt[1]
-        mem_addr = int.from_bytes(pkt[4:8], "big")
-        if REC0 <= mem_addr < REC0 + NUM_SLOTS * STRIDE:
-          off = mem_addr - REC0
-          reply = b"\xFF" + bytes(self.ram[off : off + sz])
-        else:
-          reply = b"\xFF" + bytes(sz)
+  def _handle_tx(self, addr: int, dat: bytes, bus: int) -> None:
+    assert bus == XCP_BUS and addr == XCP_CTO
+    pkt = bytes(dat)
+    cmd = pkt[0]
+    if cmd == 0xFF:
+      reply = b"\xFF\x00" + bytes(6)
+    elif cmd == 0xFD:
+      reply = b"\xFF\x00\x04" + bytes(5)
+    elif cmd == 0xF8:
+      reply = b"\xFF\x04\x12\x34\x56\x78" + bytes(2)
+    elif cmd == 0xF7:
+      self._unlocked = True
+      reply = b"\xFF" + bytes(7)
+    elif cmd == 0xF4:
+      sz = pkt[1]
+      mem_addr = int.from_bytes(pkt[4:8], "big")
+      if REC0 <= mem_addr < REC0 + NUM_SLOTS * STRIDE:
+        off = mem_addr - REC0
+        reply = b"\xFF" + bytes(self.ram[off : off + sz])
       else:
-        raise AssertionError(f"Unexpected CTO cmd {cmd:#x}")
-      can_raw = can_list_to_can_capnp([(XCP_DTO, reply, XCP_BUS)], msgtype="can", valid=True)
-      self.can_queue.append(can_raw)
+        reply = b"\xFF" + bytes(sz)
+    else:
+      raise AssertionError(f"Unexpected CTO cmd {cmd:#x}")
+    can_raw = can_list_to_can_capnp([(XCP_DTO, reply, XCP_BUS)], msgtype="can", valid=True)
+    self.can_queue.append(can_raw)
 
   def drain_sock_raw(self, sock: _FakeSock, wait_for_one: bool = False) -> list[bytes]:
     assert sock.topic == "can"
@@ -136,28 +129,13 @@ class _ScriptedMessaging:
     return out
 
 
-def test_xcp_sendcan_schema_and_service_list():
-  assert "xcpSendcan" in log.Event.schema.union_fields
-  svc = SERVICE_LIST["xcpSendcan"]
-  assert svc.should_log is True
-  assert svc.frequency == 100.0
-  assert svc.decimation is None
-  assert svc.queue_size == QueueSize.SMALL
-
-  pkt = b"\xFF\x00" + bytes(6)
-  raw = can_list_to_can_capnp([(XCP_CTO, pkt, XCP_BUS)], msgtype="xcpSendcan", valid=True)
-  decoded = can_capnp_to_list([raw], msgtype="xcpSendcan")
-  assert len(decoded) == 1
-  _, frames = decoded[0]
-  assert frames == [(XCP_CTO, pkt, XCP_BUS)]
-
-
 def test_xcpd_disabled_by_param_exits_without_pubmaster():
   stop = threading.Event()
   msg_mod = _ScriptedMessaging(bytearray(NUM_SLOTS * STRIDE), stop, [1_000_000_000])
   params = _FakeParams({"AlphaHondaXcpDaemon": False, "CarParams": _bosch_a_cp_bytes()})
-  run_xcpd(params=params, messaging_mod=msg_mod, stop_event=stop, sender_lock_path=None, shm_path=None, assist_shm_path=None)
-  assert msg_mod.pm_creations == []
+  run_xcpd(params=params, messaging_mod=msg_mod, stop_event=stop, sender_lock_path=None, shm_path=None, assist_shm_path=None,
+           sender=msg_mod.sender)
+  assert msg_mod.sender.sent == []
   assert msg_mod.drain_calls == 0
 
 
@@ -180,9 +158,9 @@ def test_xcpd_non_bosch_a_sends_zero_frames():
       shm_path=None,
       assist_shm_path=None,
       exit_if_disabled=True,
+      sender=msg_mod.sender,
     )
-    assert msg_mod.pm_creations == [["xcpSendcan"]]
-    assert msg_mod.pm is not None and msg_mod.pm.sent == []
+    assert msg_mod.sender.sent == []
     assert msg_mod.drain_calls == 0
 
 
@@ -200,8 +178,9 @@ def test_xcpd_startup_interlock_waits_for_carparams_and_carstate():
     shm_path=None,
     assist_shm_path=None,
     poll_sleep_s=0.01,
+    sender=msg_mod.sender,
   )
-  assert msg_mod.pm_creations == []
+  assert msg_mod.sender.sent == []
 
   # Scenario B: carState arrives first, CarParams appears only on 4th poll -> no PubMaster before CarParams
   stop2 = threading.Event()
@@ -230,16 +209,16 @@ def test_xcpd_startup_interlock_waits_for_carparams_and_carstate():
     shm_path=None,
     assist_shm_path=None,
     poll_sleep_s=0.002,
+    sender=msg_mod2.sender,
   )
   assert d_params.calls >= 4
-  assert msg_mod2.pm_creations == [["xcpSendcan"]]
-  assert len(msg_mod2.pm.sent) >= 1
-  # First frame must be CONNECT on xcpSendcan
-  _, frames0 = can_capnp_to_list([msg_mod2.pm.sent[0][1]], msgtype="xcpSendcan")[0]
-  assert frames0[0][0] == XCP_CTO and bytes(frames0[0][1])[:2] == b"\xFF\x00"
+  assert len(msg_mod2.sender.sent) >= 1
+  # First frame must be CONNECT to the XCP CTO id on the XCP bus
+  addr0, data0, bus0 = msg_mod2.sender.sent[0]
+  assert addr0 == XCP_CTO and bus0 == XCP_BUS and data0[:2] == b"\xFF\x00"
 
 
-def test_xcpd_emits_only_xcp_sendcan_and_logs_reads(monkeypatch, tmp_path):
+def test_xcpd_sends_only_xcp_cto_frames_and_logs_reads(monkeypatch, tmp_path):
   events: list[tuple[str, dict]] = []
   monkeypatch.setattr(xcp_mod.cloudlog, "event", lambda name, **kw: events.append((name, kw)))
 
@@ -274,13 +253,13 @@ def test_xcpd_emits_only_xcp_sendcan_and_logs_reads(monkeypatch, tmp_path):
     sender_lock_path=lock_path,
     shm_path=None,
     assist_shm_path=None,
+    sender=msg_mod.sender,
   )
 
   assert depths == [2]  # xcpd runs the reader with 2 reads in flight
   assert msg_mod._unlocked is True
-  assert msg_mod.pm_creations == [["xcpSendcan"]]
-  assert all(topic == "xcpSendcan" for topic, _ in msg_mod.pm.sent)
-  assert len(msg_mod.pm.sent) >= 50
+  assert all(addr == XCP_CTO and bus == XCP_BUS for addr, _, bus in msg_mod.sender.sent)
+  assert len(msg_mod.sender.sent) >= 50
   ev_20hz = [kw for name, kw in events if name == "xcp_array_b_20hz"]
   ev_reads = [kw for name, kw in events if name == "xcp_reads"]
   assert ev_20hz and ev_20hz[-1]["lead"] is not None and ev_20hz[-1]["lead"]["slot"] == 2
@@ -305,11 +284,10 @@ def test_single_sender_flock_exclusion_in_process_and_cross_process(tmp_path):
   )
   try:
     assert proc.stdout is not None and proc.stdout.readline().strip() == "LOCKED"
-    pm_blocked = _FakePM(["xcpSendcan"])
+    pm_blocked = _FakeSender()
     logger_blocked = XcpRadarLogger(
       cp,
-      pm=pm_blocked,
-      send_topic="xcpSendcan",
+      sender=pm_blocked,
       use_io_thread=False,
       sender_lock_path=lock_path,
       shm_path=shm_path,
@@ -327,17 +305,17 @@ def test_single_sender_flock_exclusion_in_process_and_cross_process(tmp_path):
     proc.wait(timeout=5)
 
   # After holder exits, lock can be acquired cleanly and blocks a second logger until close()
-  pm1 = _FakePM(["sendcan"])
-  l1 = XcpRadarLogger(cp, pm=pm1, use_io_thread=False, sender_lock_path=lock_path, shm_path=None, assist_shm_path=None)
+  pm1 = _FakeSender()
+  l1 = XcpRadarLogger(cp, sender=pm1, use_io_thread=False, sender_lock_path=lock_path, shm_path=None, assist_shm_path=None)
   assert l1.enabled is True
-  pm2 = _FakePM(["xcpSendcan"])
-  l2 = XcpRadarLogger(cp, pm=pm2, send_topic="xcpSendcan", use_io_thread=False, sender_lock_path=lock_path, shm_path=None, assist_shm_path=None)
+  pm2 = _FakeSender()
+  l2 = XcpRadarLogger(cp, sender=pm2, use_io_thread=False, sender_lock_path=lock_path, shm_path=None, assist_shm_path=None)
   assert l2.enabled is False
   l1.close()
   l2.close()
 
-  pm3 = _FakePM(["xcpSendcan"])
-  l3 = XcpRadarLogger(cp, pm=pm3, send_topic="xcpSendcan", use_io_thread=False, sender_lock_path=lock_path, shm_path=None, assist_shm_path=None)
+  pm3 = _FakeSender()
+  l3 = XcpRadarLogger(cp, sender=pm3, use_io_thread=False, sender_lock_path=lock_path, shm_path=None, assist_shm_path=None)
   assert l3.enabled is True
   l3.close()
 

@@ -1,6 +1,6 @@
-"""Startup choice for the Clarity angle-mode EPS build (opendbc car/honda/clarity_angle_mode.py).
+"""Startup choice for the Clarity angle-mode EPS build (opendbc car/honda/honda_meps_angle_mode.py).
 
-HondaClarityAngleMode (Night Star / Galaxy row "Angle Mode", default on) is read once, in card's pre-create hook, before
+HondaMepsAngleMode (Night Star / Galaxy row "Angle Mode", default on) is read once, in card's pre-create hook, before
 the car interface, its controller and the first CarParams exist: steerControlType cannot change while driving, so a
 change takes effect at the next car start. Unreadable setting -> the default (on).
 
@@ -10,7 +10,7 @@ that runs a stock or torque PTM image into angle mode, where the missing 0x6A4 f
 """
 import time
 
-from opendbc.car.honda.clarity_angle_mode import ANGLE_MODE_PARAM, angle_image, apply_angle_mode
+from opendbc.car.honda.honda_meps_angle_mode import ANGLE_MODE_PARAM, angle_image, apply_angle_mode
 from opendbc.car.honda.modified_eps import modified_eps
 from opendbc.car.honda.values import CAR
 

@@ -298,8 +298,8 @@ class Car:
             cp, long_cp, enabled=eligible, is_release=is_release)
           self.ioniq6_long_selected = self.ioniq6_long_pending
         cp = startup_preferences.prepare(cp, fingerprints=fingerprints)
-        from openpilot.starpilot.car.honda.clarity_angle_mode import prepare as prepare_clarity_angle_mode
-        cp = prepare_clarity_angle_mode(cp, self.params)   # before the interface exists (steerControlType)
+        from openpilot.starpilot.car.honda.honda_meps_angle_mode import prepare as prepare_meps_angle_mode
+        cp = prepare_meps_angle_mode(cp, self.params)   # before the interface exists (steerControlType)
         from openpilot.starpilot.car.ford.longitudinal_preferences import prepare_release_long as prepare_ford_release_long
         cp = prepare_ford_release_long(cp, self.params, is_release=is_release, enabled=openpilot_enabled_toggle)
         return self.vehicle_startup.prepare(cp, interfaces[candidate], self.can_callbacks,
@@ -320,7 +320,7 @@ class Car:
         raise ValueError('explicit car interface requires a radar interface')
       self.RI = RI
 
-    from openpilot.starpilot.car.honda.clarity_angle_mode import AngleAnnouncement
+    from openpilot.starpilot.car.honda.honda_meps_angle_mode import AngleAnnouncement
     self.honda_angle_announce = AngleAnnouncement.create(self.CP, self.params)   # saves HondaAngleEpsAnnounced (Angle Mode row, flag)
     from opendbc.car.honda.eps_fault_text import FaultTextPublisher
     from opendbc.car.honda.modified_eps import modified_eps
@@ -646,7 +646,8 @@ class Car:
         acknowledged_arm_ns=getattr(self, '_angle_aol_acknowledged_arm_ns', 0))
       # Night Star: a Honda override's temporary EPS fault feeds neither the transport tracker nor native loss
       honda_shield = honda_override_shield(self, self.CP, CS, self.aol_card_intent.allowed_latch)
-      # a denial that reaches card before the override's temporary fault gets a short grace (honda_override.py) on the transport / lost-grant paths only (native rejection
+      # a denial that reaches card before the override's temporary fault gets a short grace (honda_override.py) on the transport / lost-grant paths
+      # only (native rejection
       # stays immediate, test_stock_aol), unless a cancel / brake source is pending
       honda_grace = False
       if self.CP.brand == 'honda' and qualified_honda_stock_aol(self.CP, marked_only=True) and not cancel_source_ns and not brake_source_ns:

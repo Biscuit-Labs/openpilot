@@ -110,17 +110,17 @@ static int honda_nidec_brake(const CANPacket_t *msg) {
   return SAFETY_MAX(brake, brake_hybrid);
 }
 
-// Angle-mode EPS (safety param HONDA_PARAM_ANGLE), protocol v3 (car/honda/meps/protocol.py, build 0x0E on). The
+// Angle-mode EPS (safety param HONDA_PARAM_ANGLE), protocol v3 (car/honda/meps/protocol.py, build 0x15). The
 // modified EPS firmware reads 0xE4 bytes 0-1 as a steering-wheel angle target, in the units of its own angle (0x14A
 // STEER_ANGLE, 0.1 deg, same sign; rack-linear on a linear-angle EPS), when byte 2 bits 3:2 = 3 with the request bit 0
-// (bit 6 DRIVE / YIELD; bits 5:4 and 1:0 zero; byte 3 zero). A target of 0 steers to centre, so the torque rule "bytes
+// (byte 2 = 0x4C DRIVE; YIELD 0x0C is not allowed, the EPS owns the override law; byte 3 zero). A target of 0 steers to centre, so the torque rule "bytes
 // 0-1 must be 0" does not protect an angle car. Earlier protocols (request + payload bit) are not allowed.
 // Rules: the standard vehicle-model angle rule of the other angle brands (steer_angle_cmd_checks_vm: 3.6 m/s^2 lateral
 // accel, 3.6 m/s^3 lateral jerk, at speed - 1 m/s, last target reset to the measured angle after a violation or while
 // not steering), with the angle for a lateral acceleration taken from the EPS's own clamp table (angle_ref AMAX, which
 // matches the car: v x yaw rate / table accel = 1.02) instead of a bicycle model, plus Honda's frame format:
 //  - lateral not allowed, or not an angle frame: bytes 0-1, the request and the payload bit must be 0 and the marker
-//    only as STANDBY (0x0D / 0x4D with a zero target); byte 3 always 0
+//    only as STANDBY (0x0D with a zero target); byte 3 always 0
 //  - steering needs a measured angle (0x14A, an RX check in this mode) no older than 50 ms
 //  - |target| <= the 3.6 m/s^2 angle: 0.9 x the EPS 4.0 m/s^2 table, extended as 1/v^2 below 5 and above 30 m/s,
 //    capped at 500 deg. No exemptions.
@@ -152,7 +152,6 @@ static uint16_t honda_angle_profile = 0U;   // 0: Clarity rule; 1..7: a vehicle-
 static bool honda_angle_mode = false;
 static int honda_angle_last = 0;
 static bool honda_angle_from_wheel = true;   // the next target's step is measured from the wheel, not the last target
-static bool honda_angle_after_yield = false; // the last frame was a passed YIELD: the next target may start from the wheel or the last target
 static bool honda_angle_meas_seen = false;
 static uint32_t honda_angle_meas_ts = 0U;
 static bool honda_angle_linear = false;     // a valid 0x6A2 seen: target and measured angle are rack-linear
@@ -162,7 +161,6 @@ static void honda_angle_reset(bool enabled) {
   honda_angle_mode = enabled;
   honda_angle_last = 0;
   honda_angle_from_wheel = true;
-  honda_angle_after_yield = false;
   honda_angle_meas_seen = false;
   honda_angle_meas_ts = 0U;
   honda_angle_linear = false;
@@ -307,16 +305,12 @@ static bool honda_angle_tx_violation(const CANPacket_t *msg) {
   const int target = to_signed((msg->data[0] << 8) | msg->data[1], 16);
   const bool request = GET_BIT(msg, 23U);
   const bool payload = GET_BIT(msg, 21U);
-  // byte 2 bits 3:2 = 3 with the request 0 marks an angle frame (bit 6 DRIVE / YIELD; bits 5:4 and 1:0 zero);
-  // 0x0D / 0x4D with a zero target is STANDBY
+  // byte 2 = 0x4C is DRIVE, the only steering frame (build 0x15 never yields: the EPS owns the override law, so a YIELD
+  // frame 0x0C is blocked); 0x0D with a zero target is STANDBY; any other byte 2 with bits 3:2 = 3 is a blocked marker
   const uint8_t b2 = msg->data[2];
   const bool marker = (b2 & 0x0CU) == 0x0CU;
-  const bool steering = (b2 & 0xBFU) == 0x0CU;
-  // YIELD (bit 6 clear): the loop has no authority. A build that pins its reference to the wheel (0x0F) sends the wheel, which
-  // is checked against the measured wheel; a build that jump-checks YIELD (0x0E) sends a step-limited follow of the wheel,
-  // checked against the last target. A YIELD frame passes on either; the absolute limit and freshness still apply.
-  const bool yielding = steering && ((b2 & 0x40U) == 0U);
-  const bool standby = ((b2 & 0xBFU) == 0x0DU) && (target == 0);
+  const bool steering = b2 == 0x4CU;
+  const bool standby = (b2 == 0x0DU) && (target == 0);
   bool violation = msg->data[3] != 0U;
 
   if (!lateral_controls_allowed() || !steering) {
@@ -345,29 +339,15 @@ static bool honda_angle_tx_violation(const CANPacket_t *msg) {
     const int lim_can = (int)(lim + 1.0f);
     // from the wheel: within one step of the last 6 measured samples (the standard's inactive check uses the same
     // min/max window; openpilot's carState angle is 10-20 ms older than the newest 0x14A); otherwise of the last target
-    const int whi = SAFETY_CLAMP(angle_meas.max, -angle_max, angle_max);
-    const int wlo = SAFETY_CLAMP(angle_meas.min, -angle_max, angle_max);
-    const bool near_wheel = !safety_max_limit_check(target, whi + step_can, wlo - step_can);
-    const bool near_last = !safety_max_limit_check(target, honda_angle_last + step_can, honda_angle_last - step_can);
-    // a violation or a frame that was not steering leaves only the wheel; after a passed YIELD the first target may start from
-    // the wheel (0x0F: the YIELD target was the wheel) or from the last target (0x0E follower), which panda already passed
-    const bool lenient = (yielding || honda_angle_after_yield) && !honda_angle_from_wheel;
-    bool in_step = near_last;
-    if (honda_angle_from_wheel) {
-      in_step = near_wheel;
-    } else if (lenient) {
-      in_step = near_wheel || near_last;
-    } else {
-      // the last target alone
-    }
+    const int hi = honda_angle_from_wheel ? SAFETY_CLAMP(angle_meas.max, -angle_max, angle_max) : honda_angle_last;
+    const int lo = honda_angle_from_wheel ? SAFETY_CLAMP(angle_meas.min, -angle_max, angle_max) : honda_angle_last;
     violation |= !meas_fresh;
     violation |= (honda_angle_profile != 0U) && !honda_angle_vm_valid();
-    violation |= !in_step;
+    violation |= safety_max_limit_check(target, hi + step_can, lo - step_can);
     violation |= safety_max_limit_check(target, lim_can, -lim_can);
     violation |= rt_angle_rate_limit_check(RT_LIMITS);   // always evaluated: it counts the frame
   }
   honda_angle_last = target;
-  honda_angle_after_yield = yielding && !violation && lateral_controls_allowed();
   // not steering, or a violation: the next target must be within one step of the wheel, measured when it is checked
   // (the standard resets the last target to the measured angle here; checking against the samples current at the next
   // frame follows a wheel that moves in between)

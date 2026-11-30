@@ -1,8 +1,8 @@
 from opendbc.car import structs
 from opendbc.car.honda.values import CAR, HondaFlags
 from opendbc.car.honda.tests.test_modified_eps import eps, params
-from opendbc.car.honda.tests.test_clarity_angle_mode import MODIFIED
-from openpilot.starpilot.car.honda import clarity_angle_mode as startup
+from opendbc.car.honda.tests.test_honda_meps_angle_mode import MODIFIED
+from openpilot.starpilot.car.honda import honda_meps_angle_mode as startup
 
 
 class Params:
@@ -13,7 +13,7 @@ class Params:
     assert return_default
     if key == "HondaAngleEpsAnnounced":
       return self.announced
-    assert key == "HondaClarityAngleMode"
+    assert key == "HondaMepsAngleMode"
     if self.error:
       raise self.error
     return self.value
@@ -23,7 +23,7 @@ ANGLE = structs.CarParams.SteerControlType.angle
 
 
 def angle(cp):
-  return bool(cp.flags & HondaFlags.CLARITY_ANGLE_MODE) and cp.steerControlType == ANGLE
+  return bool(cp.flags & HondaFlags.MEPS_ANGLE_MODE) and cp.steerControlType == ANGLE
 
 
 def test_setting_on_picks_angle_mode_on_a_modified_clarity():
@@ -61,7 +61,7 @@ def test_unannounced_clarity_on_an_angle_image_still_picks_angle_mode():
 
 def test_unreadable_announcement_counts_as_not_announced():
   p = Params(True)
-  p.get = lambda key, return_default=False: (_ for _ in ()).throw(KeyError("unknown")) if key == "HondaAngleEpsAnnounced" else True
+  p.get = lambda key, return_default=False: (_ for _ in ()).throw(KeyError("unknown")) if key == "HondaAngleEpsAnnounced" else True  # ty: ignore[invalid-assignment]
   assert not angle(startup.prepare(params(CAR.HONDA_CLARITY, [eps(MODIFIED)]), p))
 
 

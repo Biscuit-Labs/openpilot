@@ -27,8 +27,8 @@ def describe(fault: str, build_id: int) -> str:
   why = rest.strip("() ")
   if name in ("unknown_build", "unsupported_build"):
     v3 = sorted(V3_BUILDS)
-    if build_id < v3[0]:   # an older build (v1 / v2 telemetry): this openpilot speaks protocol v3 only
-      return f"EPS firmware build {build_id:#04x} is not protocol v3: flash build {v3[0]:#04x} or newer"
+    if build_id < v3[0]:   # an older build (v1 / v2 telemetry, a prototype 0x0E-0x14): only the final build is supported
+      return f"EPS firmware build {build_id:#04x} is not supported: flash build {v3[0]:#04x} or newer"
     return f"EPS firmware build {build_id:#04x} is newer than this openpilot: update openpilot"
   if name == "no_status":
     return "EPS firmware is not reporting (no 0x6A4)"

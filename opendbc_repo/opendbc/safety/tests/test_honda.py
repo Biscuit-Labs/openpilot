@@ -389,7 +389,7 @@ class TestHondaNidecHybridSafety(TestHondaNidecPcmSafety):
 class _HondaAngleStandardTests:
   """
     The standard angle harness (common.AngleSteeringSafetyTest: test_rt_limits, test_angle_cmd_when_enabled's boundary
-    sweep, test_angle_violation) for the Honda rule's own frame format: steering = v3 DRIVE 0x4C / YIELD 0x0C with byte 3 = 0,
+    sweep, test_angle_violation) for the Honda rule's own frame format: steering = v3 DRIVE 0x4C (build 0x15 never yields; YIELD 0x0C and 0x4D are blocked) with byte 3 = 0,
     STANDBY = 0x0D with target 0. Mixed into every Honda angle class; needs _start, _lim, _step, _v3_msg, _meas_msg.
   """
   SWEEP_SPEEDS = (1.5, 3., 5., 8., 10., 12., 15., 20., 25., 30., 40.)   # the EPS jump table knots and the limit table's ends
@@ -400,7 +400,7 @@ class _HondaAngleStandardTests:
 
   def test_rt_limits(self):
     # the standard test_rt_limits at 100 Hz: steering frames per 250 ms window, all else valid (target = the wheel)
-    for b2 in (0x4C, 0x0C):
+    for b2 in (0x4C,):
       self._start(0, 10.)
       for i in range(self.RT_MAX_MSGS * 2):
         self.assertEqual(i <= self.RT_MAX_MSGS, self._tx(self._v3_msg(0, b2)), (b2, i))
@@ -442,10 +442,10 @@ class _HondaAngleStandardTests:
       self.assertTrue(self._tx(self._v3_msg(0, 0x4C)))
     self.assertTrue(self._tx(self._v3_msg(0, 0x0D)))                  # not steering: the window starts over
     for _ in range(20):
-      self.assertTrue(self._tx(self._v3_msg(0, 0x0C)))              # 40 frames in one timestamp, passes only with the reset
+      self.assertTrue(self._tx(self._v3_msg(0, 0x4C)))              # 40 frames in one timestamp, passes only with the reset
     for _ in range(self.RT_MAX_MSGS):
       self._tx(self._v3_msg(0, 0x4C))
-    self.assertFalse(self._tx(self._v3_msg(0, 0x4C)))                 # DRIVE and YIELD share one count
+    self.assertFalse(self._tx(self._v3_msg(0, 0x4C)))                 # every DRIVE frame counts
     self.safety.set_controls_allowed(False)                           # no lateral: blocked and the window is reset too
     self.assertFalse(self._tx(self._v3_msg(0, 0x4C)))
     self._start(0, 10.)
@@ -476,23 +476,21 @@ class _HondaAngleStandardTests:
     # the same step boundary from the last target (a second DRIVE frame), both frame types
     for v in self.SWEEP_SPEEDS:
       step = self._step(v)
-      for b2 in (0x4C, 0x0C):
+      for b2 in (0x4C,):
         for last in (0, step, -step):
           self._start(0, v)
           self.assertTrue(self._tx(self._v3_msg(last, b2)), (v, last))
           self.assertTrue(self._tx(self._v3_msg(last + step, b2)), (v, last))
           self._start(0, v)
           self.assertTrue(self._tx(self._v3_msg(last, b2)), (v, last))
-          # a YIELD frame also passes within one step of the wheel (at 0 here): that case is the new wheel path
-          over = last + step + 1
-          self.assertEqual(b2 == 0x0C and abs(over) <= step, self._tx(self._v3_msg(over, b2)), (v, last))
+          self.assertFalse(self._tx(self._v3_msg(last + step + 1, b2)), (v, last))
 
   def test_angle_violation_blocked_until_reset(self):
     # test_angle_violation: after a violation the target is measured from the wheel again; the same target stays blocked
     # (it would have passed from the last target) until a non-steering frame resets, then it passes only near the wheel
     for v in (3., 10., 20.):
       step = self._step(v)
-      for b2 in (0x4C, 0x0C):
+      for b2 in (0x4C,):
         self._start(0, v)
         self.assertTrue(self._tx(self._v3_msg(step, b2)))
         bad = 3 * step
@@ -516,13 +514,13 @@ def _advance(test, dt_us=10_000):
 
 class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecHybridSafety):
   """
-    Clarity on the angle-mode EPS build (safety bit CLARITY_ANGLE), protocol v3: 0xE4 bytes 0-1 are an angle target
-    (0x14A raw, 0.1 deg) in an angle frame (byte 2 bits 3:2 = 3 with the request bit 0; 0x4C DRIVE / 0x0C YIELD); STANDBY
+    Clarity on the angle-mode EPS build (safety bit MEPS_ANGLE), protocol v3: 0xE4 bytes 0-1 are an angle target
+    (0x14A raw, 0.1 deg) in an angle frame (byte 2 bits 3:2 = 3 with the request bit 0; 0x4C DRIVE, YIELD 0x0C is blocked); STANDBY
     (0x0D, target 0) while not steering; byte 3 always 0. Every Nidec hybrid test still runs; the angle rule only
     tightens 0xE4.
   """
   DBC = "honda_clarity_hybrid_2018_can_generated"
-  SAFETY_PARAM = HondaSafetyFlags.CLARITY_ANGLE
+  SAFETY_PARAM = HondaSafetyFlags.MEPS_ANGLE
   LINEAR = False          # linear-angle EPS (0x6A2, build 0x0C on): see TestHondaNidecClarityLinearAngleSafety
   ANGLE_MAX_CAN = 5001    # panda's cap + 1 (0.1 deg)
 
@@ -543,9 +541,9 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
     values = {"STEER_TORQUE": target, "STEER_TORQUE_REQUEST": (b2 >> 7) & 1, "SET_ME_X00": b2 & 0x7F, "SET_ME_X00_2": byte3}
     return self.packer.make_can_msg_safety("STEERING_CONTROL", self.STEER_BUS, values)
 
-  def _sender_msg(self, raw, sent, drive=True):
-    # what CarController sends from the sender's output (meps/protocol.py): DRIVE / YIELD while steering, else STANDBY
-    return self._v3_msg(raw if sent else 0, (0x4C if drive else 0x0C) if sent else 0x0D)
+  def _sender_msg(self, raw, sent):
+    # what CarController sends from the sender's output (meps/protocol.py): DRIVE while steering, else STANDBY (never YIELD)
+    return self._v3_msg(raw if sent else 0, 0x4C if sent else 0x0D)
 
   def _set_meas(self, raw, checksum_ok=True):
     for _ in range(6):
@@ -561,11 +559,11 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
     return self.packer.make_can_msg_safety("STEERING_SENSORS", self.PT_BUS, {"STEER_ANGLE": -raw / 10.})
 
   def _std(self, v_ms):
-    from opendbc.car.honda import clarity_angle_mode as cam
+    from opendbc.car.honda import honda_meps_angle_mode as cam
     return cam.std_angle_limit(v_ms, self.LINEAR)
 
   def _v3_msg(self, target, b2):
-    # protocol v3: byte 2 = the angle marker (0x4C DRIVE / 0x0C YIELD) or STANDBY 0x0D, request 0, byte 3 0
+    # protocol v3: byte 2 = DRIVE 0x4C or STANDBY 0x0D (any other value is for the blocked cases), request 0, byte 3 0
     values = {"STEER_TORQUE": target, "STEER_TORQUE_REQUEST": (b2 >> 7) & 1, "SET_ME_X00": b2 & 0x7F, "SET_ME_X00_2": 0}
     return self.packer.make_can_msg_safety("STEERING_CONTROL", self.STEER_BUS, values)
 
@@ -573,10 +571,10 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
     for allowed in (False, True):
       self.safety.set_controls_allowed(allowed)
       self.assertTrue(self._tx(self._v3_msg(0, 0x0D)))
-      self.assertTrue(self._tx(self._v3_msg(0, 0x4D)))
+      self.assertFalse(self._tx(self._v3_msg(0, 0x4D)))          # only 0x0D is STANDBY
       self.assertFalse(self._tx(self._v3_msg(10, 0x0D)))         # STANDBY carries no target
     self.safety.set_controls_allowed(False)
-    for b2 in (0x4C, 0x0C):
+    for b2 in (0x4C,):
       self.assertFalse(self._tx(self._v3_msg(0, b2)), b2)          # no angle frame without lateral, even target 0
 
   def test_v3_malformed_marker_blocked(self):
@@ -590,7 +588,7 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
     self.assertFalse(self._tx(self.packer.make_can_msg_safety("STEERING_CONTROL", self.STEER_BUS, values)))
 
   def test_v3_angle_frames_get_the_angle_rule(self):
-    for b2 in (0x4C, 0x0C):
+    for b2 in (0x4C,):
       self._start(0, 20.)
       step = self._step(20.)
       self.assertTrue(self._tx(self._v3_msg(0, 0x0D)))             # not steering: the next target starts from the wheel
@@ -600,11 +598,11 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
       self.assertFalse(self._tx(self._v3_msg(self._lim(20.) + 10, b2)))       # over the 3.6 m/s^2 angle
 
   def _alim(self, v_ms):
-    from opendbc.car.honda import clarity_angle_mode as cam
+    from opendbc.car.honda import honda_meps_angle_mode as cam
     return cam.angle_limit(v_ms, self.LINEAR)
 
   def _sender(self):
-    from opendbc.car.honda import clarity_angle_mode as cam
+    from opendbc.car.honda import honda_meps_angle_mode as cam
     sender = cam.AngleModeSender()
     sender.linear = self.LINEAR
     return sender
@@ -669,11 +667,11 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
     self.assertEqual(self._step(3.), 41)    # low speed: the EPS jump threshold (4 deg/frame) is tighter
 
   def test_lateral_accel_limit(self):
-    # absolute: no exemption for YIELD (no authority), for moving back in, or for an engage at the wheel
+    # absolute: no exemption for moving back in or for an engage at the wheel
     for v in (1., 2., 6., 11., 17., 21., 31., 40.):
       lim = self._lim(v)
       self.assertLessEqual(lim, self.ANGLE_MAX_CAN)
-      for b2 in (0x4C, 0x0C):
+      for b2 in (0x4C,):
         self._start(lim, v)
         self.assertTrue(self._tx(self._v3_msg(lim, b2)), (v, lim))
         self.assertFalse(self._tx(self._v3_msg(lim + 1, b2)), (v, lim))
@@ -736,7 +734,7 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
 
   def test_sender_at_its_clamp_passes(self):
     # openpilot's own sender asked for more than its clamp, with the wheel at the last target: panda must pass every frame
-    from opendbc.car.honda import clarity_angle_mode as cam
+    from opendbc.car.honda import honda_meps_angle_mode as cam
     for v in (3., 10., 15., 20., 30., 40.):
       for sign in (1., -1.):
         self._start(0, v)
@@ -751,84 +749,45 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
         self.assertGreater(abs(raw), 0.98 * self._alim(v) * 10, v)   # it reached the clamp
 
   def test_sender_through_an_override_passes(self):
-    # 0x0E follower: YIELD while the driver turns the wheel away at 350 deg/s (the target follows the wheel, step-limited, and
-    # waits at the 3.6 m/s^2 angle), YIELD held after the release until the wheel is back inside (CarController, beyond_limit),
-    # then DRIVE from the wheel back to the plan: panda passes every frame
-    # 0x0F follower (tracks_wheel): the target IS the wheel, STANDBY past the limit until the wheel is back inside, then the
-    # engage from the wheel; every frame passes too
-    from opendbc.car.honda import clarity_angle_mode as cam
-    for tracks in (False, True):
-      for v in (2.2, 10., 20.):
-        self._start(0, v)
-        sender, wheel, plan, yielding = self._sender(), 0., 0.5 * self._alim(v), False
-        for i in range(1000):
-          pressed = 100 <= i < 400
-          held = yielding and not tracks and cam.beyond_limit(sender, wheel, v)
-          yielding = pressed or held
-          if pressed:
-            wheel = min(wheel + 3.5, 450.)                  # the driver turns away
-          elif yielding or (tracks and abs(wheel) > self._std(v)):
-            wheel *= 0.98                                   # released past the limit: the driver unwinds
-          else:
-            wheel += 0.2 * (sender.out_angle - wheel)       # the wheel follows the target
-          self._set_meas(int(-10 * wheel))
-          if yielding and sender.sent_active:
-            raw, req = cam.sender_follow(sender, wheel, 0., v, tracks)
-          else:
-            raw, req = sender.update(True, plan, wheel, v, True, 0., 1.25)
-          _advance(self)
-          self.assertTrue(self._tx(self._sender_msg(raw, req, drive=not yielding)), (tracks, v, i, raw, wheel))
-        self.assertAlmostEqual(raw / -10., plan, delta=0.06)   # back on the plan after the release
+    # build 0x15 never yields: the sender keeps sending DRIVE with the plan as the target while the driver turns the wheel away
+    # at 350 deg/s, holds it there (past panda's 3.6 m/s^2 angle too) and unwinds after the release; panda passes every frame
+    from opendbc.car.honda import honda_meps_angle_mode as cam
+    for v in (2.2, 10., 20.):
+      self._start(0, v)
+      sender, wheel, plan = self._sender(), 0., 0.5 * self._alim(v)
+      for i in range(1000):
+        pressed = 100 <= i < 400
+        if pressed:
+          wheel = min(wheel + 3.5, 450.)                  # the driver turns away
+        elif i < 600:
+          wheel *= 0.98                                   # released: the driver unwinds
+        else:
+          wheel += 0.2 * (sender.out_angle - wheel)       # the wheel follows the target
+        self._set_meas(int(-10 * wheel))
+        raw, req = sender.update(True, plan, wheel, v, True, 0., cam.ENGAGE_FADE_S)
+        _advance(self)
+        self.assertTrue(req)
+        self.assertTrue(self._tx(self._sender_msg(raw, req)), (v, i, raw, wheel))
+      self.assertAlmostEqual(raw / -10., plan, delta=0.06)   # still the plan after the release
 
-  def test_yield_checked_against_wheel_or_last_target(self):
-    # YIELD: one step of the measured wheel (a 0x0F sender), or of the last target (a 0x0E sender); neither is blocked
-    v = 10.
-    step, lim = self._step(v), self._lim(v)
-    wheel = 20 * step                                          # the wheel is far from the last target
-    last = 0
-    for target, ok in ((wheel, True), (wheel + step, True), (wheel - step, True), (wheel + step + 1, False),
-                       (last + step, True), (last - step, True), (last + step + 1, False), (last - step - 1, False),
-                       (5 * step, False), (-10 * step, False)):
-      self._start(last, v)
-      self.assertTrue(self._tx(self._v3_msg(last, 0x4C)))      # engaged: the last target
-      self._set_meas(wheel)
-      self.assertEqual(ok, self._tx(self._v3_msg(target, 0x0C)), target)
-    # absolute limit: a YIELD target past it is blocked even when it is the wheel
-    self._start(lim, v)
-    self._set_meas(lim + 3 * step)
-    self.assertFalse(self._tx(self._v3_msg(lim + 3 * step, 0x0C)))
-
-  def test_yield_first_frame_is_from_the_wheel(self):
-    # no earlier target (just engaged, or after a violation): only the wheel counts, not the stale last target
+  def test_yield_frames_are_blocked(self):
+    # build 0x15 never sends YIELD (byte 2 = 0x0C): panda blocks it, with or without lateral, any target, in the middle of a
+    # DRIVE stream too; the next DRIVE frame then has to start from the wheel again
     v = 10.
     step = self._step(v)
+    self.safety.set_controls_allowed(False)
+    for target in (0, step, -step, 123):
+      self.assertFalse(self._tx(self._v3_msg(target, 0x0C)), target)
     self._start(0, v)
-    self._set_meas(10 * step)
-    self.assertFalse(self._tx(self._v3_msg(0, 0x0C)))          # the old target is not the reference
-    self.assertTrue(self._tx(self._v3_msg(10 * step, 0x0C)))   # the wheel is (this frame violated: next starts from wheel)
-
-  def test_drive_after_yield_starts_from_the_wheel_or_the_last_target(self):
-    # 0x0F follower: the YIELD target was the wheel, the DRIVE starts from it (the wheel may have moved on a step meanwhile);
-    # 0x0E follower: the YIELD target stepped toward a far wheel, the DRIVE walks on from that target (as before this change)
-    v = 10.
-    step = self._step(v)
-    far = 20 * step
-    for follower, yield_target in (("0x0F", far), ("0x0E", step)):
-      for d, ok in ((0, True), (step, True), (-step, True), (step + 1, False), (-step - 1, False)):
-        self._start(0, v)
-        self.assertTrue(self._tx(self._v3_msg(0, 0x4C)))
-        self._set_meas(far)
-        self.assertTrue(self._tx(self._v3_msg(yield_target, 0x0C)), follower)
-        self.assertEqual(ok, self._tx(self._v3_msg(yield_target + d, 0x4C)), (follower, d))
-    # 0x0F: the wheel moved a step after the YIELD frame: the DRIVE from the new wheel window passes
+    for target in (0, step, -step, 2 * step, self._lim(v)):
+      self.assertFalse(self._tx(self._v3_msg(target, 0x0C)), target)
     self._start(0, v)
     self.assertTrue(self._tx(self._v3_msg(0, 0x4C)))
-    self._set_meas(far)
-    self.assertTrue(self._tx(self._v3_msg(far, 0x0C)))
-    self._set_meas(far + step)
-    self.assertTrue(self._tx(self._v3_msg(far + 2 * step, 0x4C)))
-    # the DRIVE after that is the plain last-target rule again (not lenient)
-    self.assertFalse(self._tx(self._v3_msg(far + 5 * step, 0x4C)))
+    self.assertTrue(self._tx(self._v3_msg(step, 0x4C)))
+    self.assertFalse(self._tx(self._v3_msg(step, 0x0C)))         # YIELD in the stream: even at the last target
+    self.assertFalse(self._tx(self._v3_msg(0, 0x0C)))            # even at the wheel
+    self.assertTrue(self._tx(self._v3_msg(0, 0x0D)))             # STANDBY resets, then DRIVE from the wheel passes
+    self.assertTrue(self._tx(self._v3_msg(0, 0x4C)))
 
   def test_first_target_window_is_the_recent_wheel_samples(self):
     # from the wheel = within one step of any of the last 6 0x14A samples (the standard's inactive check window)
@@ -962,7 +921,7 @@ class TestHondaNidecClarityLinearAngleSafety(TestHondaNidecClarityAngleSafety):
 
   def test_bad_checksum_never_latches(self):
     v = 6.
-    from opendbc.car.honda import clarity_angle_mode as cam
+    from opendbc.car.honda import honda_meps_angle_mode as cam
     pub = int(cam.std_angle_limit(v - 1.) * 10 + 1)     # the published-rule limit (0x14A mode)
     self.safety.set_timer(1_000_000)
     self.safety.set_controls_allowed(True)
@@ -1141,7 +1100,7 @@ class TestHondaBoschRdxLinearAngleSafety(_HondaAngleStandardTests, HondaPcmEnabl
   """
   DBC = "acura_rdx_2020_can_generated"
   PROFILE = ANGLE_PROFILES[HONDA_CAR.ACURA_RDX_3G]
-  SAFETY_PARAM = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.CLARITY_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
   ANGLE_MAX_CAN = 5785
   JUMP = TestHondaNidecClarityAngleSafety.JUMP
 
@@ -1233,7 +1192,7 @@ class TestHondaBoschRdxLinearAngleSafety(_HondaAngleStandardTests, HondaPcmEnabl
   def test_profile_without_a_row_never_steers(self):
     # Bosch angle mode is always a profile: profile 0 has no row there (all of 1..7 are allocated)
     for profile in (0,):
-      param = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.CLARITY_ANGLE | (profile << ANGLE_PROFILE_SHIFT)
+      param = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.MEPS_ANGLE | (profile << ANGLE_PROFILE_SHIFT)
       self.safety.set_safety_hooks(self.SAFETY_MODEL, param)
       self._start(0, 10.)
       self.assertFalse(self._tx(self._angle_msg(0)), profile)
@@ -1251,7 +1210,7 @@ class TestHondaNidecProfileAngleSafety(_HondaAngleStandardTests, TestHondaNidecP
     model), on the Nidec hooks. Uses the RDX row as the example profile. Every Nidec PCM test still runs.
   """
   PROFILE = ANGLE_PROFILES[HONDA_CAR.ACURA_RDX_3G]
-  SAFETY_PARAM = HondaSafetyFlags.CLARITY_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
   ANGLE_MAX_CAN = 5785
   JUMP = TestHondaNidecClarityAngleSafety.JUMP
   _angle_msg = TestHondaBoschRdxLinearAngleSafety._angle_msg
@@ -1285,7 +1244,7 @@ class TestHondaNidecCivicLinearAngleSafety(TestHondaNidecProfileAngleSafety):
   """
   DBC = "honda_civic_touring_2016_can_generated"
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_CIVIC]
-  SAFETY_PARAM = HondaSafetyFlags.CLARITY_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
 
   def test_limit_numbers(self):
     # row 2 (measured understeer, 11-23): 24.5 deg at 20 m/s, 12.9 at 30, 86.9 at 10; capped at 578.4 deg
@@ -1318,7 +1277,7 @@ class _HondaBoschSh2aLinearAngleBase(_HondaAngleStandardTests, HondaPcmEnableBas
   def test_profile_without_a_row_never_steers(self):
     # Bosch angle mode is always a profile: profile 0 has no row there (all of 1..7 are allocated)
     for profile in (0,):
-      self.safety.set_safety_hooks(self.SAFETY_MODEL, HondaSafetyFlags.CLARITY_ANGLE | (profile << ANGLE_PROFILE_SHIFT))
+      self.safety.set_safety_hooks(self.SAFETY_MODEL, HondaSafetyFlags.MEPS_ANGLE | (profile << ANGLE_PROFILE_SHIFT))
       self._start(0, 10.)
       self.assertFalse(self._tx(self._angle_msg(0)), profile)
       self.assertTrue(self._tx(self._angle_msg(0, False, False)), profile)
@@ -1327,14 +1286,14 @@ class _HondaBoschSh2aLinearAngleBase(_HondaAngleStandardTests, HondaPcmEnableBas
 class TestHondaBoschCivicLinearAngleSafety(_HondaBoschSh2aLinearAngleBase):
   """Civic Bosch (TGG-A120, TBA-C020, TBA-C120) on build 0x0C/0x0D, row 3 (its own measured model: 16.0 paramsd, K_us 0.00068 - 1 sigma)."""
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_CIVIC_BOSCH]
-  SAFETY_PARAM = HondaSafetyFlags.CLARITY_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
   LIMITS = ((21., 279), (31., 156), (11., 945))
 
 
 class TestHondaBoschCrv5gLinearAngleSafety(_HondaBoschSh2aLinearAngleBase):
   """CR-V 5G (TLA-A040, TLA-A220) on build 0x0C/0x0D, row 1 (its own measured model, shared by the RDX and the Insight)."""
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_CRV_5G]
-  SAFETY_PARAM = HondaSafetyFlags.CLARITY_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
   LIMITS = ((21., 293), (31., 169), (11., 961))
 
 
@@ -1342,7 +1301,7 @@ class TestHondaBoschInsightLinearAngleSafety(_HondaBoschSh2aLinearAngleBase):
   """Insight (TXM-A040) on build 0x0C/0x0D, row 1 (the CR-V's measured model; the Insight's own 17.66/-0.00074 is 0.91-1.00 of it)."""
   DBC = "honda_insight_ex_2019_can_generated"
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_INSIGHT]
-  SAFETY_PARAM = HondaSafetyFlags.CLARITY_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
   LIMITS = ((21., 293), (31., 169), (11., 961))
 
 
@@ -1352,7 +1311,7 @@ class TestHondaNidecFitAngleSafety(_HondaAngleStandardTests, TestHondaNidecPcmAl
     check, the vehicle model) on the Nidec hooks with alt SCM messages. Every Nidec alt PCM test still runs.
   """
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_FIT]
-  SAFETY_PARAM = HondaSafetyFlags.NIDEC_ALT | HondaSafetyFlags.CLARITY_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.NIDEC_ALT | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
   ANGLE_MAX_CAN = 5785
   JUMP = TestHondaNidecClarityAngleSafety.JUMP
   _angle_msg = TestHondaBoschRdxLinearAngleSafety._angle_msg
@@ -1389,7 +1348,7 @@ class TestHondaNidecRidgelineAngleSafety(TestHondaNidecProfileAngleSafety):
     Profile 5 (HONDA_RIDGELINE, V850 T6Z-A110 angle build 0x0C): the profile rule on the Nidec hooks with the Ridgeline row
   """
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_RIDGELINE]
-  SAFETY_PARAM = HondaSafetyFlags.CLARITY_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
   LIMITS = {21.: 383, 31.: 220, 11.: 1266, 2.: 5785}
 
   def test_limit_numbers(self):
@@ -1405,7 +1364,7 @@ class TestHondaNidecPilotAngleSafety(TestHondaNidecRidgelineAngleSafety):
     Profile 6 (HONDA_PILOT, V850 TG7-A070 angle build 0x0C; measured geometry from one public route)
   """
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_PILOT]
-  SAFETY_PARAM = HondaSafetyFlags.CLARITY_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
   LIMITS = {21.: 388, 31.: 248, 11.: 1148, 2.: 5785}
 
   def test_limit_numbers(self):

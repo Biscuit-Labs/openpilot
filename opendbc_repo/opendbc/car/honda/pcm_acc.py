@@ -24,6 +24,11 @@ from opendbc.car.honda.values import CAR, HondaFlags
 STANDSTILL_HOLD_BRAKE = 0.33
 
 # stock ACC_HUD PCM_GAS while braking or coasting with PCM_SPEED 0, median by speed, made monotonic
+# Speed under which a car in the stopping state counts as stopped for the hold. openpilot enters stopping below 0.3 m/s
+# (LongControl should_stop), and the hybrid creeps at ~0.2 m/s once the request has faded, never reaching the
+# standstill flag: 00000150--9a29173277--20 crept 12 s at 33 on the hybrid field, no hold, until the driver braked.
+STOPPED_SPEED = 0.3
+
 PCM_GAS_BP = [v * CV.MPH_TO_MS for v in (0., 2., 4., 6.5, 10., 18., 22., 27., 35.)]
 PCM_GAS_V = [38., 38., 48., 62., 66., 66., 74., 94., 98.]
 
@@ -34,14 +39,14 @@ def qualified(CP: structs.CarParams) -> bool:
 
 
 class StandstillHold:
-  """Latched once the car stops while openpilot is stopping; released when openpilot leaves the stopping state.
+  """Latched once the car stops (or creeps under STOPPED_SPEED) while openpilot is stopping; released when openpilot leaves the stopping state.
   carState.standstill flickers at ~2 Hz while stopped (XMISSION_SPEED noise around 0), and following it pumped the
   brake between ~45 and ~80 twice a second (00000039--3b, stop at 86.9 s)."""
   def __init__(self):
     self.latched = False
 
-  def update(self, brake: float, standstill: bool, stopping: bool) -> float:
-    self.latched = stopping and (self.latched or standstill)
+  def update(self, brake: float, standstill: bool, stopping: bool, v_ego: float = float("inf")) -> float:
+    self.latched = stopping and (self.latched or standstill or abs(v_ego) < STOPPED_SPEED)
     return max(brake, STANDSTILL_HOLD_BRAKE) if self.latched else brake
 
 

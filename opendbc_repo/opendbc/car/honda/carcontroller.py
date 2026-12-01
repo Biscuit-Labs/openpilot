@@ -211,7 +211,8 @@ class CarController(CarControllerBase):
       accel = actuators.accel
       gas, brake = compute_gas_brake(actuators.accel, CS.out.vEgo, self.CP)
       if self.keep_pcm_acc:
-        brake = self.standstill_hold.update(brake, CS.out.standstill, actuators.longControlState == LongCtrlState.stopping)
+        brake = self.standstill_hold.update(brake, CS.out.standstill, actuators.longControlState == LongCtrlState.stopping,
+                                            CS.out.vEgo)
     else:
       accel = 0.0
       gas, brake = 0.0, 0.0

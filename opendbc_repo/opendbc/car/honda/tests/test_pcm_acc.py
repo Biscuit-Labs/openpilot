@@ -140,12 +140,23 @@ def test_standstill_hold_floor_only_in_the_mode(keep):
 def test_standstill_hold_latches_through_standstill_flicker():
   hold, floor = pcm_acc.StandstillHold(), pcm_acc.STANDSTILL_HOLD_BRAKE
   assert hold.update(0.1, False, True) == 0.1          # still rolling while stopping: no hold yet
+  assert hold.update(0.1, False, True, 0.6) == 0.1     # 0.6 m/s is still rolling
   assert hold.update(0.1, True, True) == floor         # stopped
   for standstill in (False, True, False, False, True):  # carState.standstill flickers at ~2 Hz while stopped
     assert hold.update(0.1, standstill, True) == floor
   assert hold.update(0.6, False, True) == 0.6          # a larger request still wins
   assert hold.update(0.1, False, False) == 0.1         # leaving the stopping state releases it
   assert hold.update(0.1, False, True) == 0.1          # and it waits for the next stop
+
+
+def test_hold_latches_while_creeping_without_reaching_standstill():
+  # 00000150--9a29173277--20: stopping at 0.25 m/s with the request faded to ~0, creeping at 0.2 m/s for 12 s
+  hold, floor = pcm_acc.StandstillHold(), pcm_acc.STANDSTILL_HOLD_BRAKE
+  assert hold.update(0.14, False, True, 0.25) == floor
+  assert hold.update(0.14, False, True, 0.2) == floor
+  assert hold.update(0.14, False, False, 0.2) == 0.14  # not stopping: no hold
+  hold = pcm_acc.StandstillHold()
+  assert hold.update(0.14, False, False, 0.2) == 0.14  # creeping speed alone never latches
 
 
 def test_hold_survives_a_standstill_flicker_on_the_real_interface():

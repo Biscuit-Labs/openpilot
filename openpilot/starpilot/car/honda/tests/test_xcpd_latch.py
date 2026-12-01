@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any
 
 from opendbc.car import gen_empty_fingerprint
 from opendbc.car.honda.interface import CarInterface as HondaInterface
@@ -26,7 +27,7 @@ class _Params:
 
 def test_xcpd_enabled_latches_per_drive():
   cp = _civic_cp()
-  params = _Params(False)
+  params: Any = _Params(False)
   process_config._xcpd_latch = None
   try:
     assert process_config.xcpd_enabled(True, params, cp) is False
@@ -49,7 +50,7 @@ def test_xcpd_enabled_latches_per_drive():
 
 def test_xcpd_starts_once_carparams_arrive():
   # First onroad tick: manager's carParams is still the empty default; xcpd must start once the real CP shows up.
-  params = _Params(True)
+  params: Any = _Params(True)
   process_config._xcpd_latch = None
   try:
     empty = SimpleNamespace(brand="", flags=0, passive=False)

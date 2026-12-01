@@ -1,7 +1,7 @@
 """Radar points on the road view: one dot per object, colored by which source saw it.
 
 red = camera objects (radarTracks), blue = radar (XCP Array B overlay), purple = a camera object that XCP radar
-confirms (ConfirmTracker): drawn exactly where the red dot would be, so confirming changes only the colour. The XCP
+confirms (ConfirmTracker): drawn exactly where the red dot would be, so confirming changes only the color. The XCP
 points that confirm it and other camera objects on the same car are not drawn. XCP points are rotated by the ego yaw
 since they were read (YawHistory).
 
@@ -118,7 +118,7 @@ class ConfirmTracker:
 
   A camera object is confirmed after FUSE_ENTER_FRAMES draws with an XCP point inside its gate. It stays confirmed
   while any point is inside FUSE_KEEP_SCALE times the gate, and for FUSE_GRACE_NS after the last one. Any number of
-  points may support one object, so there is no pairing to hop between reflections. Confirming changes the colour
+  points may support one object, so there is no pairing to hop between reflections. Confirming changes the color
   only: purple is drawn at the camera position. Points supporting a confirmed object are not drawn; camera objects
   within SAME_OBJECT_* of a purple one are not drawn (the longest-confirmed purple wins). An id unseen for longer
   than the grace starts again unconfirmed.

@@ -158,6 +158,14 @@ XCP_ASSIST_LOCKED_CLOSING_MIN_DD_M = 3.0
 XCP_ASSIST_LOCKED_CLOSING_DD_RATIO = 0.12
 XCP_ASSIST_LOCKED_CLOSING_MIN_VREL_MPS = -1.0
 XCP_ASSIST_LOCKED_MIN_VLEAD_MPS = -0.5
+# Bank-glitch grace (C-015, replay evidence only): a locked XCP match that has been held >= LOCK_S keeps assisting for HOLD_S after the
+# bank first reads MORE closing than XCP by > XCP_ASSIST_MAX_DV_MPS (up to the locked-closing 8 m/s, range gap up to MAX_DD_M), instead of
+# being dropped at once and reseeded from the glitching bank KF (that reseed pinned aLeadK at -3.0 for 0.55 s on 0000011f seg 13; it does
+# NOT cover 0000011a seg 4, where XCP was lost before the gate). After HOLD_S the plain dv gate resumes, so a bank that persists wins; the worst delay on a real lead brake that only the
+# bank sees is HOLD_S. Nothing is deleted or coasted. Needs fresh XCP (kin-age gate above) on the same slot; otherwise unchanged.
+XCP_ASSIST_GLITCH_LOCK_S = 1.0
+XCP_ASSIST_GLITCH_HOLD_S = 0.5
+XCP_ASSIST_GLITCH_MAX_DD_M = 8.0
 XCP_ASSIST_KF_JERK_Q_OVER_R = 30.0
 XCP_ASSIST_KF_MIN_DT_S = 0.02
 XCP_ASSIST_KF_MAX_DT_S = 0.20
@@ -240,6 +248,7 @@ def _xcp_target_qualifies(
   locked_slot_key: tuple[Any, Any] | None = None,
   hyst_release: bool | None = None,
   refuse_key: tuple[Any, Any] | None = None,
+  dv_grace: bool = False,
 ) -> tuple[bool, float]:
   """Check XCP Array B assist gates, lateral validity, track ID, and range/velocity consistency."""
   if t.get("stage") != "measured":
@@ -311,6 +320,13 @@ def _xcp_target_qualifies(
     and locked_lat_valid
     and non_stationary_closing
   )
+  glitch = (
+    dv_grace
+    and is_locked
+    and locked_lat_valid
+    and non_stationary_closing
+    and XCP_ASSIST_MAX_DV_MPS < (xv - pv) <= XCP_ASSIST_LOCKED_CLOSING_MAX_DV_MPS
+  )
   if allow_scale_alias:
     dd = min(dd_raw, abs((xd - XCP_TRAILER_OFFSET_M) - pd))
     max_dd = max(2.5, 0.12 * pd)
@@ -324,6 +340,8 @@ def _xcp_target_qualifies(
     max_dd = max(2.5, 0.08 * pd)
     if stab_exit:
       max_dd = max(max_dd, LEAD_STAB_XCP_DD_EXIT_ABS_M, LEAD_STAB_XCP_DD_EXIT_FRAC * pd)
+  if glitch:
+    max_dd = max(max_dd, XCP_ASSIST_GLITCH_MAX_DD_M)
   if dd > max_dd:
     return False, math.inf
   dv = abs(xv - pv)
@@ -333,6 +351,8 @@ def _xcp_target_qualifies(
   elif is_locked and locked_lat_valid and (pv - xv) > 0.0 and non_stationary_closing:
     if (pv - xv) > XCP_ASSIST_LOCKED_CLOSING_MAX_DV_MPS:
       return False, math.inf
+  elif glitch:
+    pass
   elif dv > XCP_ASSIST_MAX_DV_MPS:
     return False, math.inf
   return True, dd * dd + (2.0 * dy) ** 2 + (0.5 * dv) ** 2
@@ -429,6 +449,8 @@ class Track:
     self.xcp_slot_key: tuple[Any, Any] | None = None
     self.xcp_released_key: tuple[Any, Any] | None = None  # EB1: slot key of the XCP target released by the near-release logic (None = no mark)
     self.xcp_rel_since_ns = 0  # when the near-release condition began holding continuously (0 = not holding)
+    self.xcp_lock_ns = 0       # when the current XCP slot lock began (0 = none)
+    self.xcp_dv_onset_ns = 0   # when the bank first read > XCP_ASSIST_MAX_DV_MPS more closing than the locked XCP (0 = not now)
     self.xcp_kin_sig: Any = None
     self.xcp_v_lead: float = float(v_lead)
 
@@ -1188,6 +1210,7 @@ class BoschALeadPolicy:
     locked_slot_keys: dict[int, tuple[Any, Any]] | None = None,
     release_ids: set[int] | None = None,
     refuse_keys: dict[int, tuple[Any, Any]] | None = None,
+    dv_grace_ids: set[int] | None = None,
   ) -> dict[int, dict[str, Any]]:
     if xcp_snapshot is None or not points:
       return {}
@@ -1224,6 +1247,7 @@ class BoschALeadPolicy:
           t, point, v_ego, locked_slot_key=locked_sk,
           hyst_release=None if release_ids is None else identifier in release_ids,
           refuse_key=refuse_keys.get(identifier) if refuse_keys else None,
+          dv_grace=bool(dv_grace_ids) and identifier in dv_grace_ids,
         )
         if not ok:
           continue
@@ -1326,9 +1350,18 @@ class BoschALeadPolicy:
           if LEAD_STAB_XCP_RELEASED_NO_REENTRY and refuse_keys is not None:
             tr.xcp_released_key = tr.xcp_slot_key
             refuse_keys[ident] = tr.xcp_slot_key
+    dv_grace_ids = {
+      ident
+      for ident, tr in self.tracks.items()
+      if tr.xcp_active
+      and tr.xcp_lock_ns > 0
+      and now_ns - tr.xcp_lock_ns >= XCP_ASSIST_GLITCH_LOCK_S * 1e9
+      and (tr.xcp_dv_onset_ns == 0 or now_ns - tr.xcp_dv_onset_ns <= XCP_ASSIST_GLITCH_HOLD_S * 1e9)
+    }
     matches = (
       self._match_xcp_targets_one_to_one(
-        points, xcp_snapshot, self.v_ego, locked_slot_keys=locked_slot_keys, release_ids=release_ids, refuse_keys=refuse_keys
+        points, xcp_snapshot, self.v_ego, locked_slot_keys=locked_slot_keys, release_ids=release_ids, refuse_keys=refuse_keys,
+        dv_grace_ids=dv_grace_ids,
       )
       if xcp_snapshot is not None
       else {}
@@ -1372,6 +1405,14 @@ class BoschALeadPolicy:
             track.xcp_rel_since_ns = 0
             if track.xcp_released_key != slot_key:
               track.xcp_released_key = None
+            track.xcp_lock_ns = now_ns
+            track.xcp_dv_onset_ns = 0
+          else:
+            dv_bank_closer = v_rel_raw - float(point.vRel)
+            if dv_bank_closer <= 0.5 * XCP_ASSIST_MAX_DV_MPS:
+              track.xcp_dv_onset_ns = 0
+            elif dv_bank_closer > XCP_ASSIST_MAX_DV_MPS and track.xcp_dv_onset_ns == 0:
+              track.xcp_dv_onset_ns = now_ns
           flat_heartbeat = (
             not handoff
             and kin_sig == track.xcp_kin_sig
@@ -1429,6 +1470,8 @@ class BoschALeadPolicy:
             track.last_xcp_match = None
             track.xcp_slot_key = None
             track.xcp_rel_since_ns = 0
+            track.xcp_lock_ns = 0
+            track.xcp_dv_onset_ns = 0
             track.xcp_kin_sig = None
             track.xcp_last_kin_ts_ns = 0
             track.update(point.dRel, point.yRel, point.vRel, v_lead_base, measured_base, False)

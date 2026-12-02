@@ -17,7 +17,7 @@ from opendbc.car import structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda.values import CAR, HondaFlags
 
-# Standstill hold floor while openpilot is stopping. The Clarity runs stopAccel 0.0 (StarPilot's entry), so with creep
+# Standstill hold floor while openpilot is stopping. The Clarity ran stopAccel 0.0 (StarPilot's entry), so with creep
 # gone the hold was only the creep term plus whatever request was left at the stop: 43-51 on the hybrid field
 # (00000039--a3fe07ccbe). Stock ACC holds at ~102 once settled; nrdr-development, at upstream's stopAccel -2.0, holds
 # at ~107-145. 0.33 is ~102 through the hybrid brake map (carcontroller.hybrid_brake_command).

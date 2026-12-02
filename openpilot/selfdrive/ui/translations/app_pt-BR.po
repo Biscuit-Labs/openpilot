@@ -638,8 +638,8 @@ msgid "Upgrade Now"
 msgstr "Atualizar Agora"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
-msgid "Upload data from the cabin camera and help improve the driver monitoring algorithm."
-msgstr ""
+msgid "Record the cabin camera with your drives and upload the data to help improve the driver monitoring algorithm."
+msgstr "Grave a câmera da cabine durante suas viagens e envie os dados para ajudar a melhorar o algoritmo de monitoramento do motorista."
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Use Metric System"

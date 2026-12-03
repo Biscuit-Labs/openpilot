@@ -63,7 +63,7 @@ def test_accord_desired_angle_goes_through_the_rack_map(curvature, v_ego, on_cen
   angle, linear = _desired_angle(CP, curvature, v_ego, angle_offset=1.5)
   assert angle == pytest.approx(vgr_linear_to_physical(linear, inverse) + 1.5)
   if on_centre:
-    assert angle - 1.5 == pytest.approx(linear)
+    assert angle - 1.5 == pytest.approx(linear, abs=1e-3)  # unit slope on centre; the tangent term is 0.0001 deg here
   else:
     assert abs(angle - 1.5) < abs(linear) - 5.0  # the rack quickens off centre: less wheel for the same curvature
 

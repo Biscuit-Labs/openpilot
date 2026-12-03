@@ -266,11 +266,64 @@ _ACCORD_ANGLE_LOOP_RATIO = [16.88, 16.88, 16.88, 16.25, 15.97, 15.45, 15.03, 14.
 # The on-centre ratio every angle drive ran; CP.steerRatio, so the learner's seed. The map is relative to the centre.
 ACCORD_ANGLE_LOOP_STEER_RATIO = 16.84
 
-# An overall ratio R, not a local gain: the road wheels are at published / R(published) = linear / R(0). One degree
-# steps follow the curve between knots; past the last one the ratio is held, a straight line out to the sensor's 500 deg.
-ACCORD_ANGLE_LOOP_VGR_ANGLE_BP = [float(a) for a in (*range(_ACCORD_ANGLE_LOOP_RATIO_BP[-1] + 1), 500)]
-ACCORD_ANGLE_LOOP_VGR_LINEAR_BP = [a * _ACCORD_ANGLE_LOOP_RATIO[0] / _piecewise(a, _ACCORD_ANGLE_LOOP_RATIO_BP, _ACCORD_ANGLE_LOOP_RATIO)
-                                   for a in ACCORD_ANGLE_LOOP_VGR_ANGLE_BP]
+# The measured map above as (linear, published) axes; kept for comparison, no longer the served map.
+# An overall ratio R, not a local gain: the road wheels are at published / R(published) = linear / R(0).
+ACCORD_ANGLE_LOOP_MEASURED_VGR_ANGLE_BP = [float(a) for a in (*range(_ACCORD_ANGLE_LOOP_RATIO_BP[-1] + 1), 500)]
+ACCORD_ANGLE_LOOP_MEASURED_VGR_LINEAR_BP = [a * _ACCORD_ANGLE_LOOP_RATIO[0] / _piecewise(a, _ACCORD_ANGLE_LOOP_RATIO_BP, _ACCORD_ANGLE_LOOP_RATIO)
+                                            for a in ACCORD_ANGLE_LOOP_MEASURED_VGR_ANGLE_BP]
+
+# Traced: the published-angle correction table of the 39990-TVA-A160 image (V9B stock and the V300 angle PTM carry the
+# same words; this table is not selected by the variant code). FUN_0003bd7c builds the rotor-linear angle (0.1 deg) as
+#   lin = ((((acc >> 3) * [0xC613A]) >> 8) * [0xC6432]) >> 14        acc = accumulated resolver counts
+# and FUN_0003e6d8 publishes 0x14A STEER_ANGLE = lin + C(acc), where FUN_0003e600 interpolates C (0.1 deg) over the
+# index (|acc| * 45) >> 9 with X at 0xC6892 and Y at 0xC68A2, holding Y past the last knot.
+# Checked on six torque-era routes of a TVAA6 car: the 0x18F rate word per deg/s of the published angle varies 20 % by
+# angle band (6.9 at centre, 8.3 past 150 deg); per deg/s of the angle recovered with this table it is flat to 0.7 %.
+# Against yaw rate on the V300 routes 98/99/9a (overall ratio by band, 45-150 deg) this table is within 1.2 %, the
+# measured map within 1-3 %; past 180 deg the car quickens 2-5 % more than this table (linkage, not in the EPS) and
+# less than the measured map's frozen tail (9 % at 300+ deg). Few samples there: parking speed only.
+# Not checked: the A340 compile's table (the A34x family shares this flag).
+_ACCORD_TVA_A160_C_X = [0, 784, 1162, 1503, 1858, 2284, 4340, 11513]  # 0xC6892, index units
+_ACCORD_TVA_A160_C_Y = [0, 43, 59, 69, 73, 72, 45, -52]  # 0xC68A2, 0.1 deg added to the linear angle
+_ACCORD_TVA_A160_K613A = 1159
+_ACCORD_TVA_A160_K6432 = 900
+# rotor-linear degrees per index unit: acc = index * 512 / 45, lin = acc * K613A * K6432 / (8 * 256 * 16384) tenths
+_ACCORD_TVA_A160_DEG_PER_INDEX = (512 / 45) * _ACCORD_TVA_A160_K613A * _ACCORD_TVA_A160_K6432 / (8 * 256 * 16384) / 10
+
+
+def _build_accord_tva_a160_rack(max_angle=500.0):
+  """The firmware table alone: (centre-equivalent rack angle, published angle) knots, both in degrees."""
+  rotor_bp = [x * _ACCORD_TVA_A160_DEG_PER_INDEX for x in _ACCORD_TVA_A160_C_X]
+  angle_bp = [r + y / 10.0 for r, y in zip(rotor_bp, _ACCORD_TVA_A160_C_Y, strict=True)]
+  # centre-equivalent: scale the rotor-linear axis so the map has unit slope on centre, as VehicleModel's one ratio expects
+  centre_slope = angle_bp[1] / rotor_bp[1]
+  rack_bp = [r * centre_slope for r in rotor_bp]
+  if angle_bp[-1] < max_angle:  # C is held past its last knot: published and rotor-linear move one for one
+    rack_bp.append(rack_bp[-1] + (max_angle - angle_bp[-1]) * centre_slope)
+    angle_bp.append(max_angle)
+  return rack_bp, angle_bp
+
+
+def _accord_tangent(rack_deg, steer_ratio=ACCORD_ANGLE_LOOP_STEER_RATIO):
+  """Rack angle -> the angle VehicleModel's linear curvature law needs for the same path.
+
+  The road wheels sit at rack / R and the path curvature goes with tan(road wheel angle), where VehicleModel uses the
+  angle itself. R * tan(rack / R) is the centre-equivalent angle whose linear curvature equals the true one; speed, slip
+  and wheelbase cancel. 0.004 % at 10 deg, 1.5 % at 200 deg, 6 % at 400 deg of rack angle. On routes 98/99/9a the firmware table alone
+  left -2.3 / -3.1 / -5.0 % at 178-227 / 227-303 / 303-400 deg; with this term -0.5 / +0.2 / +0.7 %.
+  """
+  return math.degrees(steer_ratio * math.tan(math.radians(rack_deg) / steer_ratio))
+
+
+def _build_accord_tva_a160_inverse():
+  rack_bp, knot_bp = _build_accord_tva_a160_rack()
+  # one degree steps (plus the firmware knots) follow the tangent's curve between knots
+  angle_bp = sorted({*(float(a) for a in range(int(knot_bp[-1]) + 1)), *knot_bp})
+  linear_bp = [_accord_tangent(_piecewise(a, knot_bp, rack_bp)) for a in angle_bp]
+  return linear_bp, angle_bp
+
+
+ACCORD_ANGLE_LOOP_VGR_LINEAR_BP, ACCORD_ANGLE_LOOP_VGR_ANGLE_BP = _build_accord_tva_a160_inverse()
 
 
 HONDA_VGR_INVERSE_BY_PROFILE = {

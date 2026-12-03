@@ -23,7 +23,7 @@ def valid_observation(monitor, driver):
     return False
 
 
-def centred_pose(pose):
+def centered_pose(pose):
   """Head pitch and yaw measured from the driver's own straight-ahead, or None until the monitor has learned it.
 
   The driver camera sees the driver from the side, so pose.pitch and pose.yaw are not zero when the driver looks at the
@@ -32,10 +32,10 @@ def centred_pose(pose):
   try:
     if pose.calibrated is not True:
       return None
-    centred = (float(pose.pitch) - float(pose.pitchCalib.offset), float(pose.yaw) - float(pose.yawCalib.offset))
+    centered = (float(pose.pitch) - float(pose.pitchCalib.offset), float(pose.yaw) - float(pose.yawCalib.offset))
   except (AttributeError, TypeError, ValueError, OverflowError):
     return None
-  return centred if all(math.isfinite(number) for number in centred) else None
+  return centered if all(math.isfinite(number) for number in centered) else None
 
 
 def monitor_bounds(document, profile, is_rhd):
@@ -106,10 +106,10 @@ class StableDriverStateRenderer(DriverStateRenderer):
   def get_driver_data(self):
     result = super().get_driver_data()
     pose = ui_state.sm['driverMonitoringState'].visionPolicyState.pose
-    centred = centred_pose(pose)
-    if centred is not None:
-      self._face_pitch = centred[0]
-    self._face_yaw = (pose.yaw if centred is None else centred[1]) * self._yaw_sign()
+    centered = centered_pose(pose)
+    if centered is not None:
+      self._face_pitch = centered[0]
+    self._face_yaw = (pose.yaw if centered is None else centered[1]) * self._yaw_sign()
     return result
 
 

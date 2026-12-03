@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.starpilot.ui.onroad_dm import LargeDriverStateRenderer, StableDriverStateRenderer, centred_pose
+from openpilot.starpilot.ui.onroad_dm import LargeDriverStateRenderer, StableDriverStateRenderer, centered_pose
 
 # What a 10th-gen Accord driver looking at the road measured on two drives: 13.5 deg of yaw, 2.5 to 5 deg of pitch.
 PITCH_OFFSET, YAW_OFFSET = math.radians(4.0), math.radians(13.5)
@@ -36,21 +36,21 @@ def drawn(renderer_class, head, *, rhd=False):
   return renderer._face_pitch, renderer._face_yaw
 
 
-class TestCentredIndicator(unittest.TestCase):
-  def test_centred_pose_is_the_angle_from_the_learned_straight_ahead(self):
-    pitch, yaw = centred_pose(pose(PITCH_OFFSET + 0.02, YAW_OFFSET - 0.05))
+class TestCenteredIndicator(unittest.TestCase):
+  def test_centered_pose_is_the_angle_from_the_learned_straight_ahead(self):
+    pitch, yaw = centered_pose(pose(PITCH_OFFSET + 0.02, YAW_OFFSET - 0.05))
     self.assertAlmostEqual(pitch, 0.02)
     self.assertAlmostEqual(yaw, -0.05)
 
-  def test_centred_pose_waits_for_calibration_and_refuses_bad_data(self):
-    self.assertIsNone(centred_pose(pose(0.1, 0.2, calibrated=False)))
-    self.assertIsNone(centred_pose(pose(0.1, 0.2, calibrated=1)))  # only a real True counts
-    self.assertIsNone(centred_pose(NS(pitch=0.1, yaw=0.2)))  # older message without the calibration fields
-    self.assertIsNone(centred_pose(pose(float('nan'), 0.2)))
-    self.assertIsNone(centred_pose(pose(0.1, 0.2, yawCalib=NS(offset=float('inf')))))
-    self.assertIsNone(centred_pose(pose(0.1, 0.2, pitchCalib=NS(offset=None))))
+  def test_centered_pose_waits_for_calibration_and_refuses_bad_data(self):
+    self.assertIsNone(centered_pose(pose(0.1, 0.2, calibrated=False)))
+    self.assertIsNone(centered_pose(pose(0.1, 0.2, calibrated=1)))  # only a real True counts
+    self.assertIsNone(centered_pose(NS(pitch=0.1, yaw=0.2)))  # older message without the calibration fields
+    self.assertIsNone(centered_pose(pose(float('nan'), 0.2)))
+    self.assertIsNone(centered_pose(pose(0.1, 0.2, yawCalib=NS(offset=float('inf')))))
+    self.assertIsNone(centered_pose(pose(0.1, 0.2, pitchCalib=NS(offset=None))))
 
-  def test_looking_at_the_road_draws_centre_once_calibrated(self):
+  def test_looking_at_the_road_draws_center_once_calibrated(self):
     for renderer_class in (StableDriverStateRenderer, LargeDriverStateRenderer):
       with self.subTest(renderer=renderer_class.__name__):
         pitch, yaw = drawn(renderer_class, pose(PITCH_OFFSET, YAW_OFFSET))

@@ -50,12 +50,13 @@ class TestCenteredIndicator(unittest.TestCase):
     self.assertIsNone(centered_pose(pose(0.1, 0.2, yawCalib=NS(offset=float('inf')))))
     self.assertIsNone(centered_pose(pose(0.1, 0.2, pitchCalib=NS(offset=None))))
 
-  def test_looking_at_the_road_draws_center_once_calibrated(self):
+  def test_looking_at_the_road_points_to_the_top_once_calibrated(self):
     for renderer_class in (StableDriverStateRenderer, LargeDriverStateRenderer):
       with self.subTest(renderer=renderer_class.__name__):
         pitch, yaw = drawn(renderer_class, pose(PITCH_OFFSET, YAW_OFFSET))
-        self.assertAlmostEqual(pitch, 0.0)
+        self.assertAlmostEqual(pitch, math.radians(6))
         self.assertAlmostEqual(yaw, 0.0)
+        self.assertAlmostEqual(math.degrees(math.atan2(pitch * 2, yaw)), 90.0)  # the stock direction formula: straight up
 
   def test_before_calibration_the_drawing_is_the_stock_one(self):
     head = pose(PITCH_OFFSET, YAW_OFFSET, calibrated=False)
@@ -71,7 +72,7 @@ class TestCenteredIndicator(unittest.TestCase):
                                       (LargeDriverStateRenderer, False, -1), (LargeDriverStateRenderer, True, -1)):
       with self.subTest(renderer=renderer_class.__name__, rhd=rhd):
         pitch, yaw = drawn(renderer_class, head, rhd=rhd)
-        self.assertAlmostEqual(pitch, 0.03)
+        self.assertAlmostEqual(pitch, 0.03 + math.radians(6))
         self.assertAlmostEqual(yaw, sign * 0.10)
 
 

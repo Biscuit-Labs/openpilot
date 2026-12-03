@@ -23,6 +23,12 @@ def valid_observation(monitor, driver):
     return False
 
 
+# The stock renderer adds this much upward pitch so that a driver looking at the road points the cone to the top of
+# the ring (12 o'clock); looking down swings it to the bottom. Keep it once the pose is centered, or straight ahead
+# has no direction of its own and the cone settles wherever a fraction of a degree of bias puts it.
+FORWARD_PITCH = math.radians(6)
+
+
 def centered_pose(pose):
   """Head pitch and yaw measured from the driver's own straight-ahead, or None until the monitor has learned it.
 
@@ -108,7 +114,7 @@ class StableDriverStateRenderer(DriverStateRenderer):
     pose = ui_state.sm['driverMonitoringState'].visionPolicyState.pose
     centered = centered_pose(pose)
     if centered is not None:
-      self._face_pitch = centered[0]
+      self._face_pitch = centered[0] + FORWARD_PITCH
     self._face_yaw = (pose.yaw if centered is None else centered[1]) * self._yaw_sign()
     return result
 

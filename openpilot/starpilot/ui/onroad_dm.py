@@ -23,6 +23,21 @@ def valid_observation(monitor, driver):
     return False
 
 
+def centred_pose(pose):
+  """Head pitch and yaw measured from the driver's own straight-ahead, or None until the monitor has learned it.
+
+  The driver camera sees the driver from the side, so pose.pitch and pose.yaw are not zero when the driver looks at the
+  road. The monitor learns those straight-ahead angles (pitchCalib / yawCalib offsets) from about a minute of driving
+  above 30 mph and reports pose.calibrated once it has them."""
+  try:
+    if pose.calibrated is not True:
+      return None
+    centred = (float(pose.pitch) - float(pose.pitchCalib.offset), float(pose.yaw) - float(pose.yawCalib.offset))
+  except (AttributeError, TypeError, ValueError, OverflowError):
+    return None
+  return centred if all(math.isfinite(number) for number in centred) else None
+
+
 def monitor_bounds(document, profile, is_rhd):
   position = placement(document, profile, 'driver_monitor')
   widget = PROFILES[str(profile)]['widgets']['driver_monitor']
@@ -85,12 +100,22 @@ class StableDriverStateRenderer(DriverStateRenderer):
     if self.should_draw:
       self._fade_filter.x = 1.0 if self._face_detected else min(self._fade_filter.x, 0.35)
 
+  def _yaw_sign(self):
+    return 1 if self._is_rhd else -1
 
-class LargeDriverStateRenderer(StableDriverStateRenderer):
   def get_driver_data(self):
     result = super().get_driver_data()
-    self._face_yaw = -ui_state.sm['driverMonitoringState'].visionPolicyState.pose.yaw
+    pose = ui_state.sm['driverMonitoringState'].visionPolicyState.pose
+    centred = centred_pose(pose)
+    if centred is not None:
+      self._face_pitch = centred[0]
+    self._face_yaw = (pose.yaw if centred is None else centred[1]) * self._yaw_sign()
     return result
+
+
+class LargeDriverStateRenderer(StableDriverStateRenderer):
+  def _yaw_sign(self):
+    return -1
 
 
 class DriverMonitorLayer:

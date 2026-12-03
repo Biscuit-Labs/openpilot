@@ -938,7 +938,8 @@ class FeatureSettingsOwner:
         row = self._bool_row("HondaAngleUndersteerCorrection", "Understeer Correction Above 300°",
                              configurable and parked and self.authority("parked_preferences"),
                              "Uses the steering-angle table from the EPS firmware in place of the measured map on an angle-loop Accord. " +
-                             "Only needed if the car turns less than openpilot asks above about 300° of wheel angle; racks differ and most cars do not need it. Applies after the next startup")
+                             "Only needed if the car turns less than openpilot asks above about 300° of wheel angle; " +
+                             "racks differ and most cars do not need it. Applies after the next startup")
         rows.append(replace(row, available=row.available and self._readable("HondaAngleUndersteerCorrection"),
                             capability=understeer_capability))
       rows.extend(self.tesla_screen.rows(parked))

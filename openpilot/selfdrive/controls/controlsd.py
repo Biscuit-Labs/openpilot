@@ -203,6 +203,9 @@ class Controls:
     self.max_lateral_accel = lateral_accel_limit(self.CP.carFingerprint, honda_eps,
                                                 os.getenv("CRV_EPS_LATERAL_ACCEL_TRIAL") == "1")
     self.rack_map = get_rack_map(self.CP, self.LaC.calibration) if honda_eps else None
+    if isinstance(self.LaC, LatControlAngle):
+      # one read at startup: the map a drive steers through and measures curvature through does not change mid-drive
+      self.LaC.use_understeer_correction(self.params.get_bool("HondaAngleUndersteerCorrection"))
     self.vgr_inverse = self.LaC.vgr_inverse if isinstance(self.LaC, LatControlAngle) else None
     self.lat_delay_schedule = lateral_delay_schedule(self.CP) if honda_eps else None
     # and keeps vfn's model-curvature smoothing: the 0.1 s low-pass's delay here, and the action ramped across each frame

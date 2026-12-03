@@ -219,13 +219,28 @@ def _firmware_published_tenths(acc):
   return lin, lin + c
 
 
-def test_rack_map_is_the_firmware_table():
-  linear_bp, angle_bp = inverse = get_honda_vgr_inverse(HondaFlags.EPS_ANGLE_LOOP_FW)
+def test_measured_map_is_served_unless_understeer_correction_is_on():
+  measured = (ACCORD_ANGLE_LOOP_MEASURED_VGR_LINEAR_BP, ACCORD_ANGLE_LOOP_MEASURED_VGR_ANGLE_BP)
+  assert get_honda_vgr_inverse(HondaFlags.EPS_ANGLE_LOOP_FW) is not None
+  assert get_honda_vgr_inverse(HondaFlags.EPS_ANGLE_LOOP_FW) == measured
+  assert get_honda_vgr_inverse(HondaFlags.EPS_ANGLE_LOOP_FW, understeer_correction=False) == measured
+  corrected = get_honda_vgr_inverse(HondaFlags.EPS_ANGLE_LOOP_FW, understeer_correction=True)
+  assert corrected != measured
+  # the two agree on centre and part in tight turns: the correction asks for more wheel there
+  assert vgr_linear_to_physical(20.0, corrected) == pytest.approx(vgr_linear_to_physical(20.0, measured), abs=0.05)
+  assert vgr_linear_to_physical(400.0, corrected) > vgr_linear_to_physical(400.0, measured) + 10.0
+  # the setting reaches no other Honda map
+  for flag in (HondaFlags.VGR_CLARITY_TRW_A020, 0):
+    assert get_honda_vgr_inverse(flag, understeer_correction=True) == get_honda_vgr_inverse(flag)
+
+
+def test_understeer_correction_map_is_the_firmware_table():
+  linear_bp, angle_bp = inverse = get_honda_vgr_inverse(HondaFlags.EPS_ANGLE_LOOP_FW, understeer_correction=True)
   assert angle_bp[-1] >= P.ANGLE_LIMITS.STEER_ANGLE_MAX
   assert all(b > a for a, b in zip(linear_bp, linear_bp[1:], strict=False))
   assert all(b > a for a, b in zip(angle_bp, angle_bp[1:], strict=False))
   centre_slope = (_ACCORD_TVA_A160_C_X[1] * _ACCORD_TVA_A160_DEG_PER_INDEX + _ACCORD_TVA_A160_C_Y[1] / 10.0) / (_ACCORD_TVA_A160_C_X[1] * _ACCORD_TVA_A160_DEG_PER_INDEX)
-  assert centre_slope == pytest.approx(1.155, abs=0.001)
+  assert centre_slope == pytest.approx(1.159, abs=0.001)  # 1.154 with the update file words
   for acc in range(0, 140000, 37):  # out past 430 deg
     lin, published = _firmware_published_tenths(acc)
     # the map reproduces what the EPS publishes for its own linear angle, to the integer steps of the firmware (0.1 deg each)

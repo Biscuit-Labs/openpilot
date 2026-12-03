@@ -63,7 +63,7 @@ def test_accord_desired_angle_goes_through_the_rack_map(curvature, v_ego, on_cen
   angle, linear = _desired_angle(CP, curvature, v_ego, angle_offset=1.5)
   assert angle == pytest.approx(vgr_linear_to_physical(linear, inverse) + 1.5)
   if on_centre:
-    assert angle - 1.5 == pytest.approx(linear, abs=1e-3)  # unit slope on centre; the tangent term is 0.0001 deg here
+    assert angle - 1.5 == pytest.approx(linear)
   else:
     assert abs(angle - 1.5) < abs(linear) - 5.0  # the rack quickens off centre: less wheel for the same curvature
 
@@ -82,3 +82,16 @@ def test_other_angle_cars_are_unchanged():
   angle, linear = _desired_angle(CP, 0.05, 5.0, angle_offset=1.5)
   assert angle == linear + 1.5  # no rack map
   assert _saturated(CP, steer_limited_by_safety=False)[-1]  # raw angle-error rule
+
+
+def test_understeer_correction_swaps_the_accord_rack_map():
+  CP = _accord()
+  lac = LatControlAngle(CP, None, DT)
+  measured = get_honda_vgr_inverse(CP.flags)
+  corrected = get_honda_vgr_inverse(CP.flags, understeer_correction=True)
+  assert corrected != measured
+  assert lac.vgr_inverse == measured  # off by default
+  lac.use_understeer_correction(True)
+  assert lac.vgr_inverse == corrected
+  lac.use_understeer_correction(False)
+  assert lac.vgr_inverse == measured

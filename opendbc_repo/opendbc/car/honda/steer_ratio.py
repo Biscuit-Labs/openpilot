@@ -266,7 +266,7 @@ _ACCORD_ANGLE_LOOP_RATIO = [16.88, 16.88, 16.88, 16.25, 15.97, 15.45, 15.03, 14.
 # The on-centre ratio every angle drive ran; CP.steerRatio, so the learner's seed. The map is relative to the centre.
 ACCORD_ANGLE_LOOP_STEER_RATIO = 16.84
 
-# The measured map above as (linear, published) axes; kept for comparison, no longer the served map.
+# The measured map above as (linear, published) axes: the served map unless Understeer Correction is on.
 # An overall ratio R, not a local gain: the road wheels are at published / R(published) = linear / R(0).
 ACCORD_ANGLE_LOOP_MEASURED_VGR_ANGLE_BP = [float(a) for a in (*range(_ACCORD_ANGLE_LOOP_RATIO_BP[-1] + 1), 500)]
 ACCORD_ANGLE_LOOP_MEASURED_VGR_LINEAR_BP = [a * _ACCORD_ANGLE_LOOP_RATIO[0] / _piecewise(a, _ACCORD_ANGLE_LOOP_RATIO_BP, _ACCORD_ANGLE_LOOP_RATIO)
@@ -283,9 +283,15 @@ ACCORD_ANGLE_LOOP_MEASURED_VGR_LINEAR_BP = [a * _ACCORD_ANGLE_LOOP_RATIO[0] / _p
 # measured map within 1-3 %; past 180 deg the car quickens 2-5 % more than this table (linkage, not in the EPS) and
 # less than the measured map's frozen tail (9 % at 300+ deg). Few samples there: parking speed only.
 # Not checked: the A340 compile's table (the A34x family shares this flag).
-_ACCORD_TVA_A160_C_X = [0, 784, 1162, 1503, 1858, 2284, 4340, 11513]  # 0xC6892, index units
-_ACCORD_TVA_A160_C_Y = [0, 43, 59, 69, 73, 72, 45, -52]  # 0xC68A2, 0.1 deg added to the linear angle
-_ACCORD_TVA_A160_K613A = 1159
+# Served only with the HondaAngleUndersteerCorrection setting (default off): the measured map above stays the default.
+# The words below are the factory set read from a 2018 TVAA6 unit before any flash (page 0xC6000 CRC word 0xD895ECBA;
+# a 2019 TWAA1 unit carried the same 49 bytes). The update file (V9B stock, V300 rev 2) carries
+#   X [0, 784, 1162, 1503, 1858, 2284, 4340, 11513]   Y [0, 43, 59, 69, 73, 72, 45, -52]   0xC613A = 1159
+# and an EPS that took the whole page from that file runs those. The two differ by at most 0.4 deg of published angle
+# below the last knot. The software id is the same for both, so the fork cannot tell which one an EPS holds.
+_ACCORD_TVA_A160_C_X = [0, 784, 1162, 1503, 1858, 2284, 4340, 12160]  # 0xC6892, index units
+_ACCORD_TVA_A160_C_Y = [0, 44, 60, 70, 75, 74, 49, -52]  # 0xC68A2, 0.1 deg added to the linear angle
+_ACCORD_TVA_A160_K613A = 1157
 _ACCORD_TVA_A160_K6432 = 900
 # rotor-linear degrees per index unit: acc = index * 512 / 45, lin = acc * K613A * K6432 / (8 * 256 * 16384) tenths
 _ACCORD_TVA_A160_DEG_PER_INDEX = (512 / 45) * _ACCORD_TVA_A160_K613A * _ACCORD_TVA_A160_K6432 / (8 * 256 * 16384) / 10
@@ -323,7 +329,7 @@ def _build_accord_tva_a160_inverse():
   return linear_bp, angle_bp
 
 
-ACCORD_ANGLE_LOOP_VGR_LINEAR_BP, ACCORD_ANGLE_LOOP_VGR_ANGLE_BP = _build_accord_tva_a160_inverse()
+ACCORD_ANGLE_LOOP_FIRMWARE_VGR_LINEAR_BP, ACCORD_ANGLE_LOOP_FIRMWARE_VGR_ANGLE_BP = _build_accord_tva_a160_inverse()
 
 
 HONDA_VGR_INVERSE_BY_PROFILE = {
@@ -335,7 +341,7 @@ HONDA_VGR_INVERSE_BY_PROFILE = {
   HONDA_VGR_RDX_TJB_A220: (RDX_TJB_A220_VGR_LINEAR_BP, RDX_TJB_A220_VGR_ANGLE_BP),
   HONDA_VGR_RIDGELINE_T6Z_A110: (RIDGELINE_T6Z_A110_VGR_LINEAR_BP, RIDGELINE_T6Z_A110_VGR_ANGLE_BP),
   HONDA_VGR_ODYSSEY_THR_A020: (ODYSSEY_THR_A020_VGR_LINEAR_BP, ODYSSEY_THR_A020_VGR_ANGLE_BP),
-  HONDA_VGR_ACCORD_ANGLE_LOOP: (ACCORD_ANGLE_LOOP_VGR_LINEAR_BP, ACCORD_ANGLE_LOOP_VGR_ANGLE_BP),
+  HONDA_VGR_ACCORD_ANGLE_LOOP: (ACCORD_ANGLE_LOOP_MEASURED_VGR_LINEAR_BP, ACCORD_ANGLE_LOOP_MEASURED_VGR_ANGLE_BP),
 }
 
 # Each A table's centre divisor (Y[0]): the published angle is raw * 2**14 / Y, so a published degree near centre is
@@ -357,7 +363,14 @@ HONDA_VGR_INVERSE_BY_FLAG = {
 }
 
 
-def get_honda_vgr_inverse(flags):
+def get_honda_vgr_inverse(flags, understeer_correction=False):
+  """The rack map for these CarParams flags, or None.
+
+  understeer_correction (the HondaAngleUndersteerCorrection setting) only changes the angle-loop Accord: the firmware
+  table with tangent geometry in place of the measured map.
+  """
+  if understeer_correction and int(flags) & int(HONDA_VGR_PROFILE_FLAGS[HONDA_VGR_ACCORD_ANGLE_LOOP]):
+    return ACCORD_ANGLE_LOOP_FIRMWARE_VGR_LINEAR_BP, ACCORD_ANGLE_LOOP_FIRMWARE_VGR_ANGLE_BP
   for flag, inverse in HONDA_VGR_INVERSE_BY_FLAG.items():
     if int(flags) & flag:
       return inverse

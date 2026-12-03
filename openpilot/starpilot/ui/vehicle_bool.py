@@ -52,6 +52,6 @@ def confirmation_question(request):
   if request.key == "HondaBcanTurnSignals":
     return f"{verb} B-CAN turn signals? The body BCM holds the lamp for the lane change and cancels it after. This refreshes during the drive."
   if request.key == "HondaAngleUndersteerCorrection":
-    return (f"{verb} understeer correction above 300° after the next startup? "
+    return (f"{verb} understeer correction above 300° after the next startup? " +
             "Only needed if the car turns less than openpilot asks in tight turns; racks differ.")
   raise ValueError("Unsupported vehicle preference")

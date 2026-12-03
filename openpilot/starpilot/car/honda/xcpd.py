@@ -11,6 +11,7 @@ from opendbc.car.structs import car
 import openpilot.cereal.messaging as default_messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.starpilot.car.honda.xcp_fw_survey import XcpFwSurvey
 from openpilot.starpilot.car.honda.xcp_radar_logger import (
   _DEFAULT_ASSIST_SHM_PATH,
   _DEFAULT_SENDER_LOCK_PATH,
@@ -58,12 +59,16 @@ def run_xcpd(
   cp_bytes: bytes | None = None
   car_state_seen = False
   latest_v_ego = 0.0
+  latest_standstill: bool | None = None
 
   while not stop_event.is_set():
     cs_msg = _drain_latest(car_state_sock, messaging_mod.recv_one_or_none)
     if cs_msg is not None:
       car_state_seen = True
       latest_v_ego = float(cs_msg.carState.vEgo)
+      st_val = getattr(cs_msg.carState, "standstill", None)
+      if st_val is not None:
+        latest_standstill = bool(st_val)
     if cp_bytes is None:
       raw = params.get("CarParams")
       if raw:
@@ -91,8 +96,34 @@ def run_xcpd(
   )
   try:
     if not logger.enabled:
-      cloudlog.info("xcpd: logger disabled for current vehicle or lock held; idling")
-      if not exit_if_disabled:
+      logger.close()
+      if XcpFwSurvey.is_eligible(CP):
+        survey = XcpFwSurvey(CP, sender=sender, sender_lock_path=sender_lock_path)
+        try:
+          if survey.enabled:
+            cloudlog.info(f"xcpd: unmapped Bosch-A radar FW ({survey.radar_fw or 'none'}); running parked XCP survey")
+            can_sock = messaging_mod.sub_sock("can", timeout=5)
+            survey.arm_tx(clock_ns())
+            try:
+              while not stop_event.is_set() and not survey.done:
+                can_strs = messaging_mod.drain_sock_raw(can_sock, wait_for_one=True)
+                now_ns = clock_ns()
+                cs_msg = _drain_latest(car_state_sock, messaging_mod.recv_one_or_none)
+                if cs_msg is not None:
+                  latest_v_ego = float(cs_msg.carState.vEgo)
+                  st_val = getattr(cs_msg.carState, "standstill", None)
+                  if st_val is not None:
+                    latest_standstill = bool(st_val)
+                survey.step_io(can_strs, now_ns, v_ego=latest_v_ego, standstill=latest_standstill)
+            finally:
+              del can_sock
+          else:
+            cloudlog.info("xcpd: logger and survey lock held or disabled; idling")
+        finally:
+          survey.close()
+      else:
+        cloudlog.info("xcpd: logger disabled for current vehicle or lock held; idling")
+      if not exit_if_disabled and not stop_event.is_set():
         stop_event.wait()
       return
 

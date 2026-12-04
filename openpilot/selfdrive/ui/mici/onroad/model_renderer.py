@@ -418,7 +418,7 @@ class ModelRenderer(ModelGeometry, Widget):
     if not getattr(self, '_paint', True):
       return
 
-    style = lane_style_from_sm(ui_state.sm, ui_state.CP)
+    style = lane_style_from_sm(ui_state.sm, getattr(ui_state, "CP", None))
     for i, lane_line in enumerate(self._lane_lines):
       if lane_line.projected_points.size == 0:
         continue

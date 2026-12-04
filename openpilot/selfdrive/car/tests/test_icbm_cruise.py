@@ -161,7 +161,7 @@ def _engage(pre_mph, new_mph, lag, events=(), prior_mph=None):
   h.update_v_cruise(_cs(pre_mph * MPH), True, False)
   h.initialize_v_cruise(prev, False, resume=None, is_metric=False)
   settling = []
-  for i in range(lag):
+  for _ in range(lag):
     h.update_v_cruise(_cs(pre_mph * MPH), True, False)
     settling.append(h.icbm_settling)
   h.update_v_cruise(_cs(new_mph * MPH), True, False)

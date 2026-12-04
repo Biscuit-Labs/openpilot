@@ -10,10 +10,10 @@ from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR, CarControllerParams
 
 
-def owner(identity=CAR.HONDA_ACCORD):
+def owner(identity=CAR.HONDA_ACCORD, coast=None):
   cp = CarInterface.get_params(identity, gen_empty_fingerprint(), [], True, False, False)
   assert qualified(cp)
-  return BoschLongitudinal(cp, CarControllerParams(cp))
+  return BoschLongitudinal(cp, CarControllerParams(cp), coast)
 
 
 def inputs(speed=0.0, measured=0.0, active=True, state="pid", gas=False, brake=False):
@@ -231,3 +231,174 @@ def test_brake_edge_launch_from_stopping_ramps_gas_faster_than_a_brake_cycle_rel
   assert launch[n_launch] == 500. and cycle[n_launch] < 500.
   assert all(a >= b for a, b in zip(launch, cycle, strict=True))
   assert cycle[-1] == 500.
+
+
+def test_coast_switch_off_is_bit_identical_to_the_code_before_the_change():
+  # 60 s of a synthetic force sequence (with stopping states and long-control drops): the brake edge without a coast
+  # force must give, frame for frame, the request, hold and release bookkeeping of the rules as they were before the
+  # coast band (reference below = the pre-change update()), and the switch-off Accord must never pass a coast force.
+  import math
+
+  import numpy as np
+  from opendbc.car.honda.bosch_longitudinal import (
+    BOSCH_A_BRAKE_FORCE_ON, BOSCH_A_BRAKE_HOLD_ESCAPE, BOSCH_A_BRAKE_MIN_HOLD_S, BOSCH_A_LAUNCH_GAS_RAMP_S,
+    BOSCH_A_RELEASE_GAS_RAMP_S, BOSCH_BRAKE_FORCE_RELEASE, BoschABrakeEdge)
+
+  class Before:
+    def __init__(self, dt):
+      self.dt = dt
+      self.reset()
+
+    def reset(self):
+      self.braking, self.hold_s, self.release_s, self.stopping = False, 0.0, math.inf, False
+      self.ramp_s = BOSCH_A_RELEASE_GAS_RAMP_S
+
+    def update(self, force, stopping, long_active):
+      if not long_active:
+        self.reset()
+        return False
+      was_braking, was_stopping = self.braking, self.stopping
+      self.stopping = stopping
+      if stopping:
+        self.braking = True
+      elif self.braking:
+        held = self.hold_s < BOSCH_A_BRAKE_MIN_HOLD_S and force <= BOSCH_A_BRAKE_HOLD_ESCAPE
+        self.braking = held or force <= BOSCH_BRAKE_FORCE_RELEASE
+      else:
+        self.braking = force < BOSCH_A_BRAKE_FORCE_ON
+      if self.braking:
+        self.hold_s = self.hold_s + self.dt if was_braking else 0.0
+        self.release_s = math.inf
+      elif was_braking:
+        self.release_s = 0.0
+        self.ramp_s = BOSCH_A_LAUNCH_GAS_RAMP_S if was_stopping else BOSCH_A_RELEASE_GAS_RAMP_S
+      else:
+        self.release_s += self.dt
+      return self.braking
+
+  n = int(60.0 / 0.02)
+  rng = np.random.default_rng(42)
+  force = 0.8 * np.sin(np.linspace(0.0, 12.0 * np.pi, n)) + rng.normal(0.0, 0.15, n)
+  old, new = Before(0.02), BoschABrakeEdge(0.02)
+  for i in range(n):
+    stopping, active = 400 <= i % 800 < 425, not (700 <= i % 900 < 715)
+    assert old.update(float(force[i]), stopping, active) == new.update(float(force[i]), stopping, active)
+    assert (old.hold_s, old.release_s, old.ramp_s) == (new.hold_s, new.release_s, new.ramp_s)
+
+  controller = owner(coast=False)
+  assert not controller.coast_enabled
+  seen = []
+  edge_update = controller.brake_edge.update
+  controller.brake_edge.update = lambda *args: seen.append(args[3] if len(args) > 3 else None) or edge_update(*args)
+  cc = structs.CarControl(longActive=True)
+  cc.actuators.longControlState = "pid"
+  cs = SimpleNamespace(out=SimpleNamespace(vEgo=15.0, aEgo=0.0, gasPressed=False, brakePressed=False))
+  for accel in (-0.3, -0.6, 0.2):
+    controller.update(cc, cs, accel)
+  assert seen == [None, None, None] and not controller.coast_active
+
+
+def test_coast_flag_file_decides_the_switch(monkeypatch, tmp_path):
+  import opendbc.car.honda.bosch_longitudinal as module
+  monkeypatch.setattr(module, "BOSCH_A_COAST_FLAG", tmp_path / "bosch_coast_enable")
+  assert not owner(coast=None).coast_enabled
+  (tmp_path / "bosch_coast_enable").touch()
+  assert owner(coast=None).coast_enabled
+  assert not owner(coast=False).coast_enabled
+
+
+def test_coast_band_is_accord_only_even_with_the_switch_on():
+  for identity in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G):
+    assert not owner(identity, coast=True).coast_enabled
+
+
+def test_coast_band_coasts_the_force_between_the_on_threshold_and_the_old_threshold():
+  from opendbc.car.honda.bosch_longitudinal import (BOSCH_A_BRAKE_FORCE_ON, BOSCH_A_COAST_BRAKE_MARGIN,
+                                                    get_honda_bosch_coast_force, get_honda_bosch_wind_brake_mps2)
+  controller = owner(coast=True)
+  assert controller.coast_enabled
+  v = 15.0
+  wind = get_honda_bosch_wind_brake_mps2(v)
+  on_threshold = min(BOSCH_A_BRAKE_FORCE_ON, get_honda_bosch_coast_force(v, 1.0) - BOSCH_A_COAST_BRAKE_MARGIN)
+  force = (on_threshold + BOSCH_A_BRAKE_FORCE_ON) / 2.0
+  cc, cs = inputs(speed=v)
+  assert not controller.update(cc, cs, force - wind)[3]
+  assert controller.coast_active
+
+
+def test_coast_band_brakes_unchanged_below_the_on_threshold():
+  from opendbc.car.honda.bosch_longitudinal import (BOSCH_A_BRAKE_FORCE_ON, BOSCH_A_COAST_BRAKE_MARGIN,
+                                                    get_honda_bosch_coast_force, get_honda_bosch_wind_brake_mps2)
+  controller = owner(coast=True)
+  v = 15.0
+  wind = get_honda_bosch_wind_brake_mps2(v)
+  on_threshold = min(BOSCH_A_BRAKE_FORCE_ON, get_honda_bosch_coast_force(v, 1.0) - BOSCH_A_COAST_BRAKE_MARGIN)
+  cc, cs = inputs(speed=v)
+  assert controller.update(cc, cs, (on_threshold - 0.05) - wind)[3]
+  assert not controller.coast_active
+
+
+def test_coast_band_releases_when_the_force_is_back_within_the_release_margin_after_the_hold():
+  from opendbc.car.honda.bosch_longitudinal import (BOSCH_A_BRAKE_MIN_HOLD_S, BOSCH_A_BRAKE_FORCE_ON,
+                                                    BOSCH_A_COAST_BRAKE_MARGIN, BOSCH_A_COAST_RELEASE_MARGIN,
+                                                    BOSCH_BRAKE_FORCE_RELEASE, get_honda_bosch_coast_force,
+                                                    get_honda_bosch_wind_brake_mps2)
+  controller = owner(coast=True)
+  v = 15.0
+  wind = get_honda_bosch_wind_brake_mps2(v)
+  coast_force = get_honda_bosch_coast_force(v, 1.0)
+  on_threshold = min(BOSCH_A_BRAKE_FORCE_ON, coast_force - BOSCH_A_COAST_BRAKE_MARGIN)
+  release_threshold = min(BOSCH_BRAKE_FORCE_RELEASE, coast_force - BOSCH_A_COAST_RELEASE_MARGIN)
+  force = (release_threshold + 0.2) / 2.0
+  cc, cs = inputs(speed=v)
+  assert controller.update(cc, cs, (on_threshold - 0.05) - wind)[3]
+  frames = 0
+  while controller.update(cc, cs, force - wind)[3]:
+    frames += 1
+  assert frames * controller.brake_edge.dt == pytest.approx(BOSCH_A_BRAKE_MIN_HOLD_S)
+
+
+def test_coast_band_still_enforces_the_minimum_hold():
+  from opendbc.car.honda.bosch_longitudinal import (BOSCH_A_BRAKE_MIN_HOLD_S, BOSCH_A_BRAKE_FORCE_ON,
+                                                    BOSCH_A_COAST_BRAKE_MARGIN, get_honda_bosch_coast_force,
+                                                    get_honda_bosch_wind_brake_mps2)
+  controller = owner(coast=True)
+  v = 15.0
+  wind = get_honda_bosch_wind_brake_mps2(v)
+  on_threshold = min(BOSCH_A_BRAKE_FORCE_ON, get_honda_bosch_coast_force(v, 1.0) - BOSCH_A_COAST_BRAKE_MARGIN)
+  cc, cs = inputs(speed=v)
+  assert controller.update(cc, cs, (on_threshold - 0.05) - wind)[3]
+  frames = 0
+  while controller.update(cc, cs, 0.1 - wind)[3]:
+    frames += 1
+  assert frames * controller.brake_edge.dt == pytest.approx(BOSCH_A_BRAKE_MIN_HOLD_S)
+
+
+def test_coast_band_stopping_forces_the_request_on():
+  controller = owner(coast=True)
+  cc, cs = inputs(speed=15.0, state="stopping")
+  assert controller.update(cc, cs, 0.1)[3]
+
+
+def test_coast_band_below_min_speed_uses_the_old_threshold():
+  from opendbc.car.honda.bosch_longitudinal import get_honda_bosch_wind_brake_mps2
+  controller = owner(coast=True)
+  v = 5.0
+  wind = get_honda_bosch_wind_brake_mps2(v)
+  cc, cs = inputs(speed=v)
+  assert not controller.update(cc, cs, -0.15 - wind)[3]
+  assert not controller.coast_active
+  assert controller.update(cc, cs, -0.25 - wind)[3]
+
+
+def test_coast_band_long_active_drop_resets():
+  from opendbc.car.honda.bosch_longitudinal import (BOSCH_A_BRAKE_FORCE_ON, BOSCH_A_COAST_BRAKE_MARGIN,
+                                                    get_honda_bosch_coast_force, get_honda_bosch_wind_brake_mps2)
+  controller = owner(coast=True)
+  v = 15.0
+  wind = get_honda_bosch_wind_brake_mps2(v)
+  on_threshold = min(BOSCH_A_BRAKE_FORCE_ON, get_honda_bosch_coast_force(v, 1.0) - BOSCH_A_COAST_BRAKE_MARGIN)
+  cc, cs = inputs(speed=v)
+  assert controller.update(cc, cs, (on_threshold - 0.05) - wind)[3]
+  cc.longActive = False
+  assert not controller.update(cc, cs, (on_threshold - 0.05) - wind)[3]

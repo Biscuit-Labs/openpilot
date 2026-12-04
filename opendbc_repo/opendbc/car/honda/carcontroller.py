@@ -217,6 +217,7 @@ class CarController(CarControllerBase):
       accel = 0.0
       gas, brake = 0.0, 0.0
       self.standstill_hold.latched = False
+      self.standstill_hold.floor = 0.0
 
     # *** rate limit steer ***
     if _projection is not None:

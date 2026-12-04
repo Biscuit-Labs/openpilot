@@ -208,14 +208,66 @@ _CRV_TLA_LAYOUT = _ArrayBLayout(
   0x40034358,
   0x40039834,
 )
+_ARRAY_B_LAYOUT_BY_FW: dict[str, _ArrayBLayout] = {
+  "36802-TBA-A150": _CIVIC_TBA_LAYOUT,
+  "36802-TBA-A160": _ArrayBLayout(
+    0x400371C4, 0x400371D4, 16, 22, 0x40032B0C, 0x4003683C, 0x4003981C,
+  ),
+  "36802-TGH-A140": _ArrayBLayout(
+    0x4003695C, 0x4003696C, 16, 22, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
+  ),
+  "36802-TLA-A070": _CRV_TLA_LAYOUT,
+  "36802-TVA-A180": _ArrayBLayout(
+    0x40034FB4, 0x40034FBC, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
+  ),
+  "36802-TWA-A210": _ArrayBLayout(
+    0x400350B4, 0x400350BC, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
+  ),
+  "36802-TGG-A070": _ArrayBLayout(
+    0x40033968, 0x40033970, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
+  ),
+  "36802-TGG-G060": _ArrayBLayout(
+    0x40034C48, 0x40034C50, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
+  ),
+  "36802-TJB-A050": _ArrayBLayout(
+    0x400350B4, 0x400350BC, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
+  ),
+  "36802-TXM-A080": _ArrayBLayout(
+    0x40036094, 0x4003609C, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
+  ),
+}
 _ARRAY_B_LAYOUT_BY_FINGERPRINT = {
   "HONDA_CRV_5G": _CRV_TLA_LAYOUT,
   "HONDA_CRV_HYBRID": _CRV_TLA_LAYOUT,
 }
 
 
+def _extract_fwd_radar_fw(CP) -> str | None:
+  for fw in getattr(CP, "carFw", ()) or ():
+    if str(getattr(fw, "ecu", "")).lower() != "fwdradar":
+      continue
+    ver = getattr(fw, "fwVersion", b"")
+    if isinstance(ver, (bytes, bytearray)):
+      ver_str = bytes(ver).split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip()
+    else:
+      ver_str = str(ver).split("\x00", 1)[0].strip()
+    if ver_str:
+      return ver_str
+  return None
+
+
+def _resolve_array_b_layout_optional(CP) -> _ArrayBLayout | None:
+  fw = _extract_fwd_radar_fw(CP)
+  if fw is not None:
+    return _ARRAY_B_LAYOUT_BY_FW.get(fw)
+  fp = getattr(CP, "carFingerprint", "")
+  if fp in ("", "HONDA_CIVIC_BOSCH"):
+    return _CIVIC_TBA_LAYOUT
+  return _ARRAY_B_LAYOUT_BY_FINGERPRINT.get(fp)
+
+
 def _resolve_array_b_layout(CP) -> _ArrayBLayout:
-  return _ARRAY_B_LAYOUT_BY_FINGERPRINT.get(getattr(CP, "carFingerprint", ""), _CIVIC_TBA_LAYOUT)
+  return _resolve_array_b_layout_optional(CP) or _CIVIC_TBA_LAYOUT
 
 XCP_UI_SHM_PATH = Path("/dev/shm/xcp_radar_points.json") if Path("/dev/shm").is_dir() else None
 XCP_ASSIST_SHM_PATH = Path("/dev/shm/xcp_radar_assist.json") if Path("/dev/shm").is_dir() else None
@@ -335,7 +387,8 @@ class XcpRadarLogger:
     probe_wayb: bool | None = None,
     pipeline_depth: int | None = None,
   ) -> None:
-    layout = _resolve_array_b_layout(CP)
+    resolved_layout = _resolve_array_b_layout_optional(CP)
+    layout = resolved_layout if resolved_layout is not None else _CIVIC_TBA_LAYOUT
     self._array_b_base = layout.array_b_base
     self._rec0 = layout.rec0
     self._kin_offset = layout.kin_offset
@@ -442,6 +495,7 @@ class XcpRadarLogger:
         and bool(CP.flags & HondaFlags.BOSCH)
         and not bool(CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD))
         and not bool(CP.passive)
+        and resolved_layout is not None
       ):
         if resolved_lock_path is not None:
           fd = os.open(resolved_lock_path, os.O_CREAT | os.O_RDWR, 0o644)

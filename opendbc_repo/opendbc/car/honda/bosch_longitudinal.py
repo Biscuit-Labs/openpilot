@@ -1,5 +1,4 @@
 import math
-from pathlib import Path
 
 import numpy as np
 
@@ -39,7 +38,6 @@ BOSCH_A_BRAKE_HOLD_ESCAPE = 0.2
 BOSCH_A_RELEASE_GAS_START = 35.0
 BOSCH_A_RELEASE_GAS_RAMP_S = 1.0
 BOSCH_A_LAUNCH_GAS_RAMP_S = 0.5
-BOSCH_A_COAST_FLAG = Path("/data/bosch_coast_enable")   # switch file, read once when BoschLongitudinal is built
 BOSCH_A_COAST_BP = [0.0, 8.0, 12.0, 25.0]               # m/s
 BOSCH_A_COAST_V = [-0.20, -0.20, -0.35, -0.35]          # m/s^2 on a level road with the throttle closed
 BOSCH_A_COAST_BRAKE_MARGIN = 0.15    # brake request starts only this far below the coast force
@@ -179,18 +177,15 @@ class BoschLongitudinal:
     self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL) if bosch_a else None
     self.brake_edge = BoschABrakeEdge(2 * DT_CTRL) if bosch_a else None
     self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL) if bosch_a else None
-    # Coast band: the Accord's closed-throttle force sets the brake threshold; switch file read once here (coast overrides in tests).
-    self.coast_enabled = bool(bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD and
-                              (coast is True or (coast is None and self.coast_flag())))
+    # Coast band: the Accord's closed-throttle force sets the brake threshold. Off until configure_controller
+    # applies the saved HondaBoschCoastBand preference (set_coast); the coast argument is a test override.
+    self.coast_enabled = bool(bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD and coast is True)
     self.coast_active = False
     self.set_factors(1.0, 1.0)
 
-  @staticmethod
-  def coast_flag() -> bool:
-    try:
-      return BOSCH_A_COAST_FLAG.is_file()
-    except OSError:
-      return False
+  def set_coast(self, enabled: bool):
+    """Apply the saved coast-band preference; the Bosch-A Accord gate stays in this class."""
+    self.coast_enabled = bool(enabled and bosch_a_harness(self.CP) and self.CP.carFingerprint == CAR.HONDA_ACCORD)
 
   def set_factors(self, gas, wind):
     if self.civic_learner is not None:

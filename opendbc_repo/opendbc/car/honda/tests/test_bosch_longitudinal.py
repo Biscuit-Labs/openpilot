@@ -130,6 +130,34 @@ def test_actual_configure_loads_typed_factors_without_startup_rewrite():
     assert writes == [("HondaGasFactorParams", 1.2), ("HondaWindFactorParams", 0.9)]
 
 
+def test_configure_applies_the_saved_coast_band_preference(tmp_path):
+  from openpilot.common.params import Params
+  from openpilot.starpilot.controller_extensions import configure_controller
+
+  def configured(identity):
+    cp = CarInterface.get_params(identity, gen_empty_fingerprint(), [], True, False, False)
+    ci = CarInterface(cp)
+    configure_controller(ci, params)
+    return ci
+
+  params = Params(str(tmp_path))
+  params.put_bool("HondaBoschCoastBand", True, block=True)
+  ci = configured(CAR.HONDA_ACCORD)
+  assert ci.CC.bosch_coast_band.enabled is True
+  assert ci.CC.bosch_longitudinal.coast_enabled
+  ci.CC.bosch_learning_params.persist(0)   # the factor saver next to it keeps its own method
+  params.put_bool("HondaBoschCoastBand", False, block=True)
+  ci = configured(CAR.HONDA_ACCORD)
+  assert ci.CC.bosch_coast_band.enabled is False
+  assert not ci.CC.bosch_longitudinal.coast_enabled
+  # The saved preference is stored on; the Accord-only gate stays inside BoschLongitudinal.
+  params.put_bool("HondaBoschCoastBand", True, block=True)
+  from openpilot.starpilot.car.honda.longitudinal import BoschCoastBandPreference
+  civic = owner(CAR.HONDA_CIVIC_BOSCH)
+  assert BoschCoastBandPreference(params, civic).enabled is True
+  assert not civic.coast_enabled
+
+
 def test_civic_brake_request_starts_deeper_and_coasts_the_band_above():
   controller = owner(CAR.HONDA_CIVIC_BOSCH)
   cc, cs = inputs(speed=3.0)
@@ -298,18 +326,22 @@ def test_coast_switch_off_is_bit_identical_to_the_code_before_the_change():
   assert seen == [None, None, None] and not controller.coast_active
 
 
-def test_coast_flag_file_decides_the_switch(monkeypatch, tmp_path):
-  import opendbc.car.honda.bosch_longitudinal as module
-  monkeypatch.setattr(module, "BOSCH_A_COAST_FLAG", tmp_path / "bosch_coast_enable")
+def test_set_coast_applies_the_saved_preference():
   assert not owner(coast=None).coast_enabled
-  (tmp_path / "bosch_coast_enable").touch()
-  assert owner(coast=None).coast_enabled
+  controller = owner(coast=None)
+  controller.set_coast(True)
+  assert controller.coast_enabled
+  controller.set_coast(False)
+  assert not controller.coast_enabled
   assert not owner(coast=False).coast_enabled
 
 
 def test_coast_band_is_accord_only_even_with_the_switch_on():
   for identity in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G):
     assert not owner(identity, coast=True).coast_enabled
+    controller = owner(identity)
+    controller.set_coast(True)
+    assert not controller.coast_enabled
 
 
 def test_coast_band_coasts_the_force_between_the_on_threshold_and_the_old_threshold():

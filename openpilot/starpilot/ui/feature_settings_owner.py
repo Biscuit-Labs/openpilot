@@ -964,8 +964,9 @@ class FeatureSettingsOwner:
       if coast_band_capability is not None:
         row = self._bool_row("HondaBoschCoastBand", "Coast Before Braking",
                              configurable and parked and self.authority("parked_preferences"),
-                             "Lets the car coast, with neither gas nor brake, when the planned slowdown is no stronger than what lifting off the pedal gives. " +
-                             "Anything stronger brakes as before. Above 18 mph only. Takes effect the next time the car is started.")
+                             "Lets the car coast, with neither gas nor brake, when the planned slowdown is no stronger than " +
+                             "what lifting off the pedal gives. Anything stronger brakes as before. Above 18 mph only. " +
+                             "Takes effect the next time the car is started.")
         rows.append(replace(row, available=row.available and self._readable("HondaBoschCoastBand"), capability=coast_band_capability))
       launch_tune_capability = self._honda_bosch_launch_tune_capability()
       if launch_tune_capability is not None:

@@ -38,6 +38,14 @@ BOSCH_A_BRAKE_HOLD_ESCAPE = 0.2
 BOSCH_A_RELEASE_GAS_START = 35.0
 BOSCH_A_RELEASE_GAS_RAMP_S = 1.0
 BOSCH_A_LAUNCH_GAS_RAMP_S = 0.5
+# Coast table: level-road deceleration with openpilot sending no gas. First road check 2026-12-05 (routes ac/ad):
+# 18-25 m/s measured -0.28..-0.45 (n=17 stretches, matches -0.35); at ~11 m/s only -0.14..-0.23 (n=3) where the
+# old table said -0.31, so the brake came late with a ~0.6 m/s^2 step. Low end lowered to what the car does.
+BOSCH_A_COAST_BP = [0.0, 8.0, 12.0, 18.0, 25.0]         # m/s
+BOSCH_A_COAST_V = [-0.15, -0.15, -0.18, -0.35, -0.35]   # m/s^2 on a level road with openpilot's gas request off
+BOSCH_A_COAST_BRAKE_MARGIN = 0.15    # brake request starts only this far below the coast force
+BOSCH_A_COAST_RELEASE_MARGIN = 0.03  # an active request ends once the force is back within this of the coast force
+BOSCH_A_COAST_MIN_V = 8.0            # m/s; below it the existing thresholds apply unchanged
 
 CLASSIC_BOSCH_CARS = frozenset((
   CAR.HONDA_NBOX_2G,
@@ -92,7 +100,7 @@ class BoschABrakeEdge:
     self.stopping = False
     self.ramp_s = BOSCH_A_RELEASE_GAS_RAMP_S
 
-  def update(self, gas_pedal_force: float, stopping: bool, long_active: bool) -> bool:
+  def update(self, gas_pedal_force: float, stopping: bool, long_active: bool, coast_force: float | None = None) -> bool:
     if not long_active:
       self.reset()
       return False
@@ -101,11 +109,20 @@ class BoschABrakeEdge:
     self.stopping = stopping
     if stopping:
       self.braking = True
-    elif self.braking:
-      held = self.hold_s < BOSCH_A_BRAKE_MIN_HOLD_S and gas_pedal_force <= BOSCH_A_BRAKE_HOLD_ESCAPE
-      self.braking = held or gas_pedal_force <= BOSCH_BRAKE_FORCE_RELEASE
+    elif coast_force is None:
+      if self.braking:
+        held = self.hold_s < BOSCH_A_BRAKE_MIN_HOLD_S and gas_pedal_force <= BOSCH_A_BRAKE_HOLD_ESCAPE
+        self.braking = held or gas_pedal_force <= BOSCH_BRAKE_FORCE_RELEASE
+      else:
+        self.braking = gas_pedal_force < BOSCH_A_BRAKE_FORCE_ON
     else:
-      self.braking = gas_pedal_force < BOSCH_A_BRAKE_FORCE_ON
+      on_threshold = min(BOSCH_A_BRAKE_FORCE_ON, coast_force - BOSCH_A_COAST_BRAKE_MARGIN)
+      release_threshold = min(BOSCH_BRAKE_FORCE_RELEASE, coast_force - BOSCH_A_COAST_RELEASE_MARGIN)
+      if self.braking:
+        held = self.hold_s < BOSCH_A_BRAKE_MIN_HOLD_S and gas_pedal_force <= BOSCH_A_BRAKE_HOLD_ESCAPE
+        self.braking = held or gas_pedal_force <= release_threshold
+      else:
+        self.braking = gas_pedal_force < on_threshold
     if self.braking:
       self.hold_s = self.hold_s + self.dt if was_braking else 0.0
       self.release_s = math.inf
@@ -127,6 +144,10 @@ class BoschABrakeEdge:
 def get_honda_bosch_wind_brake_mps2(v_ego: float) -> float:
   return float(np.interp(v_ego, [0.0, 13.4, 22.4, 31.3, 40.2], [0.0, 0.049, 0.136, 0.267, 0.441]))
 
+def get_honda_bosch_coast_force(v_ego, wind_factor) -> float:
+  """The gas pedal force at which a closed throttle already delivers the request (force = accel + hill + wind*factor)."""
+  return float(np.interp(v_ego, BOSCH_A_COAST_BP, BOSCH_A_COAST_V)) + get_honda_bosch_wind_brake_mps2(v_ego) * wind_factor
+
 def bosch_a_harness(cp):
   """A verified classic Bosch car running the Bosch-A radar harness (same car gate as BoschARadar)."""
   return (cp.carFingerprint in VERIFIED_BOSCH_A_CARS and not cp.radarUnavailable and
@@ -140,7 +161,7 @@ def qualified(cp):
 
 
 class BoschLongitudinal:
-  def __init__(self, cp, params):
+  def __init__(self, cp, params, coast=None):
     if not qualified(cp):
       raise ValueError("Honda road load requires its admitted classic Bosch profile")
     self.CP = cp
@@ -159,7 +180,15 @@ class BoschLongitudinal:
     self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL) if bosch_a else None
     self.brake_edge = BoschABrakeEdge(2 * DT_CTRL) if bosch_a else None
     self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL) if bosch_a else None
+    # Coast band: the Accord's closed-throttle force sets the brake threshold. Off until configure_controller
+    # applies the saved HondaBoschCoastBand preference (set_coast); the coast argument is a test override.
+    self.coast_enabled = bool(bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD and coast is True)
+    self.coast_active = False
     self.set_factors(1.0, 1.0)
+
+  def set_coast(self, enabled: bool):
+    """Apply the saved coast-band preference; the Bosch-A Accord gate stays in this class."""
+    self.coast_enabled = bool(enabled and bosch_a_harness(self.CP) and self.CP.carFingerprint == CAR.HONDA_ACCORD)
 
   def set_factors(self, gas, wind):
     if self.civic_learner is not None:
@@ -232,7 +261,7 @@ class BoschLongitudinal:
     self.gas = float(np.interp(gas_lookup_input, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     stopping = actuators.longControlState == LongCtrlState.stopping
-    self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive)
+    self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive, CS.out.vEgo)
     self.bosch_last_gas = self.gas
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 
@@ -255,10 +284,14 @@ class BoschLongitudinal:
     self.bosch_last_gas = self.gas
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 
-  def _update_braking(self, gas_pedal_force, stopping, long_active):
+  def _update_braking(self, gas_pedal_force, stopping, long_active, v_ego=None):
     """Brake request; on Bosch-A harness cars also the minimum hold and the gas ramp after release (self.gas)."""
+    self.coast_active = False
     if self.brake_edge is None:
       return update_honda_bosch_braking(self.bosch_braking, gas_pedal_force, stopping, long_active)
-    braking = self.brake_edge.update(gas_pedal_force, stopping, long_active)
+    coast_force = get_honda_bosch_coast_force(v_ego, self.bosch_wind_factor) if (
+      self.coast_enabled and v_ego is not None and not stopping and v_ego >= BOSCH_A_COAST_MIN_V) else None
+    braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, coast_force)
     self.gas = self.brake_edge.limit_gas(self.gas)
+    self.coast_active = coast_force is not None and not braking and gas_pedal_force < BOSCH_A_BRAKE_FORCE_ON
     return braking

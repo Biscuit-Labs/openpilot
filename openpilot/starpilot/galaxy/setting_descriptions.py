@@ -125,6 +125,8 @@ DESCRIPTIONS = {
   'HondaDriverAssistDuringOverride': 'Keeps steering assist active while you override the wheel.',
   'HondaBcanTurnSignals': 'Lets openpilot hold the turn signal for a whole lane change and cancel it after. ' +
                           'Needs a body harness with B-CAN gateway; 10th-gen Accord tested.',
+  'HondaBoschCoastBand': 'Lets the car coast, with neither gas nor brake, when the planned slowdown is no stronger than what lifting off the pedal gives. ' +
+                         'Anything stronger brakes as before. Above 18 mph only. Takes effect the next time the car is started.',
   'DisableSeatbeltCheck': "Allows engaging and staying engaged with the driver's seatbelt unlatched.",
   'RemoteStartBootsComma': 'Wakes comma during GM remote start.',
   'HKGRemoteStartBootsComma': 'Wakes comma during Hyundai, Kia or Genesis remote climate operation.',

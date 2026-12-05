@@ -52,6 +52,6 @@ def confirmation_question(request):
   if request.key == "HondaBcanTurnSignals":
     return f"{verb} B-CAN turn signals? The body BCM holds the lamp for the lane change and cancels it after. This refreshes during the drive."
   if request.key == "HondaBoschCoastBand":
-    return (f"{verb} coasting before braking after the next startup? "
+    return (f"{verb} coasting before braking after the next startup? " +
             "The car coasts, with neither gas nor brake, when the planned slowdown is no stronger than what lifting off the pedal gives.")
   raise ValueError("Unsupported vehicle preference")

@@ -134,16 +134,44 @@ def test_icbm_off_matches_head_cruise_behaviour():
       assert _seq(VCruiseHelper(cp, icbm=False), slc) == _seq(head.VCruiseHelper(cp), slc)
 
 
-def test_icbm_on_native_cruise_owns_set_and_slc_target_moves_ceiling():
-  # ATM: native cruise owns PCM SET even under ICBM; SLC caps through the planner, not the engage speed.
+def test_icbm_on_slc_gates_open_and_target_lowers_or_raises_ceiling():
   h = _helper()
   h.update_v_cruise(_cs(80.0), False, True, slc_enabled=True)
-  assert h.initialize_v_cruise(_cs(80.0), False, slc_target_mps=15.0, is_metric=True) is False
-  assert abs(h.v_cruise_kph - 80.0) < 1e-6  # engage adopts the dash speed, not the SLC target
-  h.apply_slc_target(15.0, True)
-  assert abs(h.v_cruise_kph - 54.0) < 1e-6
-  h.apply_slc_target(30.0, True)
+  assert h.slc_pcm
+  assert h.initialize_v_cruise(_cs(80.0), False, slc_target_mps=15.0, is_metric=True) is True
+  assert abs(h.v_cruise_kph - 54.0) < 1e-6  # SLC sets the software set speed
+  h.apply_slc_target(30.0, True)  # alpha-long behaviour: SLC may also raise it above the driver's speed
   assert abs(h.v_cruise_kph - 108.0) < 1e-6
+  stock = VCruiseHelper(SimpleNamespace(pcmCruise=True, openpilotLongitudinalControl=False, brand="honda", minEnableSpeed=0.0), icbm=False)
+  stock.update_v_cruise(_cs(80.0), False, True, slc_enabled=True)
+  assert not stock.slc_pcm  # ICBM is the only thing that opens it on stock ACC
+
+
+def test_icbm_slc_raises_engage_speed_above_dash():
+  h = _helper()
+  h.update_v_cruise(_cs(80.0), False, True, slc_enabled=True)
+  assert h.initialize_v_cruise(_cs(80.0), False, slc_target_mps=30.0, is_metric=True) is True
+  assert abs(h.v_cruise_kph - 108.0) < 1e-6
+  assert h.icbm_settle_frames == 0  # adopting SLC skips the dash-settle window, so the dash cannot pull it back
+  h.update_v_cruise(_cs(80.0), True, True, slc_enabled=True)
+  assert abs(h.v_cruise_kph - 108.0) < 1e-6
+
+
+def test_icbm_slc_off_or_no_target_keeps_native_set():
+  for slc_enabled, target in ((False, 15.0), (True, None)):
+    h = _helper()
+    h.update_v_cruise(_cs(80.0), False, True, slc_enabled=slc_enabled)
+    assert h.slc_pcm is slc_enabled
+    assert h.initialize_v_cruise(_cs(80.0), False, slc_target_mps=target, is_metric=True) is False
+    assert abs(h.v_cruise_kph - 80.0) < 1e-6  # engage adopts the dash speed
+
+
+def test_opLong_pcm_cruise_without_icbm_keeps_native_set():
+  # bob-unify-car also opens slc_pcm for opLong PCM cars through ToyotaCruise; ATM does not port that.
+  h = VCruiseHelper(SimpleNamespace(pcmCruise=True, openpilotLongitudinalControl=True, brand="toyota", minEnableSpeed=0.0), icbm=False)
+  h.update_v_cruise(_cs(80.0), False, True, slc_enabled=True)
+  assert not h.slc_pcm
+  assert h.initialize_v_cruise(_cs(80.0), False, slc_target_mps=15.0, is_metric=True) is False
 
 
 MPH = 1 / CV.KPH_TO_MPH

@@ -99,6 +99,7 @@ class VCruiseHelper:
   def __init__(self, CP, icbm: bool = False):
     self.CP = CP
     self.icbm = bool(icbm)
+    self.slc_pcm = False  # SLC owns the software set speed on a PCM-cruise car (ICBM only on ATM)
     self.is_metric = False  # last unit seen, for floor_kph
     self.gas_pressed_prev = False
     self.intervals = CruiseIntervals()
@@ -133,6 +134,8 @@ class VCruiseHelper:
 
   def update_v_cruise(self, CS, enabled, is_metric, slc_pending: SlcPendingConfirmation | None = None, *,
                       slc_enabled: bool = False, wheel_context: SlcWheelContext | None = None):
+    # Dom sync (bob-unify-car) gates this on opLong or ICBM; ATM has no ToyotaCruise, so only ICBM opens it.
+    self.slc_pcm = bool(slc_enabled and self.CP.pcmCruise and self.icbm)
     self.is_metric = is_metric
     from opendbc.car.subaru.software_cruise import selected as subaru_software_selected
     subaru_software = subaru_software_selected(self.CP)
@@ -405,8 +408,8 @@ class VCruiseHelper:
     if (not (self.CP.openpilotLongitudinalControl or self.icbm) or slc_target_mps is None or type(slc_target_mps) not in (int, float) or
         not math.isfinite(slc_target_mps) or not V_CRUISE_MIN / 3.6 - 1e-5 <= slc_target_mps <= V_CRUISE_MAX / 3.6 + 1e-5):
       slc_target_mps = None
-    # Native cruise owns PCM SET, including when SLC supplies a planner cap.
-    if self.CP.pcmCruise:
+    # Native cruise owns PCM SET unless SLC owns it (slc_pcm) and has a qualified target to adopt.
+    if self.CP.pcmCruise and (not self.slc_pcm or slc_target_mps is None):
       if self.icbm:
         self._icbm_engage(CS, resume)
       return False
@@ -416,7 +419,7 @@ class VCruiseHelper:
       resume = (0 < self.pending_resume_ns and 0 <= age <= 500_000_000) or any(
         b.type in (ButtonType.accelCruise, ButtonType.resumeCruise) for b in CS.buttonEvents)
     self.pending_resume_ns = 0
-    if resume and self.v_cruise_initialized:
+    if resume and self.v_cruise_initialized and (slc_target_mps is None or not self.CP.pcmCruise):
       self.v_cruise_kph = self.v_cruise_kph_last
       self.v_cruise_cluster_kph = self.v_cruise_kph
       return False

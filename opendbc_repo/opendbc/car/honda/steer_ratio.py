@@ -277,21 +277,21 @@ ACCORD_ANGLE_LOOP_MEASURED_VGR_LINEAR_BP = [a * _ACCORD_ANGLE_LOOP_RATIO[0] / _p
 #   lin = ((((acc >> 3) * [0xC613A]) >> 8) * [0xC6432]) >> 14        acc = accumulated resolver counts
 # and FUN_0003e6d8 publishes 0x14A STEER_ANGLE = lin + C(acc), where FUN_0003e600 interpolates C (0.1 deg) over the
 # index (|acc| * 45) >> 9 with X at 0xC6892 and Y at 0xC68A2, holding Y past the last knot.
-# Checked on six torque-era routes of a TVAA6 car: the 0x18F rate word per deg/s of the published angle varies 20 % by
+# Checked on six torque-era routes of a 2.0T Touring car: the 0x18F rate word per deg/s of the published angle varies 20 % by
 # angle band (6.9 at centre, 8.3 past 150 deg); per deg/s of the angle recovered with this table it is flat to 0.7 %.
 # Against yaw rate on the V300 routes 98/99/9a (overall ratio by band, 45-150 deg) this table is within 1.2 %, the
 # measured map within 1-3 %; past 180 deg the car quickens 2-5 % more than this table (linkage, not in the EPS) and
 # less than the measured map's frozen tail (9 % at 300+ deg). Few samples there: parking speed only.
 # Not checked: the A340 compile's table (the A34x family shares this flag).
 # Served only with the HondaAngleUndersteerCorrection setting (default off): the measured map above stays the default.
-# The words below are the factory set read from a 2018 TVAA6 unit before any flash (page 0xC6000 CRC word 0xD895ECBA;
-# a 2019 TWAA1 unit carried the same 49 bytes). The update file (V9B stock, V300 rev 2) carries
-#   X [0, 784, 1162, 1503, 1858, 2284, 4340, 11513]   Y [0, 43, 59, 69, 73, 72, 45, -52]   0xC613A = 1159
-# and an EPS that took the whole page from that file runs those. The two differ by at most 0.4 deg of published angle
-# below the last knot. The software id is the same for both, so the fork cannot tell which one an EPS holds.
-_ACCORD_TVA_A160_C_X = [0, 784, 1162, 1503, 1858, 2284, 4340, 12160]  # 0xC6892, index units
-_ACCORD_TVA_A160_C_Y = [0, 44, 60, 70, 75, 74, 49, -52]  # 0xC68A2, 0.1 deg added to the linear angle
-_ACCORD_TVA_A160_K613A = 1157
+# The words below are the update file's (V9B stock, V300 rev 2), which an EPS flashed with the angle PTM runs.
+# Two units read before any flash (keys TVAA6 and TWAA1; page 0xC6000 CRC word 0xD895ECBA) carried a factory set
+#   X [0, 784, 1162, 1503, 1858, 2284, 4340, 12160]   Y [0, 44, 60, 70, 75, 74, 49, -52]   0xC613A = 1157
+# which differs by at most 0.4 deg of published angle below the last knot. The software id is the same for both, so
+# the fork cannot tell which one an EPS holds.
+_ACCORD_TVA_A160_C_X = [0, 784, 1162, 1503, 1858, 2284, 4340, 11513]  # 0xC6892, index units
+_ACCORD_TVA_A160_C_Y = [0, 43, 59, 69, 73, 72, 45, -52]  # 0xC68A2, 0.1 deg added to the linear angle
+_ACCORD_TVA_A160_K613A = 1159
 _ACCORD_TVA_A160_K6432 = 900
 # rotor-linear degrees per index unit: acc = index * 512 / 45, lin = acc * K613A * K6432 / (8 * 256 * 16384) tenths
 _ACCORD_TVA_A160_DEG_PER_INDEX = (512 / 45) * _ACCORD_TVA_A160_K613A * _ACCORD_TVA_A160_K6432 / (8 * 256 * 16384) / 10

@@ -62,3 +62,10 @@ class BoschCoastBandPreference:
   def __init__(self, params, owner):
     self.enabled = _flag(params, "HondaBoschCoastBand", False)
     owner.set_coast(self.enabled)
+
+
+class BoschLaunchTunePreference:
+  """The saved launch-tune toggle (HondaBoschLaunchTune), applied once at car start; takes effect the next start."""
+  def __init__(self, params, owner):
+    self.enabled = _flag(params, "HondaBoschLaunchTune", False)
+    owner.set_launch_tune(self.enabled)

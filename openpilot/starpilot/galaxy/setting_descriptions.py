@@ -127,6 +127,9 @@ DESCRIPTIONS = {
                           'Needs a body harness with B-CAN gateway; 10th-gen Accord tested.',
   'HondaBoschCoastBand': 'Lets the car coast, with neither gas nor brake, when the planned slowdown is no stronger than what lifting off the pedal gives. ' +
                          'Anything stronger brakes as before. Above 18 mph only. Takes effect the next time the car is started.',
+  'HondaBoschLaunchTune': 'Stops the gas from building up while the brakes are still letting go at a launch from a stop, then uses a ' +
+                          'fixed gain for the first second of motion. Launches spend less time at full gas and follow the requested ' +
+                          'acceleration more closely. Takes effect the next time the car is started.',
   'DisableSeatbeltCheck': "Allows engaging and staying engaged with the driver's seatbelt unlatched.",
   'RemoteStartBootsComma': 'Wakes comma during GM remote start.',
   'HKGRemoteStartBootsComma': 'Wakes comma during Hyundai, Kia or Genesis remote climate operation.',

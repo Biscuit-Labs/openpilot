@@ -426,6 +426,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaBcanTurnSignals", {PERSISTENT, BOOL, "0"}},
     // Coast band for the Bosch-A Accord brake request (opendbc/car/honda/bosch_longitudinal.py)
     {"HondaBoschCoastBand", {PERSISTENT, BOOL, "0"}},
+    // Launch tune for the Bosch-A Accord gas request (opendbc/car/honda/bosch_longitudinal.py)
+    {"HondaBoschLaunchTune", {PERSISTENT, BOOL, "0"}},
 
     // Modified-EPS PID fine trim, percent per speed band (selfdrive/controls/lib/latcontrol_honda_modified_pid.py).
     // The base banding is in interface.py; these stay 100 (I: 20 low / 0 highway) unless trimming.

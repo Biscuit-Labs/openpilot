@@ -46,6 +46,7 @@
   "HidePersonalityAlerts",
   "HondaBcanTurnSignals",
   "HondaBoschCoastBand",
+  "HondaBoschLaunchTune",
   "HondaDriverAssistDuringOverride",
   "HondaDriverOverrideThreshold",
   "HondaEpsAngleRateLimit",

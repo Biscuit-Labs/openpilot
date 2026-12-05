@@ -296,3 +296,12 @@ class StarPilotSettingsAdapterLarge(Widget):
     self.choice_offset = 0
     self.input.cancel()
     self.view.reset()
+
+
+def large_panel(panel, fonts, title, on_back):
+  """The adapter for one Big UI settings panel. On a device the Software panel gets the version-row unlock."""
+  from openpilot.common.hardware import HARDWARE
+  if title == 'Software' and HARDWARE.get_device_type() in ('mici', 'tici', 'tizi'):
+    from openpilot.starpilot.ui.version_unlock_large import SoftwareVersionAdapter
+    return SoftwareVersionAdapter(panel, fonts, on_back)
+  return StarPilotSettingsAdapterLarge(panel, fonts, title, on_back)

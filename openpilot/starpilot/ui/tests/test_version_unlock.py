@@ -205,6 +205,7 @@ class TestCompactUnlock(unittest.TestCase):
     self.assertFalse(self.params.get_bool("DeveloperOptionsUnlocked"))
     self._tap(info, 10.8)
     self.assertTrue(self.params.get_bool("DeveloperOptionsUnlocked"))
+    assert info._toast is not None
     self.assertEqual(info._toast.text, tr("You are now a developer!"))
 
   def test_version_info_lone_tap_does_nothing(self):
@@ -258,6 +259,7 @@ class TestCompactUnlock(unittest.TestCase):
     info.show_event()  # rebuilds the sequence as already unlocked
     for i in range(5):
       self._tap(info, 20 + i * 0.2)
+    assert info._toast is not None
     self.assertEqual(info._toast.text, tr("No need, you are already a developer."))
 
   def test_developer_layout_testing_mode_absent_when_locked_and_last_when_unlocked(self):

@@ -38,8 +38,11 @@ BOSCH_A_BRAKE_HOLD_ESCAPE = 0.2
 BOSCH_A_RELEASE_GAS_START = 35.0
 BOSCH_A_RELEASE_GAS_RAMP_S = 1.0
 BOSCH_A_LAUNCH_GAS_RAMP_S = 0.5
-BOSCH_A_COAST_BP = [0.0, 8.0, 12.0, 25.0]               # m/s
-BOSCH_A_COAST_V = [-0.20, -0.20, -0.35, -0.35]          # m/s^2 on a level road with the throttle closed
+# Coast table: level-road deceleration with openpilot sending no gas. First road check 2026-12-05 (routes ac/ad):
+# 18-25 m/s measured -0.28..-0.45 (n=17 stretches, matches -0.35); at ~11 m/s only -0.14..-0.23 (n=3) where the
+# old table said -0.31, so the brake came late with a ~0.6 m/s^2 step. Low end lowered to what the car does.
+BOSCH_A_COAST_BP = [0.0, 8.0, 12.0, 18.0, 25.0]         # m/s
+BOSCH_A_COAST_V = [-0.15, -0.15, -0.18, -0.35, -0.35]   # m/s^2 on a level road with openpilot's gas request off
 BOSCH_A_COAST_BRAKE_MARGIN = 0.15    # brake request starts only this far below the coast force
 BOSCH_A_COAST_RELEASE_MARGIN = 0.03  # an active request ends once the force is back within this of the coast force
 BOSCH_A_COAST_MIN_V = 8.0            # m/s; below it the existing thresholds apply unchanged

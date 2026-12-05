@@ -178,12 +178,14 @@ class DeveloperLayoutMici(NavScroller):
   def show_event(self):
     super().show_event()
     self._update_toggles()
+    self._refresh_testing_mode()
+
+  def _refresh_testing_mode(self):
+    # The Testing Mode row is present only while the developer options are unlocked
+    self._testing_mode_toggle.set_visible(ui_state.params.get_bool("DeveloperOptionsUnlocked"))
 
   def _update_toggles(self):
     ui_state.update_params()
-
-    # The Testing Mode row is present only while the developer options are unlocked
-    self._testing_mode_toggle.set_visible(ui_state.params.get_bool("DeveloperOptionsUnlocked"))
 
     # CP gating
     if ui_state.CP is not None:

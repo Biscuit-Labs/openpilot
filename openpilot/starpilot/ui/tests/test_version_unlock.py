@@ -127,14 +127,19 @@ def test_tap_sequence_already_unlocked():
   assert taps.tap(0.8) == "already_unlocked"
 
 
-def test_toast_renders_only_while_active():
+def test_toast_renders_only_while_active(monkeypatch):
+  # no window exists in the test, so the pill's draw call is replaced (the real one needs a GL context)
+  pill = Mock()
+  monkeypatch.setattr(version_unlock_large.rl, 'draw_rectangle_rounded', pill)
   fonts = NS(vertical_ink=lambda _t, _r, _s: (0., 40.), measure=lambda _t, _r, _s: NS(width=200.), draw=Mock())
   toast = version_unlock.DeveloperToast(tr("You are now a developer!"), 10.0)
   rect = rl.Rectangle(0, 0, 2140, 1060)
   version_unlock_large.draw_developer_toast(rect, fonts, toast, 11.5)
   fonts.draw.assert_called_once()
+  pill.assert_called_once()
   version_unlock_large.draw_developer_toast(rect, fonts, toast, 12.5)
   fonts.draw.assert_called_once()  # after DURATION the toast is dismissed
+  pill.assert_called_once()
 
 
 def test_version_unlock_imports_no_ui_modules():
@@ -162,7 +167,7 @@ def test_testing_mode_row_is_absent_when_locked_and_last_when_unlocked(monkeypat
   assert layout._testing_mode_toggle.is_visible is False
   assert layout._testing_mode_toggle not in visible
   layout._params.put_bool("DeveloperOptionsUnlocked", True, block=True)
-  layout._update_toggles()
+  layout._refresh_testing_mode()
   visible = [item for item in layout._scroller._items if item.is_visible]
   assert layout._testing_mode_toggle.is_visible is True
   assert visible[-1] is layout._testing_mode_toggle
@@ -262,10 +267,10 @@ class TestCompactUnlock(unittest.TestCase):
     self.assertEqual(panel._testing_mode_toggle.param, "DmTestingMode")
     self.assertEqual(panel._scroller.items[-1], panel._testing_mode_toggle)
     self.params.put_bool("DeveloperOptionsUnlocked", True, block=True)
-    panel._update_toggles()
+    panel._refresh_testing_mode()
     self.assertTrue(panel._testing_mode_toggle.is_visible)
     panel._testing_mode_toggle._handle_mouse_release(MousePos(0, 0))
     self.assertTrue(self.params.get_bool("DmTestingMode"))
     self.params.put_bool("DeveloperOptionsUnlocked", False, block=True)
-    panel._update_toggles()
+    panel._refresh_testing_mode()
     self.assertFalse(panel._testing_mode_toggle.is_visible)

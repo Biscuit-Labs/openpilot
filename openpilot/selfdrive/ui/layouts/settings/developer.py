@@ -143,12 +143,15 @@ class DeveloperLayout(Widget):
     super().show_event()
     self._scroller.show_event()
     self._update_toggles()
+    self._refresh_testing_mode()
+
+  def _refresh_testing_mode(self):
+    # The Testing Mode row is present only while the developer options are unlocked
+    self._testing_mode_toggle.set_visible(self._params.get_bool("DeveloperOptionsUnlocked"))
+    self._testing_mode_toggle.action_item.set_state(self._params.get_bool("DmTestingMode"))
 
   def _update_toggles(self):
     ui_state.update_params()
-
-    # The Testing Mode row is present only while the developer options are unlocked
-    self._testing_mode_toggle.set_visible(self._params.get_bool("DeveloperOptionsUnlocked"))
 
     # Hide non-release toggles on release builds
     # TODO: we can do an onroad cycle, but alpha long toggle requires a deinit function to re-enable radar and not fault
@@ -183,7 +186,6 @@ class DeveloperLayout(Widget):
       ("AlphaLongitudinalEnabled", self._alpha_long_toggle),
       ("ShowDebugInfo", self._ui_debug_toggle),
       ("CellularDisabled", self._cellular_disabled_toggle),
-      ("DmTestingMode", self._testing_mode_toggle),
     ):
       value = (not stock_long_requested(self._params) if key == "AlphaLongitudinalEnabled" and meb_settings_capable(ui_state.CP)
                else self._params.get_bool(key))

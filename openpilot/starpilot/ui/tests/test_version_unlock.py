@@ -142,6 +142,20 @@ def test_toast_renders_only_while_active(monkeypatch):
   pill.assert_called_once()
 
 
+def test_large_panel_picks_the_unlock_adapter_only_for_the_software_panel_on_a_device(monkeypatch):
+  from openpilot.common.hardware import HARDWARE
+  from openpilot.starpilot.ui import starpilot_settings_adapter_large as adapter_large
+  plain, unlock = Mock(), Mock()
+  monkeypatch.setattr(adapter_large, 'StarPilotSettingsAdapterLarge', plain)
+  monkeypatch.setattr(version_unlock_large, 'SoftwareVersionAdapter', unlock)
+  monkeypatch.setattr(HARDWARE, 'get_device_type', lambda: 'tici')
+  assert adapter_large.large_panel('panel', 'fonts', 'Software', 'back') is unlock.return_value
+  unlock.assert_called_once_with('panel', 'fonts', 'back')
+  assert adapter_large.large_panel('panel', 'fonts', 'Toggles', 'back') is plain.return_value
+  monkeypatch.setattr(HARDWARE, 'get_device_type', lambda: 'pc')
+  assert adapter_large.large_panel('panel', 'fonts', 'Software', 'back') is plain.return_value
+
+
 def test_version_unlock_imports_no_ui_modules():
   # the compact shell must not pay for the Big UI: importing the shared module loads no LARGE code
   root = Path(version_unlock.__file__).resolve().parents[3]

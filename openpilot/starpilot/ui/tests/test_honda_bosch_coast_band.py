@@ -67,7 +67,7 @@ class HondaBoschCoastBandTests(unittest.TestCase):
     row = self._row()
     self.assertEqual(row.value, "Off")
     request = row_change(row)
-    self.assertIsNotNone(request)
+    assert request is not None
     self.assertTrue(self.owner.apply(replace(request, confirmation=True)))
     self.assertTrue(self.params.get_bool("HondaBoschCoastBand"))
     self.assertEqual(self._row().value, "On")

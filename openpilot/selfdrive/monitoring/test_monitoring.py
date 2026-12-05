@@ -1,7 +1,7 @@
 from openpilot.common.test import OpenpilotTestCase
 from openpilot.cereal import log
 from openpilot.common.realtime import DT_DMON
-from openpilot.selfdrive.monitoring.policy import DriverMonitoring, DRIVER_MONITOR_SETTINGS
+from openpilot.selfdrive.monitoring.policy import DriverMonitoring, DRIVER_MONITOR_SETTINGS, monitoring_settings_for
 from opendbc.car.structs import car
 from types import SimpleNamespace
 
@@ -245,3 +245,24 @@ class TestMonitoring(OpenpilotTestCase):
     assert alert_lvls[int((INVISIBLE_SECONDS_TO_ORANGE-1+DT_DMON*s._HI_STD_FALLBACK_TIME-0.1)/DT_DMON)] == 1
     assert alert_lvls[int((INVISIBLE_SECONDS_TO_ORANGE-1+DT_DMON*s._HI_STD_FALLBACK_TIME+0.1)/DT_DMON)] == 2
     assert alert_lvls[int((INVISIBLE_SECONDS_TO_RED-1+DT_DMON*s._HI_STD_FALLBACK_TIME+0.1)/DT_DMON)] == 3
+
+
+def test_testing_mode_selects_the_monitoring_timing():
+  # Testing Mode off (the default) keeps the stock schedule; on uses the 24 h timing
+  class SavedPreference:
+    def __init__(self, testing):
+      self.testing = testing
+
+    def get_bool(self, key):
+      assert key == "DmTestingMode"
+      return self.testing
+
+  stock = monitoring_settings_for(SavedPreference(False))
+  assert (stock._VISION_POLICY_ALERT_1_TIMEOUT, stock._VISION_POLICY_ALERT_2_TIMEOUT, stock._VISION_POLICY_ALERT_3_TIMEOUT) == (5., 8., 13.)
+  assert (stock._WHEELTOUCH_POLICY_ALERT_1_TIMEOUT, stock._WHEELTOUCH_POLICY_ALERT_2_TIMEOUT,
+          stock._WHEELTOUCH_POLICY_ALERT_3_TIMEOUT) == (5., 15., 25.)
+  assert (stock._MAX_ALERT_3, stock._MAX_NO_RESPONSE) == (2, 1)
+  night = monitoring_settings_for(SavedPreference(True))
+  assert night._VISION_POLICY_ALERT_3_TIMEOUT == night._WHEELTOUCH_POLICY_ALERT_3_TIMEOUT == 86400.
+  assert night._MAX_ALERT_3 == night._MAX_NO_RESPONSE == 86400
+  assert night._LOCKOUT_TIMES == [int(86400 / DT_DMON)]

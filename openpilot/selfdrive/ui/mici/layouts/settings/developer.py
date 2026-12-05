@@ -121,6 +121,12 @@ class DeveloperLayoutMici(NavScroller):
                                                 description="Hang up cellular data and don't redial. The modem stays registered and the " +
                                                             "SIM is untouched. Remote access over cellular data is unavailable while this is enabled.")
 
+    # Hidden until the developer options are unlocked (five quick taps on the software version info)
+    self._testing_mode_toggle = BigParamControl("Testing Mode", "DmTestingMode",
+                                                description="Testing Mode - off-road use only")
+    self._testing_mode_toggle.set_visible(ui_state.params.get_bool("DeveloperOptionsUnlocked"))
+    self._testing_mode_toggle.set_enabled(lambda: ui_state.is_offroad())
+
     self._scroller.add_widgets([
       self._adb_toggle,
       self._ssh_toggle,
@@ -131,6 +137,7 @@ class DeveloperLayoutMici(NavScroller):
       self._debug_mode_toggle,
       self._navigation_toggle,
       self._cellular_off_toggle,
+      self._testing_mode_toggle,
     ])
 
     # Toggle lists
@@ -142,6 +149,7 @@ class DeveloperLayoutMici(NavScroller):
       ("ShowDebugInfo", self._debug_mode_toggle),
       ("NavigationEnabled", self._navigation_toggle),
       ("CellularDisabled", self._cellular_off_toggle),
+      ("DmTestingMode", self._testing_mode_toggle),
     )
     onroad_blocked_toggles = (self._adb_toggle, self._joystick_toggle)
     release_blocked_toggles = (self._joystick_toggle, self._alpha_long_toggle, self._navigation_toggle)
@@ -173,6 +181,9 @@ class DeveloperLayoutMici(NavScroller):
 
   def _update_toggles(self):
     ui_state.update_params()
+
+    # The Testing Mode row is present only while the developer options are unlocked
+    self._testing_mode_toggle.set_visible(ui_state.params.get_bool("DeveloperOptionsUnlocked"))
 
     # CP gating
     if ui_state.CP is not None:

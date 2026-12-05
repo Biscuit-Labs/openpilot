@@ -1851,6 +1851,9 @@ class StarMainLayout(MainLayout):
       if destination == Destination.DEVELOPER and HARDWARE.get_device_type() in ('mici', 'tici', 'tizi'):
         from openpilot.starpilot.ui.spacepilot.large import SpacePilotDeveloperAdapter
         self._large_panels[destination] = SpacePilotDeveloperAdapter(owner, self.star.fonts, self._settings_back, self._exit_spacepilot)
+      elif destination == Destination.SOFTWARE and HARDWARE.get_device_type() in ('mici', 'tici', 'tizi'):
+        from openpilot.starpilot.ui.version_unlock_large import SoftwareVersionAdapter
+        self._large_panels[destination] = SoftwareVersionAdapter(owner, self.star.fonts, self._settings_back)
       else:
         self._large_panels[destination] = StarPilotSettingsAdapterLarge(owner, self.star.fonts, destination.value.title(), self._settings_back)
     self._network_bridge.presentation = StarPilotSettingsAdapterLarge(native_network, self.star.fonts, "Network", self._settings_back)

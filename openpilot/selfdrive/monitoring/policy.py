@@ -24,7 +24,7 @@ def to_percent(v):
 # ******************************************************************************************
 
 class DRIVER_MONITOR_SETTINGS:
-  def __init__(self):
+  def __init__(self, testing_mode=False):
     # https://eur-lex.europa.eu/legal-content/EN/TXT/PDF/?uri=OJ:L_202501899
     self._ALERT_MIN_SPEED = 2.8  # 10 km/h
 
@@ -45,6 +45,19 @@ class DRIVER_MONITOR_SETTINGS:
 
     self._TIMEOUT_RECOVERY_FACTOR_MAX = 5.
     self._TIMEOUT_RECOVERY_FACTOR_MIN = 1.25
+
+    if testing_mode:
+      # Testing Mode (hidden Developer setting, off by default): the warning spacing near terminal is kept, but the
+      # awareness window is stretched to 24 h so it effectively never decays, and lockout never trips.
+      self._WHEELTOUCH_POLICY_ALERT_1_TIMEOUT = 86400. - 15.
+      self._WHEELTOUCH_POLICY_ALERT_2_TIMEOUT = 86400. - 6.
+      self._WHEELTOUCH_POLICY_ALERT_3_TIMEOUT = 86400.
+      self._VISION_POLICY_ALERT_1_TIMEOUT = 86400. - 8.
+      self._VISION_POLICY_ALERT_2_TIMEOUT = 86400. - 6.
+      self._VISION_POLICY_ALERT_3_TIMEOUT = 86400.
+      self._MAX_ALERT_3 = 86400
+      self._MAX_NO_RESPONSE = 86400
+      self._LOCKOUT_TIMES = [int(86400 / DT_DMON)]
 
     self._FACE_THRESHOLD = 0.7
     self._EYE_THRESHOLD = 0.65
@@ -87,6 +100,15 @@ class DRIVER_MONITOR_SETTINGS:
     self._WHEELPOS_DATA_AVG = 0.03
     self._WHEELPOS_DATA_VAR = 3*5.5e-5
     self._WHEELPOS_MAX_COUNT = -1
+
+def monitoring_settings_for(params):
+  """Build the driver monitoring settings from the saved Testing Mode preference.
+
+  Off (the default) keeps the stock warning schedule; on selects the 24-hour timing.
+  dmonitoringd reads this once at start, so a change takes effect on the next start.
+  """
+  return DRIVER_MONITOR_SETTINGS(testing_mode=params.get_bool("DmTestingMode"))
+
 
 class DriverPose:
   def __init__(self, settings):

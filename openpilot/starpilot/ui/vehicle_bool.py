@@ -4,7 +4,7 @@ VEHICLE_BOOL_KEYS = frozenset(("AlphaLongitudinalEnabled", "SubaruAvhStartup", "
                               "GMPedalLongitudinal", "DisableOpenpilotLongitudinal", "LongPitch", "VoltSNG", "SNGHack", "GMAutoHold", "VoltOnePedalMode",
                               "TeslaCoopSteering", "TeslaAOLScreenTap", "TeslaAOLDisengageOnBrake",
                               "RemoteStartBootsComma", "HKGRemoteStartBootsComma", "IgnoreIgnitionLine", "TeslaWakeOnCAN",
-                              "HondaBcanTurnSignals"))
+                              "HondaBcanTurnSignals", "HondaBoschLaunchTune"))
 
 
 def confirmation_question(request):
@@ -51,4 +51,7 @@ def confirmation_question(request):
     return f"{verb} disarming Always On Lateral with the brake after the next startup? This applies with either Tesla harness."
   if request.key == "HondaBcanTurnSignals":
     return f"{verb} B-CAN turn signals? The body BCM holds the lamp for the lane change and cancels it after. This refreshes during the drive."
+  if request.key == "HondaBoschLaunchTune":
+    return (f"{verb} the smoother launch after the next startup? " +
+            "The gas no longer builds up while the car is still held at a stop.")
   raise ValueError("Unsupported vehicle preference")

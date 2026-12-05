@@ -38,6 +38,14 @@ BOSCH_A_BRAKE_HOLD_ESCAPE = 0.2
 BOSCH_A_RELEASE_GAS_START = 35.0
 BOSCH_A_RELEASE_GAS_RAMP_S = 1.0
 BOSCH_A_LAUNCH_GAS_RAMP_S = 0.5
+# Launch tune (Accord + Bosch-A, big-turbo swap; off by default, see set_launch_tune): the learner sees zero
+# acceleration through the ~1 s launch dead time and winds the gas factor up 0.29-1.29 inside 3 s of a launch.
+# A window opens at a controlled stop and ends FREEZE_S after first motion; inside it the learner is frozen and
+# the lookup uses a fixed launch factor. 16 recorded launches: on a normal end the factor
+# hand-over keeps the gas step-free; an abort (driver gas/brake, long-control drop) leaves the factors as found.
+BOSCH_A_LAUNCH_FREEZE_S = 1.0        # s; the launch window ends this long after vEgo first exceeds BOSCH_A_LAUNCH_MOVE_V
+BOSCH_A_LAUNCH_MOVE_V = 0.3          # m/s; the car counts as moving once vEgo first exceeds this
+BOSCH_A_LAUNCH_FACTOR = 1.1          # fixed gas factor used by the lookup while the window is open
 
 CLASSIC_BOSCH_CARS = frozenset((
   CAR.HONDA_NBOX_2G,
@@ -140,7 +148,7 @@ def qualified(cp):
 
 
 class BoschLongitudinal:
-  def __init__(self, cp, params):
+  def __init__(self, cp, params, launch_tune=None):
     if not qualified(cp):
       raise ValueError("Honda road load requires its admitted classic Bosch profile")
     self.CP = cp
@@ -159,7 +167,21 @@ class BoschLongitudinal:
     self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL) if bosch_a else None
     self.brake_edge = BoschABrakeEdge(2 * DT_CTRL) if bosch_a else None
     self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL) if bosch_a else None
+    # Launch tune: freeze the learner through a launch and boost the launch gas. Off until set_launch_tune
+    # applies the saved preference (the launch_tune argument is a test override).
+    self.launch_tune_enabled = bool(bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD and launch_tune is True)
+    self.launch_window_open = False
+    self.launch_window_s = 0.0
+    self.launch_move_s = None
     self.set_factors(1.0, 1.0)
+
+  def set_launch_tune(self, enabled: bool):
+    """Apply the saved launch-tune preference; the Bosch-A Accord gate stays in this class."""
+    self.launch_tune_enabled = bool(enabled and bosch_a_harness(self.CP) and self.CP.carFingerprint == CAR.HONDA_ACCORD)
+    if not self.launch_tune_enabled:
+      self.launch_window_open = False
+      self.launch_window_s = 0.0
+      self.launch_move_s = None
 
   def set_factors(self, gas, wind):
     if self.civic_learner is not None:
@@ -176,6 +198,32 @@ class BoschLongitudinal:
   def observe_orientation(self, orientation):
     if len(orientation) == 3 and math.isfinite(orientation[1]):
       self.pitch = orientation[1]
+
+  def _update_launch_window(self, stopping: bool, long_active: bool, gas_pressed: bool, brake_pressed: bool, v_ego: float):
+    """Launch window: open at a controlled stop, ends FREEZE_S after first motion, or at once on driver input."""
+    dt = 2 * DT_CTRL
+    if not self.launch_window_open:
+      if long_active and (stopping or v_ego < 0.05) and not gas_pressed and not brake_pressed:
+        self.launch_window_open = True
+        self.launch_window_s = dt
+        self.launch_move_s = None
+      return
+    if v_ego > BOSCH_A_LAUNCH_MOVE_V and self.launch_move_s is None and not stopping:
+      # still rolling to a stop in the stopping state is not a launch: the timer starts only once long control pulls away
+      self.launch_move_s = 0.0
+    elif self.launch_move_s is not None:
+      self.launch_move_s += dt
+    self.launch_window_s += dt
+    normal_end = self.launch_move_s is not None and self.launch_move_s >= BOSCH_A_LAUNCH_FREEZE_S
+    ended = normal_end or (not long_active) or gas_pressed or brake_pressed
+    if ended:
+      # A normal end hands the fixed launch factor to the learner so the lookup (and the gas) has no step; an
+      # abort (driver gas/brake, long-control drop) leaves the learned factors exactly as they were.
+      if normal_end:
+        self.bosch_gas_factor = float(np.clip(BOSCH_A_LAUNCH_FACTOR, 0.1, 3.0))
+      self.launch_window_open = False
+      self.launch_window_s = 0.0
+      self.launch_move_s = None
 
   def update(self, CC, CS, accel):
     actuators = CC.actuators
@@ -195,12 +243,15 @@ class BoschLongitudinal:
                     not CS.out.gasPressed and not CS.out.brakePressed),
         stopping=lcs == LongCtrlState.stopping)
       self.accel = float(np.clip(self.accel, self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
+    if self.launch_tune_enabled:
+      self._update_launch_window(actuators.longControlState == LongCtrlState.stopping, CC.longActive,
+                                 CS.out.gasPressed, CS.out.brakePressed, CS.out.vEgo)
     if self.civic_learner is not None:
       return self._update_civic(CC, CS, hill_brake, wind_brake_mps2, min_gas)
     gas_pedal_force = self.accel + hill_brake
     if self.CP.carFingerprint not in HONDA_BOSCH_RADARLESS:
       gas_pedal_force += wind_brake_mps2 * self.bosch_wind_factor
-      if actuators.longControlState == LongCtrlState.pid and (not CS.out.gasPressed):
+      if actuators.longControlState == LongCtrlState.pid and (not CS.out.gasPressed) and not self.launch_window_open:
         gas_error = self.accel - CS.out.aEgo
         if gas_error != 0.0 and gas_pedal_force > min_gas:
           if self.CP.carFingerprint == CAR.HONDA_INSIGHT:
@@ -228,7 +279,10 @@ class BoschLongitudinal:
         else:
           self.bosch_gas_factor_before_gasmax = self.bosch_gas_factor
           self.bosch_wind_factor_before_gasmax = self.bosch_wind_factor
-    gas_lookup_input = gas_pedal_force * self.bosch_gas_factor
+    launch_factor = self.bosch_gas_factor
+    if self.launch_window_open:
+      launch_factor = BOSCH_A_LAUNCH_FACTOR
+    gas_lookup_input = gas_pedal_force * launch_factor
     self.gas = float(np.interp(gas_lookup_input, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     stopping = actuators.longControlState == LongCtrlState.stopping

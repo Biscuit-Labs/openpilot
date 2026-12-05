@@ -241,7 +241,7 @@ def test_understeer_correction_map_is_the_firmware_table():
   assert all(b > a for a, b in zip(angle_bp, angle_bp[1:], strict=False))
   first_knot_deg = _ACCORD_TVA_A160_C_X[1] * _ACCORD_TVA_A160_DEG_PER_INDEX
   centre_slope = (first_knot_deg + _ACCORD_TVA_A160_C_Y[1] / 10.0) / first_knot_deg
-  assert centre_slope == pytest.approx(1.159, abs=0.001)  # 1.154 with the update file words
+  assert centre_slope == pytest.approx(1.155, abs=0.001)  # the update file words; 1.159 with the factory set
   for acc in range(0, 140000, 37):  # out past 430 deg
     lin, published = _firmware_published_tenths(acc)
     # the map reproduces what the EPS publishes for its own linear angle, to the integer steps of the firmware (0.1 deg each)

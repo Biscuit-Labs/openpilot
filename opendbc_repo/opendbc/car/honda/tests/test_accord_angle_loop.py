@@ -12,6 +12,9 @@ from opendbc.car.honda.carcontroller import CarController
 from opendbc.car.honda.hondacan import CanBus, create_steering_control
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.steer_ratio import ACCORD_ANGLE_LOOP_STEER_RATIO, _ACCORD_ANGLE_LOOP_RATIO, _ACCORD_ANGLE_LOOP_RATIO_BP, \
+                                          ACCORD_ANGLE_LOOP_MEASURED_VGR_ANGLE_BP, ACCORD_ANGLE_LOOP_MEASURED_VGR_LINEAR_BP, \
+                                          _ACCORD_TVA_A160_C_X, _ACCORD_TVA_A160_C_Y, _ACCORD_TVA_A160_DEG_PER_INDEX, \
+                                          _ACCORD_TVA_A160_K613A, _ACCORD_TVA_A160_K6432, _accord_tangent, \
                                           get_honda_vgr_inverse, vgr_linear_to_physical, vgr_physical_to_linear
 from opendbc.car.honda.stock_aol import qualified
 from opendbc.car.honda.tests.test_modified_eps import SOURCE_BASELINES, eps, params
@@ -189,8 +192,9 @@ def _source_setpoint(linear_deg):
   return theta
 
 
-def test_rack_map_is_the_source_fixed_point():
-  linear_bp, angle_bp = inverse = get_honda_vgr_inverse(HondaFlags.EPS_ANGLE_LOOP_FW)
+def test_measured_rack_map_is_the_source_fixed_point():
+  # the measured map is kept for comparison; it is no longer the served one
+  linear_bp, angle_bp = inverse = (ACCORD_ANGLE_LOOP_MEASURED_VGR_LINEAR_BP, ACCORD_ANGLE_LOOP_MEASURED_VGR_ANGLE_BP)
   assert angle_bp[-1] >= P.ANGLE_LIMITS.STEER_ANGLE_MAX and set(_ACCORD_ANGLE_LOOP_RATIO_BP) <= set(angle_bp)
   assert all(b > a for a, b in zip(linear_bp, linear_bp[1:], strict=False))
   for linear in np.arange(0.0, linear_bp[-1], 0.37):
@@ -200,6 +204,58 @@ def test_rack_map_is_the_source_fixed_point():
       assert vgr_physical_to_linear(physical, inverse) == pytest.approx(signed, abs=1e-9)
       if abs(signed) <= 31.0:
         assert physical == pytest.approx(signed, abs=1e-12)  # flat on centre: the map is the identity there
+
+
+def _firmware_published_tenths(acc):
+  """The EPS's own integer arithmetic for acc >= 0: FUN_0003bd7c's linear angle plus FUN_0003e600's correction, 0.1 deg."""
+  lin = ((((acc >> 3) * _ACCORD_TVA_A160_K613A) >> 8) * _ACCORD_TVA_A160_K6432) >> 14
+  x, y = _ACCORD_TVA_A160_C_X, _ACCORD_TVA_A160_C_Y
+  index = (acc * 45) >> 9
+  if index >= x[-1]:
+    c = y[-1]
+  else:
+    k = next(i for i in range(1, len(x)) if x[i] > index)
+    c = int((y[k] - y[k - 1]) * (index - x[k - 1]) / (x[k] - x[k - 1])) + y[k - 1]  # the firmware divide truncates
+  return lin, lin + c
+
+
+def test_measured_map_is_served_unless_understeer_correction_is_on():
+  measured = (ACCORD_ANGLE_LOOP_MEASURED_VGR_LINEAR_BP, ACCORD_ANGLE_LOOP_MEASURED_VGR_ANGLE_BP)
+  assert get_honda_vgr_inverse(HondaFlags.EPS_ANGLE_LOOP_FW) is not None
+  assert get_honda_vgr_inverse(HondaFlags.EPS_ANGLE_LOOP_FW) == measured
+  assert get_honda_vgr_inverse(HondaFlags.EPS_ANGLE_LOOP_FW, understeer_correction=False) == measured
+  corrected = get_honda_vgr_inverse(HondaFlags.EPS_ANGLE_LOOP_FW, understeer_correction=True)
+  assert corrected != measured
+  # the two agree on centre and part in tight turns: the correction asks for more wheel there
+  assert vgr_linear_to_physical(20.0, corrected) == pytest.approx(vgr_linear_to_physical(20.0, measured), abs=0.05)
+  assert vgr_linear_to_physical(400.0, corrected) > vgr_linear_to_physical(400.0, measured) + 10.0
+  # the setting reaches no other Honda map
+  for flag in (HondaFlags.VGR_CLARITY_TRW_A020, 0):
+    assert get_honda_vgr_inverse(flag, understeer_correction=True) == get_honda_vgr_inverse(flag)
+
+
+def test_understeer_correction_map_is_the_firmware_table():
+  linear_bp, angle_bp = inverse = get_honda_vgr_inverse(HondaFlags.EPS_ANGLE_LOOP_FW, understeer_correction=True)
+  assert angle_bp[-1] >= P.ANGLE_LIMITS.STEER_ANGLE_MAX
+  assert all(b > a for a, b in zip(linear_bp, linear_bp[1:], strict=False))
+  assert all(b > a for a, b in zip(angle_bp, angle_bp[1:], strict=False))
+  first_knot_deg = _ACCORD_TVA_A160_C_X[1] * _ACCORD_TVA_A160_DEG_PER_INDEX
+  centre_slope = (first_knot_deg + _ACCORD_TVA_A160_C_Y[1] / 10.0) / first_knot_deg
+  assert centre_slope == pytest.approx(1.155, abs=0.001)  # the update file words; 1.159 with the factory set
+  for acc in range(0, 140000, 37):  # out past 430 deg
+    lin, published = _firmware_published_tenths(acc)
+    # the map reproduces what the EPS publishes for its own linear angle, to the integer steps of the firmware (0.1 deg each)
+    linear = _accord_tangent(lin / 10.0 * centre_slope)  # VehicleModel's coordinate for that rack angle
+    assert vgr_linear_to_physical(linear, inverse) == pytest.approx(published / 10.0, abs=0.25)
+    assert vgr_physical_to_linear(published / 10.0, inverse) == pytest.approx(linear, abs=0.35)
+  for linear in np.arange(0.0, linear_bp[-1], 0.37):
+    for signed in (float(linear), -float(linear)):
+      assert vgr_physical_to_linear(vgr_linear_to_physical(signed, inverse), inverse) == pytest.approx(signed, abs=1e-9)
+  # unit slope on centre, so CP.steerRatio stays the on-centre ratio
+  assert vgr_linear_to_physical(10.0, inverse) == pytest.approx(10.0, abs=1e-3)
+  # the tangent term: R * tan(rack / R), 1.5 % at a 200 deg rack angle and nothing on centre
+  assert _accord_tangent(200.0) / 200.0 == pytest.approx(1.0 + math.radians(200.0 / ACCORD_ANGLE_LOOP_STEER_RATIO) ** 2 / 3, abs=5e-4)
+  assert _accord_tangent(-35.0) == pytest.approx(-_accord_tangent(35.0))
 
 
 def _steer_fault_temporary(CP, status):

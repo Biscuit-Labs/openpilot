@@ -599,7 +599,9 @@ int main() {
       assert(aol_runtime_enabled(false, angle_honda, VEHICLE_REGISTRY) == bosch);
     }
   }
-  for (const uint16_t tester : {0x3001U, 0x3823U, 4353U}) {   // the CR-V testers' stock ACC / alpha long; the Accord's row 8
+  // the CR-V testers' stock ACC / alpha long; the Accord's row 8; the RDX carry build's row 10 (1 | 256 | 4096 | 2 << 13,
+  // route 9: a pandad built before the 0xF100 mask refused it, never published aolSafetyWire, commIssue from boot)
+  for (const uint16_t tester : {0x3001U, 0x3823U, 4353U, 20737U}) {
     auto bosch_angle = status();
     bosch_angle.safety_mode = 20U;
     bosch_angle.safety_param = tester;

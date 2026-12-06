@@ -1,5 +1,5 @@
 """Angle-profile cars in their option combinations (owner 11-23): a Nidec angle car with a pedal interceptor, and a Bosch
-angle car with openpilot longitudinal. The angle rule (0x6A2 the measured angle, or 0x14A inverted on the Accord; the row's
+angle car with openpilot longitudinal. The angle rule (0x6A2 the measured angle, 0x14A inverted on the Accord, or the RDX 0x156 + 0x18F carry; the row's
 3.6 m/s^2 limit, the jerk step) must hold unchanged, and the option's own messages must stay bounded exactly as without angle
 mode."""
 import unittest
@@ -14,10 +14,12 @@ from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.nidec_interceptor import create_command
 from opendbc.car.honda.values import CAR, DBC, HondaFlags, HondaSafetyFlags
 from opendbc.safety.tests.libsafety import libsafety_py
+from opendbc.safety.tests import test_honda
 from opendbc.safety.tests.test_honda import tva_wire_for
 
 SafetyModel = structs.CarParams.SafetyModel
 ANGLE_PROFILE_TVA = 8   # safety honda.h HONDA_ANGLE_PROFILE_TVA
+ANGLE_PROFILE_CARRY = 10   # safety honda.h HONDA_ANGLE_PROFILE_CARRY
 JUMP = ([0., 5., 8., 10., 12., 15., 20., 25., 30.], [40, 40, 31, 25, 19, 10, 10, 10, 10])
 
 
@@ -42,6 +44,8 @@ class AngleComboBase(unittest.TestCase):
     self.safety.set_timer(1_000_000)
     self.packer = CANPacker(DBC[car][Bus.pt])
     self.ctr = 0
+    self.c18 = 0
+    self.last_raw = 0
 
   def tx(self, msg):
     return self.safety.safety_tx_hook(libsafety_py.make_CANPacket(msg[0], msg[2], msg[1]))
@@ -56,10 +60,28 @@ class AngleComboBase(unittest.TestCase):
       msg = self.packer.make_can_msg("STEERING_SENSORS", self.PT_BUS, {"STEER_ANGLE": tva_wire_for(raw) / -10., "COUNTER": self.ctr,
                                      "STEER_SENSOR_STATUS_1": 1, "STEER_SENSOR_STATUS_2": 1, "STEER_SENSOR_STATUS_3": 1})
       return self.rx_raw(msg[0], msg[2], msg[1])
+    if CAR_ROWS[self.car] == ANGLE_PROFILE_CARRY:
+      # the RDX (carry build): 0x6A2 never reaches panda; 0x156 gives the high bits, 0x18F carries the low byte. A real
+      # wheel moves <= 12.8 deg per frame (the slip filter), so walk there in 10 deg steps
+      while abs(raw - self.last_raw) > 100:
+        self.last_raw += 100 if raw > self.last_raw else -100
+        self.carry(self.last_raw)
+      self.last_raw = raw
+      return self.carry(raw)
     w = raw & 0xFFFF
     dat = bytearray([w >> 8, w & 0xFF, w >> 8, w & 0xFF, 0, 0, 0x03, self.ctr << 4])
     dat[7] |= honda_checksum(0x6A2, None, dat)
     return self.rx_raw(0x6A2, self.PT_BUS, dat)
+
+  def carry(self, raw):
+    msg = self.packer.make_can_msg("STEERING_SENSORS", self.PT_BUS,
+                                   {"STEER_ANGLE": test_honda.TestHondaBoschRdxCarryAngleSafety._inv156(raw) * -0.1})
+    self.rx_raw(msg[0], msg[2], msg[1])
+    p = raw & 0xFF
+    self.c18 = (self.c18 + 1) & 3
+    dat = bytearray([0, 0, 0, 0, p & 7, ((p >> 3) & 0xF) << 4, 0x80 | (((p >> 7) & 1) << 6) | (self.c18 << 4)])
+    dat[6] |= honda_checksum(0x18F, None, dat)
+    return self.rx_raw(0x18F, self.PT_BUS, dat)
 
   def speed(self, v_ms):
     msg = self.packer.make_can_msg("ENGINE_DATA", self.PT_BUS, {"XMISSION_SPEED": v_ms * 3.6})

@@ -80,3 +80,11 @@ def test_linear_angle_fault_named_when_interlock_is_clean():
     assert read_fault_text(path, os.stat(path).st_mtime) == ""
   for reason in ("linear_angle_mismatch", "linear_angle_not_aligned", "linear_angle_lost", "no_linear_angle"):
     assert not describe(reason, 0x15).startswith("EPS interlock"), reason
+
+
+def test_gateway_car_faults():
+  # the TVA Accord behind its gateway (meps/stock_status.py): stock-frame faults with no 0x6A4 REASON
+  from opendbc.car.honda.eps_fault_text import describe
+  assert describe("loop_not_running", 0x15) == "EPS angle loop did not start"
+  assert describe("output_disabled", 0x15) == "EPS motor output disabled"
+  assert describe("not_following", 0x15) == "EPS is not following the steering target: re-engage"

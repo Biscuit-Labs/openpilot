@@ -5,10 +5,17 @@ and openpilot steers in them: carState.steeringAngleDeg is the linear angle and 
 vehicle model with paramsd's single steer ratio (no VGR table, no rack map). VSR stays in the EPS.
 
 Same latch as panda: the first valid 0x6A2 (CANParser checks checksum and counter) latches linear mode until restart; a
-stale 0x6A2 after that is a temporary steering fault, never a silent switch back to the published angle."""
+stale 0x6A2 after that is a temporary steering fault, never a silent switch back to the published angle.
+
+Gateway car (meps/stock_status.py STOCK_FRAME_CARS, the TVA Accord): 0x6A2 never reaches openpilot. The linear angle is
+the firmware map inverted from 0x14A STEERING_SENSORS (meps/tva_angle.py, the same procedure panda runs), valid only
+while all three STEER_SENSOR_STATUS bits read 1 (the frame REF_LATCHED rises on the EPS), fresh by 0x14A's own timestamps.
+No gross check (the angle is a function of the published one)."""
+from opendbc.car.honda.meps import tva_angle
 from opendbc.car.honda.meps.protocol import LINEAR_ANGLE_BUILDS
 
 MSG = "EPS_LINEAR_ANGLE"
+MSG_14A = "STEERING_SENSORS"
 STALE_FRAMES = 5   # carState updates (100 Hz): 50 ms, panda's measured-angle timeout
 # carState updates without a new 0x6A2 after which CarController stops sending the angle request: 30 ms, two 100 Hz
 # frames inside panda's 50 ms block (carState sees the bus 10-20 ms after panda does), so openpilot drops the request
@@ -30,9 +37,10 @@ GROSS_REL = 0.25
 class LinearAngle:
   """required: a profile car (angle_profiles.py), linear from the start: until the first valid 0x6A2 it never steers,
   whatever build 0x6A4 reports (panda: 0x6A2 is its RX check)."""
-  def __init__(self, enabled: bool, required: bool = False):
+  def __init__(self, enabled: bool, required: bool = False, from_14a: bool = False):
     self.enabled = enabled
-    self.required = enabled and required
+    self.required = enabled and (required or from_14a)
+    self.from_14a = enabled and from_14a   # gateway car: the linear angle from 0x14A, never 0x6A2
     self.latched = False
     self.angle_deg = 0.0        # rack-linear angle (carState sign: left positive)
     self.published_deg = 0.0    # the 0x14A angle of the same pass
@@ -40,7 +48,7 @@ class LinearAngle:
     self.last_ts = 0
     self.build_id = -1
     self.fault_reason = ""
-    self.ref_latched = True     # 0x6A2 byte 6 bit 1 (REF_LATCHED), where the platform DBC has it
+    self.ref_latched = not self.from_14a   # 0x6A2 byte 6 bit 1 (REF_LATCHED) where the DBC has it; 0x14A status 7
     self.gross_frames = 0
 
   @property
@@ -64,6 +72,8 @@ class LinearAngle:
     if not self.enabled:
       return ""
     self.build_id = build_id
+    if self.from_14a:
+      return self._update_14a(cp)
     ts = cp.ts_nanos[MSG]["COUNTER"]
     if ts and ts != self.last_ts:
       self.last_ts, self.frames_since, self.latched = ts, 0, True
@@ -89,4 +99,22 @@ class LinearAngle:
       return "linear_angle_not_aligned"   # not ready: a temporary fault until the EPS latches its reference
     if not self.latched and (self.required or build_id in LINEAR_ANGLE_BUILDS):
       return "no_linear_angle"     # a linear-angle build that does not send 0x6A2: never steer
+    return ""
+
+  def _update_14a(self, cp) -> str:
+    ts = cp.ts_nanos[MSG_14A]["STEER_ANGLE"]
+    if ts and ts != self.last_ts:
+      self.last_ts, self.frames_since = ts, 0
+      sensors = cp.vl[MSG_14A]
+      self.published_deg = float(sensors["STEER_ANGLE"])
+      linear = tva_angle.linear_deg(self.published_deg)
+      self.ref_latched = linear is not None and all(sensors[f"STEER_SENSOR_STATUS_{i}"] == 1 for i in (1, 2, 3))
+      if self.ref_latched:
+        self.latched, self.angle_deg = True, linear
+    else:
+      self.frames_since += 1
+    if self.latched and self.frames_since > STALE_FRAMES:
+      return "linear_angle_lost"
+    if not self.ref_latched:
+      return "linear_angle_not_aligned"   # 0x14A not valid yet (EEPROM neutral not restored) or the invalid angle
     return ""

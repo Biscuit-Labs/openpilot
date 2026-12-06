@@ -108,7 +108,7 @@ MIN_GAP = 0.05  # m/s^2, only to bound the step at a closed gap
 # slowing. Replay of f9 (a9d3ed8ef1): without it the lift was on in 817 such rows, up to +0.6 over the
 # model, while the TTC gate (LEAD_TTC_BP) saw ~50 s. The authority fades out over LEAD_GATE_FADE_OUT_S
 # and back in over LEAD_GATE_FADE_IN_S, as Accel Boost's does. The planner passes its AccelBoost's
-# lead_gate (Bosch-A Honda), so other cars keep the ported behaviour.
+# lead_gate (Bosch-A Honda), so other cars keep the ported behavior.
 LEAD_GATE_FADE_OUT_S = 0.5
 LEAD_GATE_FADE_IN_S = 2.0
 

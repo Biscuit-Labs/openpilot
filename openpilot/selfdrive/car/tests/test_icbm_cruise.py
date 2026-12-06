@@ -109,6 +109,7 @@ def _head_cruise():
   with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
     f.write(src)
   spec = importlib.util.spec_from_file_location("head_cruise", f.name)
+  assert spec is not None and spec.loader is not None
   mod = importlib.util.module_from_spec(spec)
   spec.loader.exec_module(mod)
   return mod
@@ -140,7 +141,7 @@ def test_icbm_on_slc_gates_open_and_target_lowers_or_raises_ceiling():
   assert h.slc_pcm
   assert h.initialize_v_cruise(_cs(80.0), False, slc_target_mps=15.0, is_metric=True) is True
   assert abs(h.v_cruise_kph - 54.0) < 1e-6  # SLC sets the software set speed
-  h.apply_slc_target(30.0, True)  # alpha-long behaviour: SLC may also raise it above the driver's speed
+  h.apply_slc_target(30.0, True)  # alpha-long behavior: SLC may also raise it above the driver's speed
   assert abs(h.v_cruise_kph - 108.0) < 1e-6
   stock = VCruiseHelper(SimpleNamespace(pcmCruise=True, openpilotLongitudinalControl=False, brand="honda", minEnableSpeed=0.0), icbm=False)
   stock.update_v_cruise(_cs(80.0), False, True, slc_enabled=True)

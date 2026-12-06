@@ -58,7 +58,7 @@ def test_set_speed_scale_and_max_box_modes():
   assert max_box_mode(True, True, False, True) == 'box'        # stock-size pop-up after a change
   assert max_box_mode(True, True, True, False) == 'folded'     # into the speed-limit card
   assert max_box_mode(True, True, True, True) == 'box'         # pop-up wins over the fold
-  assert max_box_mode(False, True, False, False) == 'hidden'   # not ICBM: unchanged stock behaviour
+  assert max_box_mode(False, True, False, False) == 'hidden'   # not ICBM: unchanged stock behavior
   assert max_box_mode(False, True, True, True) == 'box'
   assert max_box_mode(True, False, False, True) == 'hidden'    # disengaged
 
@@ -101,7 +101,7 @@ def test_draw_state_lane_off_is_todays_fill_and_others_differ(monkeypatch):
     from openpilot.starpilot.ui import road_colors
     from openpilot.starpilot.ui.raylib import rl
   except Exception as e:  # needs raylib_nb (aarch64 build) or a real pyray plugin
-    pytest.skip(f'raylib unavailable here: {e!r}')
+    pytest.skip(reason=f'raylib unavailable here: {e!r}')
   fills, lines = [], []
   monkeypatch.setattr(road_colors, 'draw_polygon', lambda rect, pts, color: fills.append(color))
   monkeypatch.setattr(road_colors.rl, 'draw_line_ex', lambda a, b, w, c: lines.append(c), raising=False)
@@ -110,7 +110,7 @@ def test_draw_state_lane_off_is_todays_fill_and_others_differ(monkeypatch):
   pts = [(0, 0), (1, 0), (1, 1)]
   for style in ('off', 'lkas', 'override', 'acc'):
     road_colors.draw_state_lane(None, pts, c, style)
-  assert fills[0] is c  # off: exactly the colour it had
+  assert fills[0] is c  # off: exactly the color it had
   assert fills[1].a == 230 and (fills[1].r, fills[1].g) == (255, 255)  # lkas: same hue, solid
   assert (fills[2].r, fills[2].g, fills[2].b) == (0x89, 0x92, 0x8D)  # override grey
   assert len(fills) == 3 and len(lines) == 3  # acc: outline only, no fill

@@ -6,7 +6,7 @@ from opendbc.car import Bus, DT_CTRL, rate_limit, make_tester_present_msg, struc
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import hondacan
 from opendbc.car.honda.angle_profiles import angle_profile
-from opendbc.car.honda.honda_meps_angle_mode import ENGAGE_FADE_S, AngleModeSender, angle_mode
+from opendbc.car.honda.honda_meps_angle_mode import ENGAGE_FADE_S, RAW_PER_DEG, AngleModeSender, angle_mode
 from opendbc.car.honda.meps import protocol as meps_protocol
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
@@ -313,7 +313,7 @@ class CarController(CarControllerBase):
       v3_byte2 = meps_protocol.V3_DRIVE if sent else meps_protocol.V3_STANDBY
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent
-      CS.eps_cal_status.note_angle_request(sent)
+      CS.eps_cal_status.note_angle_request(sent, self.apply_angle_raw / RAW_PER_DEG)
     can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, lkas_active, self.tja_control,
                                                       angle_arm=self.params.ANGLE_ARM if self.angle_mode else None,
                                                       v3_byte2=v3_byte2))

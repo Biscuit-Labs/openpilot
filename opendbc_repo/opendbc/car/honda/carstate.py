@@ -35,7 +35,9 @@ class CarState(CarStateBase):
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
     self.eps_cal_status = EpsCalStatus(CP)
     # angle mode on a switch-capable EPS; a profile car (angle_profiles.py) is linear from the start
-    self.linear_angle = LinearAngle(self.eps_cal_status.angle, required=angle_profile(CP) is not None)
+    # a gateway car (meps/stock_status.py) has no 0x6A2: its linear angle is the firmware map inverted from 0x14A
+    self.linear_angle = LinearAngle(self.eps_cal_status.angle, required=angle_profile(CP) is not None,
+                                    from_14a=self.eps_cal_status.stock)
     self.published_angle_deg = 0.0
 
     if CP.transmissionType != TransmissionType.manual:
@@ -257,6 +259,11 @@ class CarState(CarStateBase):
     else:
       steer_threshold = STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)
       ret.steeringPressed = abs(ret.steeringTorque) > steer_threshold
+    # gateway car: the EPS's own angle-loop faults show in no stock frame, so watch the wheel follow the target
+    if self.eps_cal_status.stock and self.eps_cal_status.update_tracking(
+        ret.steeringAngleDeg, self.linear_angle.steer_ok, ret.steeringPressed,
+        cp.vl["STEER_MOTOR_TORQUE"]["MOTOR_TORQUE"]):
+      ret.steerFaultTemporary = True
     # VSA yaw sensor. The DBC signal is clockwise-positive; yawRate is left-positive like steeringAngleDeg.
     if self.yaw_rate is not None:
       ret.yawRate = -self.yaw_rate.update(cp.vl["KINEMATICS"]["YAW_RATE"], ret.standstill) * CV.DEG_TO_RAD
@@ -364,7 +371,8 @@ class CarState(CarStateBase):
     pt_messages = [("CAMERA_MESSAGES", math.nan)] if has_tsr and on_pt else []
     if CP.flags & HondaFlags.GAS_INTERCEPTOR:
       pt_messages.append(("GAS_SENSOR", 50))
-    if EpsCalStatus(CP).enabled:
+    eps_cal_status = EpsCalStatus(CP)
+    if eps_cal_status.enabled and not eps_cal_status.stock:   # a gateway car never sees them
       pt_messages.append((EPS_CAL_STATUS_MSG, math.nan))   # optional: only switch-capable EPS builds send it
       pt_messages.append((EPS_LINEAR_ANGLE_MSG, math.nan))  # optional: only linear-angle builds (0x0C on) send it
     parsers = {

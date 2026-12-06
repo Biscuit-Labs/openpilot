@@ -1,6 +1,6 @@
 """Angle-mode EPS status from stock frames only, for a car whose CAN gateway drops the EPS's 0x6A2-0x6A4 (the 2018-22
 Accord: its gateway forwards only the EPS's 0x14A, 0x18F and 0x1AB). Stands in for the 0x6A4 interlock
-(eps_cal_status.py) there. Only stock signals with their stock meaning are read; nothing is carried in spare bits.
+(eps_cal_status.py) there. On the Accord only stock signals with their stock meaning are read; the RDX adds the carry (below).
 
   - build: the EPS firmware query at startup (the angle image's '+' ident, values.is_angle_image); angle mode needs it
   - loop running: 0x18F STEER_CONTROL_ACTIVE. On build 0x15 it is the stock LKAS lane at full authority, which the angle
@@ -14,15 +14,25 @@ Accord: its gateway forwards only the EPS's 0x14A, 0x18F and 0x1AB). Stands in f
     the tracking monitor (Tracking) faults when the wheel stops following the target while nobody holds it. The fault
     drops the request, and dropping the request is what clears the EPS's fault latch.
 A fault is temporary (carState.steerFaultTemporary); the request is retried at the next engage.
+
+RDX (39990-TJB-A220 carry build, meps/carry_18f.py): the same stock-frame interlock, with two differences.
+  - the linear angle is carried in 0x18F (CARRY_CARS); its presence is the build check (only the carry build sends it,
+    only in angle MODE 1), so the '+' ident alone never lets an angle request out
+  - no STEER_CONTROL_ACTIVE check (LOOP_START is None): on the TJB it has not been measured in angle mode (bench closed
+    loop: it follows the stock enable machine and rose 4 s after the first request), so a check sized on the Accord would
+    fault a working loop. The tracking monitor arms on the request alone there (eps_cal_status.update_tracking) and
+    catches a loop that does not steer. Set it after the first drive.
 """
 from opendbc.car.honda.values import CAR
 
-STOCK_FRAME_CARS = frozenset({CAR.HONDA_ACCORD})
+STOCK_FRAME_CARS = frozenset({CAR.HONDA_ACCORD, CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR})
+CARRY_CARS = frozenset({CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR})   # linear angle from 0x18F (carry_18f.py), not 0x14A
 STOCK_BUILD = 0x15   # the only TVA angle build; the '+' ident carries no build number
 
 # carState updates (100 Hz) an angle request may go without 0x18F STEER_CONTROL_ACTIVE: 2.0 s. Measured (emulator, 15 replay
 # windows): first engage 1-2 frames, a press 10-18, the longest a re-engage after a disengage, 159 (the stock lane re-ramps)
 LOOP_START_FRAMES = 200
+LOOP_START: dict[str, int | None] = {CAR.ACURA_RDX_3G: None, CAR.ACURA_RDX_3G_MMR: None}   # default LOOP_START_FRAMES
 
 # Tracking monitor. A faulted angle loop drives no motor current, but neither does the EPS's own override law right after a
 # driver lets go (it holds authority at 0, then ramps it back), and the stock frames cannot tell the two apart. Only the
@@ -41,6 +51,15 @@ TRACK_HOLD_FRAMES = 100   # a trip stays a fault for 1 s (request off long enoug
 
 def stock_frames(CP) -> bool:
   return CP.carFingerprint in STOCK_FRAME_CARS
+
+
+def carry(CP) -> bool:
+  return CP.carFingerprint in CARRY_CARS
+
+
+def loop_start_frames(CP) -> int | None:
+  """carState updates an angle request may go without STEER_CONTROL_ACTIVE; None: not checked"""
+  return LOOP_START.get(CP.carFingerprint, LOOP_START_FRAMES)
 
 
 class Tracking:

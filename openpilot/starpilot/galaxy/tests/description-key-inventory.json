@@ -48,6 +48,7 @@
   "HondaEpsAngleRateLimit",
   "HondaMepsAngleMode",
   "HondaMinSteerSpeed",
+  "ICBM",
   "IgnoreIgnitionLine",
   "IsMetric",
   "IsRhdDetected",

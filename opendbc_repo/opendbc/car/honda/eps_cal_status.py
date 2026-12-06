@@ -64,6 +64,8 @@ class EpsCalStatus:
     self.clamp = False          # the EPS lateral-accel clamp is acting
     # gateway car: no 0x6A4; the build is the firmware query's (angle mode needs the angle image), status from stock frames
     self.stock = self.angle and stock_status.stock_frames(CP)
+    self.carry = self.stock and stock_status.carry(CP)          # RDX: the linear angle from 0x18F (meps/carry_18f.py)
+    self.loop_start_frames = stock_status.loop_start_frames(CP)
     self.tracking = stock_status.Tracking()
     self.target_deg = 0.0       # the angle target CarController sent last frame (stock mode)
     self.not_following = False
@@ -97,7 +99,7 @@ class EpsCalStatus:
     self.not_running_frames = self.not_running_frames + 1 if (self.request_sent and not self.loop_running) else 0
     if cp.vl["STEER_MOTOR_TORQUE"]["OUTPUT_DISABLED"]:
       return "output_disabled"
-    if self.not_running_frames > stock_status.LOOP_START_FRAMES:
+    if self.loop_start_frames is not None and self.not_running_frames > self.loop_start_frames:
       return "loop_not_running"
     if self.not_following:
       return "not_following"
@@ -107,7 +109,10 @@ class EpsCalStatus:
     """stock mode, after carState has the linear angle and steeringPressed: the tracking monitor. Returns the fault."""
     if not self.stock:
       return ""
-    armed = self.request_sent and self.loop_running and angle_valid and not steering_pressed
+    # RDX (loop_start_frames None): STEER_CONTROL_ACTIVE is not known to mean "loop running" there, so the monitor arms on
+    # the request alone; a loop that never steers is then caught here, not hidden behind a bit that never rises
+    loop = self.loop_running or self.loop_start_frames is None
+    armed = self.request_sent and loop and angle_valid and not steering_pressed
     tripped = self.tracking.update(armed, self.target_deg, wheel_deg, motor_torque)
     if tripped != self.not_following:
       self.not_following = tripped

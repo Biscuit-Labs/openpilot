@@ -151,6 +151,16 @@ class DeveloperSettingsTest(unittest.TestCase):
     with self.assertRaises(SettingsChanged):
       gateway.confirm(intent, token, generation, session_valid=lambda: False)
 
+  def test_device_testing_mode_never_reaches_the_galaxy_listing(self):
+    # the device's Testing Mode row and unlock keys stay out of Galaxy's developer projection
+    for unlocked in (False, True):
+      with self.subTest(unlocked=unlocked):
+        self.params.put_bool("DeveloperOptionsUnlocked", unlocked)
+        rows = self.owner.snapshot().rows
+        listing = " ".join(f"{row.key} {row.label} {row.value} {row.reason}" for row in rows)
+        for needle in ("Testing Mode", "DmTestingMode", "DeveloperOptionsUnlocked"):
+          self.assertNotIn(needle, listing)
+
   def test_starport_stay_on_wifi_toggle(self):
     self.assertNotIn(STARPORT_WIFI_KEY, [row.key for row in self.owner.snapshot().rows])
     service = FakeStarPort()

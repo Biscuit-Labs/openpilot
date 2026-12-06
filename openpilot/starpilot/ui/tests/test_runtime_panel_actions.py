@@ -948,13 +948,14 @@ def test_compact_developer_fps_is_live_onroad_but_physical_controls_keep_native_
        patch.object(developer.gui_app, 'texture', return_value=NS(width=64, height=64)), \
        patch.object(developer, 'BigButton'), patch.object(developer, 'BigToggle', side_effect=lambda *a, **k: Mock()), \
        patch.object(developer, 'BigCircleParamControl', side_effect=lambda *a, **k: Mock()), \
-       patch.object(developer, 'BigParamControl') as debug, \
+       patch.object(developer, 'BigParamControl', side_effect=lambda *a, **k: Mock()) as debug, \
        patch.object(developer.gui_app, 'set_show_touches') as touches, patch.object(developer.gui_app, 'set_show_fps') as fps:
     page = developer.DeveloperLayoutMici()
     assert page._adb_toggle.set_enabled.call_args.args[0]() is False
     assert page._joystick_toggle.set_enabled.call_args.args[0]() is False
     assert page._alpha_long_toggle.set_enabled.call_args.args[0]() is False
     page._debug_mode_toggle.set_enabled.assert_not_called()
+    assert page._testing_mode_toggle.set_enabled.call_args.args[0]() is False
     next(c for c in debug.call_args_list if c.args[0] == "ui debug mode").kwargs['toggle_callback'](True)
     touches.assert_called_once_with(True)
     fps.assert_called_once_with(True)

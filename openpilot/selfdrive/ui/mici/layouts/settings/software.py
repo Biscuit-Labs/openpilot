@@ -11,8 +11,10 @@ from openpilot.selfdrive.ui.mici.widgets.info import InfoLayoutMici
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.system.ui.lib.application import gui_app, MousePos
+from openpilot.starpilot.ui.version_unlock import UNLOCK_KEY, DeveloperToast, VersionTapSequence
+from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos
 from openpilot.system.ui.lib.multilang import tr
+from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets.scroller import NavScroller
 
 UPDATER_TIMEOUT = 10.0  # seconds to wait for updater to respond
@@ -36,6 +38,18 @@ class UpdaterState(IntEnum):
 class SoftwareInfoLayoutMici(InfoLayoutMici):
   def __init__(self):
     super().__init__("version", "", "branch", "")
+    self.taps = VersionTapSequence(ui_state.params.get_bool(UNLOCK_KEY))
+    self._toast: DeveloperToast | None = None
+
+  def show_event(self):
+    self.taps = VersionTapSequence(ui_state.params.get_bool(UNLOCK_KEY))
+    self._toast = None
+    super().show_event()
+
+  def hide_event(self):
+    self.taps = VersionTapSequence(ui_state.params.get_bool(UNLOCK_KEY))
+    self._toast = None
+    super().hide_event()
 
   def _update_state(self):
     super()._update_state()
@@ -48,6 +62,39 @@ class SoftwareInfoLayoutMici(InfoLayoutMici):
     else:
       self.subtext1.set_text(ui_state.params.get("Version") or "N/A")
       self.subtext2.set_text(ui_state.params.get("GitBranch") or "N/A")
+
+  def _handle_mouse_release(self, pos: MousePos):
+    # Five quick taps unlock developer options; a lone tap does nothing, as before
+    now = time.monotonic()
+    action = self.taps.tap(now)
+    if action == "unlock":
+      self.taps.unlocked = True
+      ui_state.params.put_bool(UNLOCK_KEY, True, block=True)
+      self._toast = DeveloperToast(tr("You are now a developer!"), now)
+    elif action == "already_unlocked":
+      self._toast = DeveloperToast(tr("No need, you are already a developer."), now)
+
+  def _render(self, rect: rl.Rectangle):
+    super()._render(rect)
+    if self._toast is None:
+      return
+    now = time.monotonic()
+    if not self._toast.active(now):
+      self._toast = None
+      return
+    # A dark pill with one line of text, drawn inside the item's own rect so a later sibling
+    # card cannot cover it and the scroller cannot clip it
+    font = gui_app.font(FontWeight.ROMAN)
+    text = self._toast.text
+    max_width = rect.width - 2 * 28 - 16
+    size = 36
+    while size > 20 and measure_text_cached(font, text, size).x > max_width:
+      size -= 1
+    text_size = measure_text_cached(font, text, size)
+    pill = rl.Rectangle(rect.x + (rect.width - text_size.x - 56) / 2,
+                        rect.y + rect.height - 12 - text_size.y - 32, text_size.x + 56, text_size.y + 32)
+    rl.draw_rectangle_rounded(pill, 0.5, 10, rl.Color(20, 20, 20, 235))
+    rl.draw_text_ex(font, text, rl.Vector2(pill.x + 28, pill.y + 16), size, 0, rl.WHITE)
 
 
 class CheckUpdateButton(BigButton):

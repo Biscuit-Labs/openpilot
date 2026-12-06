@@ -108,6 +108,16 @@ class DeveloperLayout(Widget):
       callback=self._on_cellular_disabled,
     )
 
+    # Hidden until the developer options are unlocked (five quick taps on the Software version row)
+    self._testing_mode_toggle = toggle_item(
+      lambda: tr("Testing Mode"),
+      description=lambda: tr("Testing Mode - off-road use only"),
+      initial_state=self._params.get_bool("DmTestingMode"),
+      callback=self._on_testing_mode,
+      enabled=ui_state.is_offroad,
+    )
+    self._testing_mode_toggle.set_visible(self._params.get_bool("DeveloperOptionsUnlocked"))
+
     self._scroller = Scroller([
       button_item("Arabesque", lambda: tr("OPEN"), callback=on_open_arabesque,
                   enabled=lambda: on_open_arabesque is not None and arabesque_available()),
@@ -120,6 +130,7 @@ class DeveloperLayout(Widget):
       self._alpha_long_toggle,
       self._ui_debug_toggle,
       self._cellular_disabled_toggle,
+      self._testing_mode_toggle,
     ], line_separator=True, spacing=0)
 
     # Toggles should be not available to change in onroad state
@@ -132,6 +143,12 @@ class DeveloperLayout(Widget):
     super().show_event()
     self._scroller.show_event()
     self._update_toggles()
+    self._refresh_testing_mode()
+
+  def _refresh_testing_mode(self):
+    # The Testing Mode row is present only while the developer options are unlocked
+    self._testing_mode_toggle.set_visible(self._params.get_bool("DeveloperOptionsUnlocked"))
+    self._testing_mode_toggle.action_item.set_state(self._params.get_bool("DmTestingMode"))
 
   def _update_toggles(self):
     ui_state.update_params()
@@ -181,6 +198,9 @@ class DeveloperLayout(Widget):
 
   def _on_cellular_disabled(self, state: bool):
     self._params.put_bool("CellularDisabled", state, block=True)
+
+  def _on_testing_mode(self, state: bool):
+    self._params.put_bool("DmTestingMode", state, block=True)
 
   def _on_enable_adb(self, state: bool):
     self._params.put_bool("AdbEnabled", state, block=True)

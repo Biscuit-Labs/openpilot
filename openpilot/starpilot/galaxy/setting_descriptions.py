@@ -109,6 +109,9 @@ DESCRIPTIONS = {
     'with cruise main on and cruise disengaged. Press the accelerator to release.'),
   'GMPedalLongitudinal': 'Uses a detected compatible pedal interceptor for StarPilot acceleration control.',
   'DisableOpenpilotLongitudinal': 'Turns off StarPilot acceleration and braking control for the supported Bolt configuration.',
+  'ICBM': ("ICBM: on stock ACC, openpilot presses the cruise +/- buttons so the set speed follows openpilot's planner " +
+           "(curves, stops, speed limits, leads), never above your set speed (except a speed limit raise, as on alpha long). " +
+           "Your set speed shows as MAX."),
   'VoltSNG': 'Assists automatic resume from a cruise-controlled stop when fresh lead and stopping information allow it.',
   'GMAutoHold': 'Holds the brakes at a stop with cruise main on. Press the accelerator or the supported regen paddle to release.',
   'VoltOnePedalMode': 'Slows and holds a Volt when you lift off the accelerator in Low or single-pedal mode, with cruise main on and cruise disengaged.',
@@ -119,14 +122,14 @@ DESCRIPTIONS = {
   'TeslaAOLScreenTap': 'Lets a three-finger tap on a supported Tesla screen toggle Always On Lateral.',
   'TeslaAOLDisengageOnBrake': 'Disarms Tesla Always On Lateral when you press the brake, with either harness.',
   'HondaEpsAngleRateLimit': 'Caps how fast the desired steering-wheel angle may move. 0 turns the cap off.',
-  'HondaDriverOverrideThreshold': 'Sets the driver torque that counts as a steering override on a modified EPS.',
-  'HondaMinSteerSpeed': 'Sends no steering torque below this speed.',
-  'HondaOverrideTorqueScale': 'Keeps this share of the steering command while you override the wheel.',
-  'HondaOverrideFadeDownSecs': 'Eases the steering command out over this time when you override the wheel. 0 cuts it at once.',
-  'HondaOverrideFadeUpSecs': 'Brings the steering command back over this time after you let go of the wheel.',
-  'HondaDriverAssistDuringOverride': 'Keeps steering assist active while you override the wheel.',
+  'HondaMinSteerSpeed': 'Sends no steering below this speed. 0 steers down to a stop.',
   'HondaBcanTurnSignals': 'Lets openpilot hold the turn signal for a whole lane change and cancel it after. ' +
                           'Needs a body harness with B-CAN gateway; 10th-gen Accord tested.',
+  'NrdrClarityAngleLookaheadMs': ('Honda angle mode only: how far ahead (ms) the driving model\'s steering action is taken, in place of the ' +
+                                  'learned delay. 0 keeps the previous timing. Only models with a timed action output use it. Applies at the next start.'),
+  'HondaMepsAngleMode': ("Steers by wheel angle through the EPS's own angle loop. Needs an angle-mode EPS image " +
+                            "(39990+XXX+YYY, '+' in the part number); a torque PTM image keeps torque mode. On a Clarity with any " +
+                            'other EPS firmware steering stays unavailable, so turn this off. Applies at the next start.'),
   'DisableSeatbeltCheck': "Allows engaging and staying engaged with the driver's seatbelt unlatched.",
   'RemoteStartBootsComma': 'Wakes comma during GM remote start.',
   'HKGRemoteStartBootsComma': 'Wakes comma during Hyundai, Kia or Genesis remote climate operation.',

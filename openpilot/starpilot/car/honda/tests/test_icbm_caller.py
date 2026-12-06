@@ -185,7 +185,7 @@ class RealSM(FakeSM):
   """Real capnp readers (log.Event), so a field this branch's schema lacks raises like on the car."""
   def __init__(self, lead=True):
     super().__init__(None)
-    from cereal import log
+    from openpilot.cereal import log
     ev = log.Event.new_message()
     plan = ev.init("longitudinalPlan")
     plan.speeds = [20.0] * 33

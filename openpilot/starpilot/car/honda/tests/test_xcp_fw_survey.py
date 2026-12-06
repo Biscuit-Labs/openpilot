@@ -39,7 +39,7 @@ from openpilot.starpilot.car.honda.xcpd import run_xcpd
 def _make_cp_bytes(
   *,
   fp: str = "HONDA_ACCORD",
-  radar_fw: str | None = "36802-TVA-A170",
+  radar_fw: str | None = "36802-TVA-A199",
   brand: str = "honda",
   flags: int = int(HondaFlags.BOSCH),
   passive: bool = False,
@@ -136,7 +136,7 @@ class _SurveyResponder:
 
 
 def test_fw_layout_resolution_and_fail_closed_gate():
-  assert len(_ARRAY_B_LAYOUT_BY_FW) == 10
+  assert len(_ARRAY_B_LAYOUT_BY_FW) == 11
   for fw_name, expected in _ARRAY_B_LAYOUT_BY_FW.items():
     with car.CarParams.from_bytes(_make_cp_bytes(radar_fw=fw_name)) as cp:
       assert _extract_fwd_radar_fw(cp) == fw_name
@@ -145,9 +145,14 @@ def test_fw_layout_resolution_and_fail_closed_gate():
       assert lg.enabled and lg._rec0 == expected.rec0
       lg.close()
 
-  # Unmapped firmware (e.g. Accord TVA-A170) fails closed on XcpRadarLogger
-  with car.CarParams.from_bytes(_make_cp_bytes(fp="HONDA_ACCORD", radar_fw="36802-TVA-A170")) as cp_unk:
-    assert _extract_fwd_radar_fw(cp_unk) == "36802-TVA-A170"
+  # Verified Accord TVA-A170 resolves exact 8B-header +18/+24 layout
+  a170 = _ARRAY_B_LAYOUT_BY_FW["36802-TVA-A170"]
+  assert a170.array_b_base == 0x40034F94 and a170.rec0 == 0x40034F9C
+  assert a170.kin_offset == 18 and a170.lat_offset == 24
+
+  # Unmapped firmware (e.g. Accord TVA-A199) fails closed on XcpRadarLogger
+  with car.CarParams.from_bytes(_make_cp_bytes(fp="HONDA_ACCORD", radar_fw="36802-TVA-A199")) as cp_unk:
+    assert _extract_fwd_radar_fw(cp_unk) == "36802-TVA-A199"
     assert _resolve_array_b_layout_optional(cp_unk) is None
     lg_unk = XcpRadarLogger(cp_unk, sender=None, sender_lock_path=None, shm_path=None, assist_shm_path=None)
     assert not lg_unk.enabled and lg_unk.state == "DISABLED"
@@ -212,11 +217,11 @@ def test_survey_moving_suppression_and_rlog_roundtrip(monkeypatch, tmp_path):
   monkeypatch.setattr(survey_mod.cloudlog, "event", lambda name, **kw: events.append((name, kw)))
 
   blob = bytes(_make_fake_flash_window(array_b_base=0x40034FA0, total_size=5456, anchor_off=0x1180))
-  banner = (b"\xd5\x7f\xfe{SYSB_PLUS_HONDA_MY18_ACCORD_A170_TEST").ljust(BANNER_LEN, b"\x00")
+  banner = (b"\xd5\x7f\xfe{SYSB_PLUS_HONDA_MY18_ACCORD_A199_TEST").ljust(BANNER_LEN, b"\x00")
   flash_pages = {0xA7000: blob[:PAGE_SIZE], 0xA8000: blob[PAGE_SIZE : 2 * PAGE_SIZE]}
   sender = _SurveyResponder(banner, flash_pages)
 
-  cp_bytes = _make_cp_bytes(fp="HONDA_ACCORD", radar_fw="36802-TVA-A170")
+  cp_bytes = _make_cp_bytes(fp="HONDA_ACCORD", radar_fw="36802-TVA-A199")
   with car.CarParams.from_bytes(cp_bytes) as cp:
     sv = XcpFwSurvey(
       cp,
@@ -271,12 +276,12 @@ def test_survey_moving_suppression_and_rlog_roundtrip(monkeypatch, tmp_path):
   rlog_path.write_bytes(zstd.compress(b"".join(capnp_events)))
 
   summary = extract_survey_from_targets([str(rlog_path.parent)], export_dir=tmp_path / "out")
-  assert summary["radar_fw"] == "36802-TVA-A170"
+  assert summary["radar_fw"] == "36802-TVA-A199"
   assert summary["banner_sha256"] == hashlib.sha256(banner).hexdigest()
   assert summary["pages_count"] == 2
   rec = summary["reconstructed"]
   assert rec is not None and rec["array_b_base"] == "0x40034fa0" and rec["rec0"] == "0x40034fa8"
-  assert '"36802-TVA-A170": _ArrayBLayout(' in str(summary["layout_snippet"])
+  assert '"36802-TVA-A199": _ArrayBLayout(' in str(summary["layout_snippet"])
   assert (tmp_path / "out" / "flash_000a7000.bin").read_bytes() == flash_pages[0xA7000]
   assert (tmp_path / "out" / "flash_000a8000.bin").read_bytes() == flash_pages[0xA8000]
 
@@ -297,7 +302,7 @@ def test_run_xcpd_invokes_survey_for_unknown_fw(monkeypatch, tmp_path):
   monkeypatch.setattr(survey_mod, "SURVEY_CTOR_PAGES", (0xA8000, 0xA9000))
 
   blob = bytes(_make_fake_flash_window(array_b_base=0x40034FA0, total_size=5456, anchor_off=0x0900))
-  banner = (b"\xd5\x7f\xfe{SYSB_PLUS_HONDA_MY18_ACCORD_A170_XCPD").ljust(BANNER_LEN, b"\x00")
+  banner = (b"\xd5\x7f\xfe{SYSB_PLUS_HONDA_MY18_ACCORD_A199_XCPD").ljust(BANNER_LEN, b"\x00")
   sender = _SurveyResponder(banner, {0xA8000: blob[:PAGE_SIZE]})
 
   stop = threading.Event()
@@ -335,7 +340,7 @@ def test_run_xcpd_invokes_survey_for_unknown_fw(monkeypatch, tmp_path):
     def get(self, key: str, *_args, **_kwargs):
       return self._cp if key == "CarParams" else None
 
-  cp_bytes = _make_cp_bytes(fp="HONDA_ACCORD", radar_fw="36802-TVA-A170")
+  cp_bytes = _make_cp_bytes(fp="HONDA_ACCORD", radar_fw="36802-TVA-A199")
   run_xcpd(
     params=_Params(cp_bytes),
     messaging_mod=_MsgMod(),

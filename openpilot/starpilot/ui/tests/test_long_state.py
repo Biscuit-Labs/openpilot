@@ -101,7 +101,7 @@ def test_draw_state_lane_off_is_todays_fill_and_others_differ(monkeypatch):
     from openpilot.starpilot.ui import road_colors
     from openpilot.starpilot.ui.raylib import rl
   except Exception as e:  # needs raylib_nb (aarch64 build) or a real pyray plugin
-    pytest.skip(reason=f'raylib unavailable here: {e!r}')
+    raise pytest.skip.Exception(f'raylib unavailable here: {e!r}') from e
   fills, lines = [], []
   monkeypatch.setattr(road_colors, 'draw_polygon', lambda rect, pts, color: fills.append(color))
   monkeypatch.setattr(road_colors.rl, 'draw_line_ex', lambda a, b, w, c: lines.append(c), raising=False)

@@ -4,6 +4,7 @@ import numpy as np
 
 from opendbc.car.honda.values import HondaSafetyFlags, CAR as HONDA_CAR
 from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, ANGLE_PROFILE_SHIFT, safety_param_bits, vm_angle_limit
+from opendbc.car.honda.meps import tva_angle
 from opendbc.safety.tests.libsafety import libsafety_py
 import opendbc.safety.tests.common as common
 from opendbc.car.structs import CarParams
@@ -392,6 +393,19 @@ class _HondaAngleStandardTests:
     sweep, test_angle_violation) for the Honda rule's own frame format: steering = v3 DRIVE 0x4C (build 0x15 never yields; YIELD 0x0C and 0x4D are blocked) with byte 3 = 0,
     STANDBY = 0x0D with target 0. Mixed into every Honda angle class; needs _start, _lim, _step, _v3_msg, _meas_msg.
   """
+
+  def _reach(self, raw):
+    """the measured angle panda can actually hold nearest raw (identity; the TVA gateway profile overrides it: one 0x14A count
+    spans two linear counts away from centre)"""
+    return raw
+
+  def _wheel_within(self, target, step, toward):
+    """a reachable wheel angle within step of target, as close to target - (step toward)"""
+    for k in range(step + 1):
+      w = self._reach(target - toward * (step - k))
+      if abs(target - w) <= step:
+        return w
+    return self._reach(target)
   SWEEP_SPEEDS = (1.5, 3., 5., 8., 10., 12., 15., 20., 25., 30., 40.)   # the EPS jump table knots and the limit table's ends
   RT_MAX_MSGS = int(100 * common.RT_INTERVAL / 1e6 * 1.2 + 1)           # the standard's 1.2x buffer at 100 Hz: 31
 
@@ -459,6 +473,7 @@ class _HondaAngleStandardTests:
       lim, step = self._lim(v), self._step(v)
       for sign in (1, -1):
         for meas in (0, sign * (lim // 3), sign * (lim - step)):
+          meas = self._reach(meas)
           # the step boundary (inside the limit)
           for delta, ok in ((step, True), (step + 1, False), (-step, True), (-step - 1, False)):
             target = meas + delta
@@ -467,9 +482,12 @@ class _HondaAngleStandardTests:
             self._start(meas, v)
             self.assertEqual(ok, self._tx(self._v3_msg(target, 0x4C)), (v, meas, target))
         # the limit boundary: the wheel one step inside it
-        self._start(sign * (lim - step), v)
+        wheel = self._wheel_within(sign * lim, step, sign)
+        if abs(sign * lim - wheel) > step:
+          continue   # past what the EPS can report (the TVA gateway profile near the cap)
+        self._start(wheel, v)
         self.assertTrue(self._tx(self._v3_msg(sign * lim, 0x4C)), (v, sign))
-        self._start(sign * (lim - step), v)
+        self._start(wheel, v)
         self.assertFalse(self._tx(self._v3_msg(sign * (lim + 1), 0x4C)), (v, sign))
 
   def test_angle_cmd_boundary_from_last_target(self):
@@ -645,6 +663,7 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
     for v in (3., 10., 21.):
       step = self._step(v)
       for meas in (-100, 0, 150):
+        meas = self._reach(meas)
         for offset, ok in ((0, True), (step, True), (-step, True), (step + 1, False), (-step - 1, False), (900, False)):
           self._start(meas, v)
           self.assertEqual(ok, self._tx(self._angle_msg(meas + offset)), (v, meas, offset))
@@ -672,7 +691,10 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
       lim = self._lim(v)
       self.assertLessEqual(lim, self.ANGLE_MAX_CAN)
       for b2 in (0x4C,):
-        self._start(lim, v)
+        wheel = self._wheel_within(lim, self._step(v), 1)
+        if abs(lim - wheel) > self._step(v):
+          continue   # past what the EPS can report (TVA: lock ~400 deg, 0x14A tops out at 557.6 linear)
+        self._start(wheel, v)
         self.assertTrue(self._tx(self._v3_msg(lim, b2)), (v, lim))
         self.assertFalse(self._tx(self._v3_msg(lim + 1, b2)), (v, lim))
         self._start(-lim - 5, v)
@@ -1305,6 +1327,19 @@ class TestHondaBoschInsightLinearAngleSafety(_HondaBoschSh2aLinearAngleBase):
   LIMITS = ((21., 293), (31., 169), (11., 961))
 
 
+_TVA_WIRES: dict[int, int] = {}
+
+
+def tva_wire_for(raw):
+  """the TVA 0x14A value whose inverse is linear raw (nearest when one 0x14A count spans two 0x6A2 values: far from centre)"""
+  if not _TVA_WIRES:
+    for w in range(-5600, 5601):
+      lin = tva_angle.linear_raw(w)
+      if lin not in _TVA_WIRES or abs(w) < abs(_TVA_WIRES[lin]):
+        _TVA_WIRES[lin] = w
+  return _TVA_WIRES[min(_TVA_WIRES, key=lambda k: (abs(k - raw), abs(k)))]
+
+
 class TestHondaBoschAccordLinearAngleSafety(_HondaAngleStandardTests, HondaPcmEnableBase, TestHondaBoschAltBrakeSafetyBase,
                                             TestHondaBoschBcanTurnSignalSafetyBase):
   """
@@ -1312,23 +1347,78 @@ class TestHondaBoschAccordLinearAngleSafety(_HondaAngleStandardTests, HondaPcmEn
     clamp model; the first row past bits 15:13, profile bit 3 in param bit 8). The real Accord word: ALT_BRAKE (0x1BE on the
     powertrain bus), stock longitudinal, the angle bit and profile 8 = 4353 (test_accord_angle_mode.py builds it from the car's
     fingerprint).
-    Every EPS frame is on the Bosch powertrain bus (comma bus 1), so 0x6A2 is the RX check there. Every Bosch alt-brake test
-    still runs.
+    Every EPS frame is on the Bosch powertrain bus (comma bus 1). The Accord's gateway forwards only the EPS's stock frames, so
+    0x14A STEERING_SENSORS is the RX check and the measured angle is the firmware map inverted from it (honda_tva_linear_of
+    == opendbc meps/tva_angle.py), only while STEER_SENSOR_STATUS reads 7; 0x6A2 never feeds this profile. The shared
+    angle-rule tests run with the measured angle sent as the 0x14A value the firmware publishes at it. Every Bosch alt-brake
+    test still runs.
   """
   DBC = "honda_civic_hatchback_ex_2017_can_generated"
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_ACCORD]
   SAFETY_PARAM = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
   ANGLE_MAX_CAN = 5785
   JUMP = TestHondaNidecClarityAngleSafety.JUMP
-  for _n in ("_angle_msg", "_raw_e4", "_v3_msg", "_lin_msg", "_set_meas", "_meas_msg", "_set_speed", "_start", "_lim", "_std", "_step",
+  for _n in ("_angle_msg", "_raw_e4", "_v3_msg", "_set_meas", "_meas_msg", "_set_speed", "_start", "_lim", "_std", "_step",
              "test_angle_frames_need_lateral", "test_inactive_frame_is_standby_or_zero", "test_first_target_within_one_step_of_the_wheel",
              "test_step_limit_by_speed", "test_lateral_accel_limit", "test_held_target_as_the_limit_shrinks",
              "test_drift_never_passes_the_limit", "test_stale_or_invalid_measured_angle",
              "test_first_target_window_is_the_recent_wheel_samples", "test_no_measured_angle_after_init",
-             "test_protocol_v2_frames_are_blocked", "test_other_angle_messages_do_not_feed", "test_angle_bit_needs_the_linear_angle",
-             "test_profile_without_a_row_never_steers"):
+             "test_protocol_v2_frames_are_blocked", "test_profile_without_a_row_never_steers"):
     locals()[_n] = getattr(TestHondaBoschRdxLinearAngleSafety, _n)
   del _n
+
+  def _sensors(self, wire, status=7, corrupt=False, bus=None):
+    self._lin_counter = (getattr(self, "_lin_counter", -1) + 1) & 3
+    addr, dat, b = self.packer.make_can_msg("STEERING_SENSORS", self.PT_BUS if bus is None else bus, {
+      "STEER_ANGLE": wire / -10., "STEER_SENSOR_STATUS_1": (status >> 2) & 1, "STEER_SENSOR_STATUS_2": (status >> 1) & 1,
+      "STEER_SENSOR_STATUS_3": status & 1, "COUNTER": self._lin_counter})
+    dat = bytearray(dat)
+    if corrupt:
+      dat[7] ^= 0x01
+    return libsafety_py.make_CANPacket(addr, b, bytes(dat))
+
+  def _lin_msg(self, raw, corrupt=False):
+    # the gateway profile's measured-angle frame: the 0x14A value the firmware publishes at linear angle raw
+    return self._sensors(tva_wire_for(raw), corrupt=corrupt)
+
+  def _reach(self, raw):
+    return tva_angle.linear_raw(tva_wire_for(raw))
+
+  def test_measured_angle_is_the_inverted_0x14a(self):
+    for wire in (-4000, -1234, -1, 0, 1, 77, 2500, 4321):
+      for _ in range(6):
+        self._rx(self._sensors(wire))
+      self.assertEqual(self.safety.get_angle_meas_min(), tva_angle.linear_raw(wire), wire)
+      self.assertEqual(self.safety.get_angle_meas_max(), tva_angle.linear_raw(wire), wire)
+
+  def test_sensor_status_not_7_does_not_feed(self):
+    # status 5: the firmware's false 0 angle before the EEPROM neutral is restored; 0x7FFF: the invalid angle
+    for wire, status in ((0, 0), (0, 3), (0, 5), (0, 6), (0x7FFF, 7)):
+      self._start(0, 10.)
+      self.safety.set_timer(1_000_000 + 50_001)
+      for _ in range(6):
+        self._rx(self._sensors(wire, status=status))
+      self.assertFalse(self._tx(self._angle_msg(0)), (wire, status))
+    self._set_meas(0)
+    self.assertTrue(self._tx(self._angle_msg(0)))
+
+  def test_other_angle_messages_do_not_feed(self):
+    # 0x6A2 (were the gateway to pass one) and the column sensor 0x156 never stand in for 0x14A on this profile
+    from opendbc.car.honda.hondacan import honda_checksum
+    for i in range(3):
+      self._start(0, 10.)
+      self.safety.set_timer(1_000_000 + 50_001)
+      for k in range(6):
+        dat = bytearray([0, 0, 0, 0, 0, 0, 1, ((k + i) & 3) << 4])
+        dat[7] |= honda_checksum(0x6A2, None, dat)
+        self._rx(libsafety_py.make_CANPacket(0x6A2, self.PT_BUS, bytes(dat)))
+        self._rx(libsafety_py.make_CANPacket(0x156, self.PT_BUS, bytes(8)))
+      self.assertFalse(self._tx(self._angle_msg(0)))
+
+  def test_angle_bit_needs_the_linear_angle(self):
+    # with the angle bit on this profile, 0x14A is an RX check: a bad checksum fails it
+    self.assertTrue(self._rx(self._sensors(0)))
+    self.assertFalse(self._rx(self._sensors(0, corrupt=True)))
 
   def test_real_accord_word(self):
     self.assertEqual(self.PROFILE.index, 8)
@@ -1390,11 +1480,10 @@ class TestHondaBoschAccordLongLinearAngle(unittest.TestCase):
     return libsafety_py.make_CANPacket(0xE4, bus, bytes(dat))
 
   def _lin(self, raw, counter, bus):
-    from opendbc.car.honda.hondacan import honda_checksum
-    w = raw & 0xFFFF
-    dat = bytearray([w >> 8, w & 0xFF, w >> 8, w & 0xFF, 0, 0, 1, (counter & 3) << 4])
-    dat[7] |= honda_checksum(0x6A2, None, dat)
-    return libsafety_py.make_CANPacket(0x6A2, bus, bytes(dat))
+    # 0x14A at linear angle raw (the gateway profile's measured angle, TestHondaBoschAccordLinearAngleSafety)
+    return self.packer.make_can_msg_safety("STEERING_SENSORS", bus, {"STEER_ANGLE": tva_wire_for(raw) / -10., "STEER_SENSOR_STATUS_1": 1,
+                                                                     "STEER_SENSOR_STATUS_2": 1, "STEER_SENSOR_STATUS_3": 1,
+                                                                     "COUNTER": counter & 3})
 
   def _start(self, lin_bus):
     self.safety.set_timer(1_000_000)

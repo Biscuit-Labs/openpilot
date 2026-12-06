@@ -62,7 +62,7 @@ import uuid
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
-from openpilot.selfdrive.modeld.lateral_source import lateral_source
+from openpilot.selfdrive.modeld.clarity_lookahead import clarity_manual_lookahead, lateral_model_times, timed_action_head
 from openpilot.selfdrive.modeld.constants import LAT_SMOOTH_SECONDS, ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, modeld_pkl_path, load_oob, wait_for_chestnut
 
@@ -348,16 +348,10 @@ def main(demo=False):
 
   gc.disable()
 
-  # A 3X driving the Chestnut big model reads reprojectd's virtual comma 4 pair instead of camerad (reproject_config).
-  # Chosen once per drive: a fallback small model then loads against the same frame size and camera geometry.
-  from openpilot.selfdrive.modeld.reproject_config import REPROJECT_CAMERA_SIZE, select_reproject_session
-  reproject_session = CHESTNUT and select_reproject_session(params, chestnut_ready=chestnut_available)
-  camera_server = "reproject" if reproject_session else "camerad"
-  cloudlog.warning(f"modeld camera source: {camera_server}")
 
   # visionipc clients
   while True:
-    available_streams = VisionIpcClient.available_streams(camera_server, block=False)
+    available_streams = VisionIpcClient.available_streams("camerad", block=False)
     if available_streams:
       use_extra_client = VisionStreamType.VISION_STREAM_WIDE_ROAD in available_streams and VisionStreamType.VISION_STREAM_NARROW_ROAD in available_streams
       main_wide_camera = VisionStreamType.VISION_STREAM_NARROW_ROAD not in available_streams
@@ -365,8 +359,8 @@ def main(demo=False):
     time.sleep(.1)
 
   vipc_client_main_stream = VisionStreamType.VISION_STREAM_WIDE_ROAD if main_wide_camera else VisionStreamType.VISION_STREAM_NARROW_ROAD
-  vipc_client_main = VisionIpcClient(camera_server, vipc_client_main_stream, True)
-  vipc_client_extra = VisionIpcClient(camera_server, VisionStreamType.VISION_STREAM_WIDE_ROAD, False)
+  vipc_client_main = VisionIpcClient("camerad", vipc_client_main_stream, True)
+  vipc_client_extra = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_WIDE_ROAD, False)
   cloudlog.warning(f"vision stream set up, main_wide_camera: {main_wide_camera}, use_extra_client: {use_extra_client}")
 
   while not vipc_client_main.connect(False):
@@ -377,9 +371,6 @@ def main(demo=False):
   cam_w, cam_h = vipc_client_main.width, vipc_client_main.height
   assert cam_w is not None and cam_h is not None
   cloudlog.warning(f"connected main cam with buffer size: {vipc_client_main.buffer_len} ({cam_w} x {cam_h})")
-  if reproject_session and (vipc_client_main.width, vipc_client_main.height) != REPROJECT_CAMERA_SIZE:
-    raise RuntimeError(f"virtual comma 4 stream is {vipc_client_main.width}x{vipc_client_main.height}, expected " +
-                       f"{REPROJECT_CAMERA_SIZE[0]}x{REPROJECT_CAMERA_SIZE[1]}")
   if use_extra_client:
     cloudlog.warning(f"connected extra cam with buffer size: {vipc_client_extra.buffer_len} ({vipc_client_extra.width} x {vipc_client_extra.height})")
 
@@ -388,15 +379,13 @@ def main(demo=False):
   else:
     CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   cloudlog.info("modeld got CarParams: %s", CP.brand)
-  # A car on LatControlHondaEps tells the model its calibration's measured delay schedule instead of lagd's, as controlsd
-  # does for the controller (Night Star port; the schedule and the command delay are sized together).
-  from openpilot.selfdrive.controls.lib.latcontrol_honda_eps import lateral_delay_schedule, lateral_smooth_seconds, \
-    scheduled_lateral_delay
-  lat_delay_schedule = lateral_delay_schedule(CP)
-  # ... and keeps vfn's 0.1 s curvature smoothing; every runner's action (bundled, catalog, Jetlink) reads this module's
-  # LAT_SMOOTH_SECONDS, and the manager runs modeld by its module name, so they all see it
+  # The Honda angle mode keeps vfn's 0.1 s curvature smoothing; every runner's action (bundled, catalog, Jetlink) reads this
+  # module's LAT_SMOOTH_SECONDS, and the manager runs modeld by its module name, so they all see it
+  from openpilot.selfdrive.controls.lib.honda_angle_timing import lateral_smooth_seconds
   global LAT_SMOOTH_SECONDS
   LAT_SMOOTH_SECONDS = lateral_smooth_seconds(CP, LAT_SMOOTH_SECONDS)  # ty: ignore[invalid-assignment]
+  # Steering Prediction Time (Clarity angle mode, default off): an absolute lateral horizon for a timed action head
+  manual_lookahead = clarity_manual_lookahead(params, CP)
   from openpilot.starpilot.car.subaru.smoothing import read_frozen, seconds as subaru_smooth_seconds, filter_action
   subaru_smoothing = read_frozen(CP, params)
 
@@ -520,7 +509,6 @@ def main(demo=False):
 
   # setup filter to track dropped frames
   frame_dropped_filter = FirstOrderFilter(0., 10., 1. / ModelConstants.MODEL_RUN_FREQ)
-  last_lateral_source = None
   frame_id = 0
   last_vipc_frame_id = 0
   run_count = 0
@@ -604,14 +592,12 @@ def main(demo=False):
       custom_model = isinstance(model_id, str) and model_id not in (DEFAULT_SMALL, BUNDLED_CURRENT)
       blendful_enabled = params.get_bool("Blendful") and not params.get_bool("LaneCentering") and custom_model
     params_ticks += 1
-    lateral_delay = scheduled_lateral_delay(lat_delay_schedule, v_ego) if lat_delay_schedule else sm["lateralDelay"].lateralDelay
+    lateral_delay = sm["lateralDelay"].lateralDelay
     subaru_tau = subaru_smooth_seconds(v_ego, subaru_smoothing)
     lat_delay = lateral_delay + LAT_SMOOTH_SECONDS + subaru_tau
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
       device_from_calib_euler = np.array(sm["extrinsicsCalibration"].rpyCalib, dtype=np.float32)
-      # the virtual pair has the comma 4's cameras
-      dc = DEVICE_CAMERAS[("mici", "os04c10") if reproject_session else
-                          (str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
+      dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
       main_intrinsics = dc.wide_road.intrinsics if main_wide_camera else dc.narrow_road.intrinsics
       model_transform_main = get_warp_matrix(device_from_calib_euler, main_intrinsics, False).astype(np.float32)
       has_wide_camera = use_extra_client or main_wide_camera
@@ -640,7 +626,7 @@ def main(demo=False):
     transforms = {name: model_transform_extra if 'big' in name else model_transform_main for name in model.vision_input_names}
     frame_delay = DT_MDL # compensate for time passed since the frame was captured: current_time - timestamp_eof is 50ms on average
     action_delay = DT_MDL / 2 # middle of the interval between model output (current state) and next frame (expected state)
-    lat_action_t = lat_delay + frame_delay + action_delay
+    lat_delay, lat_action_t = lateral_model_times(manual_lookahead, timed_action_head(model), lat_delay, frame_delay, action_delay)
     long_action_t = long_delay + frame_delay + action_delay
     inputs: dict[str, np.ndarray] = {
       'desire_pulse': vec_desire,
@@ -709,15 +695,6 @@ def main(demo=False):
                                                               enabled=blendful_enabled))
       filter_action(action, prev_action, v_ego, subaru_tau)
       prev_action = action
-      # Night Star port: the Honda EPS command delay follows where the steering comes from. It changes only when the
-      # driving model does (a swap, a Chestnut stall that restarts the small model), so it rides on a param rather
-      # than a schema field, written on change, with a log line each time for lateral A/B analysis.
-      source = lateral_source(model, model_output)
-      if source != last_lateral_source:
-        params.put("ModelLateralSource", source)
-        cloudlog.event("modelLateralSource", source=source, previous=last_lateral_source,
-                       model_id=getattr(model, "model_id", None), chestnut=bool(getattr(model, "chestnut", False)))
-        last_lateral_source = source
       fill_model_msg(modelv2_send, model_output, action,
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
                      frame_drop_ratio, meta_main.timestamp_eof, model_execution_time, extrinsics_calibration_seen)

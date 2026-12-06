@@ -2,7 +2,6 @@
 import math
 import importlib
 import os
-import threading
 import time
 from numbers import Number
 
@@ -19,14 +18,12 @@ from openpilot.common.swaglog import cloudlog
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.honda.steer_ratio import vgr_physical_to_linear
 from opendbc.car.vehicle_model import VehicleModel
-from openpilot.selfdrive.controls.lib.drive_helpers import MAX_LATERAL_ACCEL_NO_ROLL, clip_curvature, lateral_accel_limit
+from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.lateral_controller_factory import create_lateral_controller
-from openpilot.selfdrive.controls.lib.latcontrol_honda_eps import LatControlHondaEps, ModelActionRamp, get_rack_map, \
-  lateral_delay_schedule, lateral_smooth_seconds, \
-  scheduled_lateral_delay, write_eps_state
+from openpilot.selfdrive.controls.lib.honda_angle_timing import lateral_smooth_seconds
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 from openpilot.selfdrive.modeld.constants import LAT_SMOOTH_SECONDS
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
@@ -67,12 +64,8 @@ ACTUATOR_FIELDS = tuple(car.CarControl.Actuators.schema.fields.keys())
 
 
 class Controls:
-  # Night Star port: defaults for the Honda EPS controller's hooks, so a Controls built without __init__ (tests that set
-  # their own state) runs the stock path
-  rack_map = None
+  # defaults so a Controls built without __init__ (tests that set their own state) runs the stock path
   vgr_inverse = None
-  lat_delay_schedule = None
-  max_lateral_accel = MAX_LATERAL_ACCEL_NO_ROLL
 
   def __init__(self, *, predict_lane_clearance: bool = False) -> None:
     if type(predict_lane_clearance) is not bool:
@@ -197,17 +190,9 @@ class Controls:
       except Exception:
         self._discard_global_learning()
 
-    # a car on LatControlHondaEps measures curvature through the rack map it steers through, and tells the model
-    # its calibration's measured delay schedule instead of lagd's learned delay
-    honda_eps = isinstance(self.LaC, LatControlHondaEps)
-    self.max_lateral_accel = lateral_accel_limit(self.CP.carFingerprint, honda_eps,
-                                                os.getenv("CRV_EPS_LATERAL_ACCEL_TRIAL") == "1")
-    self.rack_map = get_rack_map(self.CP, self.LaC.calibration) if honda_eps else None
     self.vgr_inverse = self.LaC.vgr_inverse if isinstance(self.LaC, LatControlAngle) else None
-    self.lat_delay_schedule = lateral_delay_schedule(self.CP) if honda_eps else None
-    # and keeps vfn's model-curvature smoothing: the 0.1 s low-pass's delay here, and the action ramped across each frame
+    # the Honda angle mode keeps vfn's 0.1 s model-curvature smoothing: its delay is added here
     self.lat_smooth_seconds = lateral_smooth_seconds(self.CP, LAT_SMOOTH_SECONDS)
-    self.model_action_ramp = ModelActionRamp() if honda_eps else None
 
     from openpilot.starpilot.lateral.controller_selection import model_turn_assist_supported
 
@@ -320,11 +305,7 @@ class Controls:
 
     # back through the angle controller's rack map (if any), so a seeded curvature comes back as the same angle
     steer_angle_without_offset = math.radians(vgr_physical_to_linear(CS.steeringAngleDeg - lp.angleOffsetDeg, self.vgr_inverse))
-    if self.rack_map is not None:
-      # the same map the controller steers through, so a held or seeded curvature comes back as the same angle
-      self.curvature = self.rack_map.curvature_from_angle(CS.steeringAngleDeg - lp.angleOffsetDeg, CS.vEgo, lp.roll)
-    else:
-      self.curvature = -self.VM.calc_curvature(steer_angle_without_offset, CS.vEgo, lp.roll)
+    self.curvature = -self.VM.calc_curvature(steer_angle_without_offset, CS.vEgo, lp.roll)
 
     # Update Torque Params
     if isinstance(self.LaC, LatControlTorque) and self.torque_host is None and self.torque_learning_allowed:
@@ -518,8 +499,6 @@ class Controls:
       new_desired_curvature = self.sm['lateralManeuverPlan'].desiredCurvature if CC.latActive else self.curvature
     else:
       new_desired_curvature = model_v2.action.desiredCurvature if CC.latActive else self.curvature
-      if getattr(self, 'model_action_ramp', None) is not None:
-        new_desired_curvature = self.model_action_ramp.update(new_desired_curvature, self.sm.updated['modelV2'], CC.latActive)
     assist = self.turn_assist_enabled()
     rolling = math.isfinite(CS.vEgo) and CS.vEgo > max(0.1 * CV.MPH_TO_MS, self.CP.minSteerSpeed)
     assist_ready = (
@@ -594,11 +573,9 @@ class Controls:
       turn_assist=assist,
     )
     new_desired_curvature = limit_rate(CS.vEgo, previous_curvature, new_desired_curvature, factor)
-    self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, previous_curvature, new_desired_curvature, lp.roll,
-                                                              max_lateral_accel=self.max_lateral_accel)
+    self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, previous_curvature, new_desired_curvature, lp.roll)
     if self.last_lane_centering_result is not None and self.last_lane_centering_result.correction != 0.0:
-      baseline_curvature, _ = clip_curvature(CS.vEgo, previous_curvature, limit_rate(CS.vEgo, previous_curvature, lane_base_curvature, factor), lp.roll,
-                                             max_lateral_accel=self.max_lateral_accel)
+      baseline_curvature, _ = clip_curvature(CS.vEgo, previous_curvature, limit_rate(CS.vEgo, previous_curvature, lane_base_curvature, factor), lp.roll)
       guarded = self.lane_centering_controller.guard_applied(
         model_v2, baseline_curvature, self.desired_curvature, self.curvature, CS.vEgo,
         lane_delay)
@@ -607,8 +584,7 @@ class Controls:
         curvature_limited = True
       self.lane_centering_applied = self.desired_curvature - baseline_curvature
     from openpilot.starpilot.car.subaru.smoothing import seconds as subaru_smooth_seconds, control_maximum
-    lateral_delay = scheduled_lateral_delay(self.lat_delay_schedule, CS.vEgo) if self.lat_delay_schedule else \
-      self.sm["lateralDelay"].lateralDelay
+    lateral_delay = self.sm["lateralDelay"].lateralDelay
     lat_delay = (lateral_delay + getattr(self, 'lat_smooth_seconds', LAT_SMOOTH_SECONDS) +
                  subaru_smooth_seconds(CS.vEgo, control_maximum(self)))
 
@@ -654,9 +630,6 @@ class Controls:
       except Exception:
         self._discard_global_learning()
         automatic = None
-    if isinstance(self.LaC, LatControlHondaEps) and self.sm.frame % 100 == 0:
-      # modeld writes it when the driving model's source changes; once a second is enough, the delay ramps over 1 s
-      self.LaC.update_lateral_source(self.read_lateral_source())
     if cycle_timing is not None:
       cycle_timing.mark()
     steer, lateral_output, lac_log = self.LaC.update(
@@ -863,9 +836,6 @@ class Controls:
         feedback = learning_feedback
       except Exception:
         self._discard_global_learning()
-    lac = getattr(self, 'LaC', None)  # publish-timing tests run publish() on a Controls stand-in without one
-    if isinstance(lac, LatControlHondaEps):
-      write_eps_state(feedback.starpilotLateralState, lac.starpilot_lateral_state)
     if (automatic is not None and automatic.eligible and automatic.source is not None and
         automatic.source.enabled and not automatic.source.manual and
         self.CP.steerControlType == car.CarParams.SteerControlType.torque):
@@ -891,25 +861,7 @@ class Controls:
     if publish_timing is not None:
       publish_timing.mark()
 
-  def read_lateral_source(self) -> str:
-    """The 100 Hz loop must not wait on the flash: a param read that misses the page cache blocked it
-    for 20-40 ms about once every ten minutes (route 0000005e--8e1710e613, I/O wait on this core in
-    the same two seconds). run() starts a reader thread; without one (tests) the read stays inline."""
-    reader = getattr(self, 'lateral_source_reader', None)
-    if reader is None or not reader.is_alive():
-      self.lateral_source_value = self.params.get("ModelLateralSource") or "unknown"
-    return self.lateral_source_value
-
-  def lateral_source_thread(self, stop: threading.Event) -> None:
-    while not stop.is_set():
-      self.lateral_source_value = self.params.get("ModelLateralSource") or "unknown"
-      stop.wait(1.0)
-
   def run(self):
-    if isinstance(getattr(self, 'LaC', None), LatControlHondaEps):
-      self.lateral_source_value = self.params.get("ModelLateralSource") or "unknown"
-      self.lateral_source_reader = threading.Thread(target=self.lateral_source_thread, args=(threading.Event(),), daemon=True)
-      self.lateral_source_reader.start()
     rk = Ratekeeper(100, print_delay_threshold=None)
     next_overrun_log_ns = 0
     self.control_cycle_timing = ControlCycleTiming()

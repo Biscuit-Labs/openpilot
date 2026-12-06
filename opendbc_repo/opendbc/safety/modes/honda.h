@@ -143,6 +143,11 @@ static int honda_nidec_brake(const CANPacket_t *msg) {
 // the start, 0x6A2 on the powertrain bus is the RX check and the only measured angle (0x14A and 0x156 never feed it).
 // The linear unit is steering-wheel degrees at the on-center ratio, so the 3.6 m/s^2 angle is the standard vehicle model
 // at that ratio (each EPS's own clamp is never tighter). A profile without a row never steers.
+// Gateway profile (HONDA_ANGLE_PROFILE_TVA, the 2018-22 Accord): the car's CAN gateway forwards only the EPS's stock 0x14A,
+// 0x18F and 0x1AB, so 0x6A2 never arrives. 0x14A is the RX check and the measured angle is the firmware's own map inverted
+// (honda_tva_linear_of; the same integer procedure as opendbc car/honda/meps/tva_angle.py), taken only while the three
+// STEER_SENSOR_STATUS bits (byte 4 bits 2:0) read 1 and the angle is not the invalid 0x7FFF; any other 0x14A refreshes
+// nothing, so the measured angle goes stale (> 50 ms) and steering is blocked. 0x6A2 never feeds this profile.
 #define HONDA_PARAM_ANGLE 4096U
 #define HONDA_ANGLE_MEAS_TIMEOUT_US 50000U
 #define HONDA_ANGLE_MAX 5000  // 0.1 deg
@@ -271,6 +276,109 @@ static float honda_angle_accel_limit_vm(float speed) {
   return SAFETY_MIN(lim, (float)HONDA_ANGLE_MAX_LINEAR);
 }
 
+#define HONDA_ANGLE_PROFILE_TVA 8U   // the Accord: EPS behind the gateway, measured angle from 0x14A
+
+// floor shift / floor division (b > 0) of signed ints, as the firmware's arithmetic shifts and opendbc's Python do
+static int honda_tva_fshr(int a, int n) {
+  return (a >= 0) ? (a >> n) : -(((-a) + ((1 << n) - 1)) >> n);
+}
+
+static int honda_tva_fdiv(int a, int b) {
+  int q = a / b;
+  if (((a % b) != 0) && (a < 0)) {
+    q -= 1;
+  }
+  return q;
+}
+
+// TVA A160 0x14A STEER_ANGLE for motor counts d from the EEPROM neutral (FUN_3BD7C / FUN_3E6D8 / FUN_3E600; cal 0xC6xxx)
+static int honda_tva_wire_of(int d) {
+  static const int X[8] = {0, 784, 1162, 1503, 1858, 2284, 4340, 11513};
+  static const int Y[8] = {0, 43, 59, 69, 73, 72, 45, -52};
+  const int ad = (d < 0) ? -d : d;
+  const int x = (ad * 45) >> 9;
+  int y = Y[7];
+  if (x < X[7]) {
+    int i = 1;
+    while ((i < 7) && (x > X[i])) {
+      i++;
+    }
+    y = (((Y[i] - Y[i - 1]) * (x - X[i - 1])) / (X[i] - X[i - 1])) + Y[i - 1];  // C truncation, as the firmware
+  }
+  if (d < 0) {
+    y = -y;
+  }
+  const int lin = honda_tva_fshr(honda_tva_fshr(honda_tva_fshr(d, 3) * 1159, 8) * 900, 14);
+  return y + lin;   // -(s * F + s * lin) with s = -1
+}
+
+// 0x6A2 LINEAR_ANGLE for motor counts d
+static int honda_tva_theta_of(int d) {
+  return honda_tva_fshr(d * 571, 14);
+}
+
+#define HONDA_TVA_D_MAX 160000
+
+// binary search over motor counts: the first d with wire_of(d) >= wire, or (upper) the last d with wire_of(d) <= wire
+static int honda_tva_search(int wire, bool upper) {
+  int lo = -HONDA_TVA_D_MAX;
+  int hi = HONDA_TVA_D_MAX;
+  for (int k = 0; (k < 24) && (lo < hi); k++) {
+    if (upper) {
+      const int mid = honda_tva_fshr(lo + hi + 1, 1);
+      if (honda_tva_wire_of(mid) <= wire) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    } else {
+      const int mid = honda_tva_fshr(lo + hi, 1);
+      if (honda_tva_wire_of(mid) >= wire) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+  }
+  return lo;
+}
+
+// 0x14A STEER_ANGLE -> the 0x6A2-equivalent linear angle: of the motor counts the search gives for it, the 0x6A2 value that
+// covers the most (a tie goes to the smaller magnitude)
+static int honda_tva_linear_of(int wire) {
+  const int d_lo = honda_tva_search(wire, false);
+  const int d_hi = SAFETY_MAX(honda_tva_search(wire, true), d_lo);
+  int best_t = 0;
+  int best_n = -1;
+  int t = honda_tva_theta_of(d_lo);
+  for (int k = 0; k < 16; k++) {
+    const int s = SAFETY_MAX(d_lo, -honda_tva_fdiv(-(t * 16384), 571));
+    const int e = SAFETY_MIN(d_hi, -honda_tva_fdiv(-((t + 1) * 16384), 571) - 1);
+    const int n = e - s + 1;
+    const int at = (t < 0) ? -t : t;
+    const int ab = (best_t < 0) ? -best_t : best_t;
+    if ((n > best_n) || ((n == best_n) && (at < ab))) {
+      best_t = t;
+      best_n = n;
+    }
+    if (e >= d_hi) {
+      break;
+    }
+    t++;
+  }
+  return best_t;
+}
+
+// a 0x14A frame of the gateway profile (RX check: checksum, counter and rate already verified)
+static void honda_angle_tva_sample(const CANPacket_t *msg) {
+  const int wire = to_signed((msg->data[0] << 8) | msg->data[1], 16);
+  if (((msg->data[4] & 7U) == 7U) && (wire != 0x7FFF)) {
+    update_sample(&angle_meas, honda_tva_linear_of(wire));
+    honda_angle_meas_seen = true;
+    honda_angle_meas_ts = microsecond_timer_get();
+  }
+}
+
 // a rack-linear sample (0x6A2 bytes 0-1): the first one latches linear mode and restarts the window with linear samples only
 static void honda_angle_linear_sample(const CANPacket_t *msg) {
   const int lin = to_signed((msg->data[0] << 8) | msg->data[1], 16);
@@ -291,8 +399,11 @@ static void honda_angle_rx(const CANPacket_t *msg, unsigned int pt_bus) {
     if (msg->addr == 0x158U) {
       UPDATE_VEHICLE_SPEED(((msg->data[0] << 8) | msg->data[1]) * 0.01 / 3.6);  // XMISSION_SPEED, 0.01 kph
     }
-    if ((msg->addr == 0x6A2U) && (honda_angle_profile != 0U)) {  // the RX check of a profile: checksum and counter already verified
+    if ((msg->addr == 0x6A2U) && (honda_angle_profile != 0U) && (honda_angle_profile != HONDA_ANGLE_PROFILE_TVA)) {  // the RX check of a profile: checksum and counter already verified
       honda_angle_linear_sample(msg);
+    }
+    if ((msg->addr == 0x14AU) && (honda_angle_profile == HONDA_ANGLE_PROFILE_TVA)) {  // the gateway profile's RX check
+      honda_angle_tva_sample(msg);
     }
     if ((msg->addr == 0x14AU) && (honda_angle_profile == 0U) && !honda_angle_linear) {  // an RX check in angle mode: checksum, counter and rate already verified
       update_sample(&angle_meas, to_signed((msg->data[0] << 8) | msg->data[1], 16));
@@ -894,7 +1005,12 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
       {.msg = {{0x6A2, 0, 8, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
       {.msg = {{0x6A2, 1, 8, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
     };
-    honda_rx_workspace[ret.rx_checks_len] = angle_source[honda_get_pt_bus()];
+    // STEERING_SENSORS on the gateway profile: 0x6A2 never crosses the Accord's gateway
+    static const RxCheck tva_source[] = {
+      {.msg = {{0x14A, 0, 8, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
+      {.msg = {{0x14A, 1, 8, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
+    };
+    honda_rx_workspace[ret.rx_checks_len] = (honda_angle_profile == HONDA_ANGLE_PROFILE_TVA) ? tva_source[honda_get_pt_bus()] : angle_source[honda_get_pt_bus()];
     ret.rx_checks_len++;
   }
 

@@ -42,13 +42,18 @@ def describe(fault: str, build_id: int) -> str:
   if name == "angle_fault":
     return f"EPS angle fault: {why.lower() or 'unknown'}"
   if name == "loop_not_running":
-    return f"EPS angle loop did not start: {why.lower() or 'unknown'}"
+    # the gateway car (meps/stock_status.py) has no REASON: STEER_CONTROL_ACTIVE never rose
+    return f"EPS angle loop did not start: {why.lower()}" if why else "EPS angle loop did not start"
+  if name == "output_disabled":
+    return "EPS motor output disabled"
+  if name == "not_following":
+    return "EPS is not following the steering target: re-engage"
   if name == "linear_angle_mismatch":
     return "EPS angle disagrees with the steering angle sensor: waiting for the EPS to re-align"
   if name == "linear_angle_not_aligned":
     return "EPS angle reference not set yet: center the wheel, hands off"
   if name == "linear_angle_lost":
-    return "EPS linear angle lost (no 0x6A2)"
+    return "EPS linear angle lost"
   if name == "no_linear_angle":
     return "EPS is not sending its linear angle (no 0x6A2)"
   return f"EPS interlock: {fault}"

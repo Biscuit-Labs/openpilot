@@ -5,7 +5,9 @@ stock A160 torque firmware).
 
 Real Accord CarParams: CarInterface.get_params on the CAN fingerprint and carFw a 2018-22 Accord fingerprinted with
 (accord_tva_fingerprint.json, a public V300 drive), with its EPS image swapped. On the Accord every EPS frame is on comma bus 1
-(the Bosch powertrain bus, CanBus.pt), so 0x6A2 / 0x6A4 arrive there and panda's 0x6A2 RX check is on bus 1.
+(the Bosch powertrain bus, CanBus.pt). The Accord's CAN gateway forwards only the EPS's stock 0x14A / 0x18F / 0x1AB, so 0x6A2-4
+never arrive (route 000000af, 12-05): the linear angle is the firmware map inverted from 0x14A (meps/tva_angle.py, panda's
+honda_tva_linear_of), and the status comes from stock frames (meps/stock_status.py). The harness sends exactly those three.
 
 The ',' angle-loop firmware (39990-TVA,A16x / A34x, test_accord_angle_loop.py) is a different EPS law with its own path: these
 tests also check that the two never mix. Same harness as the RDX (test_rdx_angle_mode.Car): the real CarInterface / CarController /
@@ -22,9 +24,10 @@ from opendbc.car.honda import stock_aol
 from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, OWN_GEOMETRY, own_angle_limit, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.interface import CarInterface
+from opendbc.car.honda.meps import tva_angle
 from opendbc.car.honda.meps.linear_angle import SEND_FRAMES, STALE_FRAMES
 from opendbc.car.honda.steer_ratio import ACCORD_ANGLE_LOOP_STEER_RATIO
-from opendbc.car.honda.tests.test_rdx_angle_mode import DRIVE, SAFETY, Car, request
+from opendbc.car.honda.tests.test_rdx_angle_mode import DRIVE, SAFETY, Car as _ProfileCar, request
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, MODIFIED_EPS_FW, is_accord_eps_angle_loop_fw, is_angle_image
 from opendbc.safety.tests.libsafety import libsafety_py
 
@@ -58,6 +61,48 @@ def accord(fw=ANGLE_FW, angle=True, alpha_long=False):
   cp = CarInterface.get_params(CAR.HONDA_ACCORD, fingerprint(), fw_list, alpha_long, False, False)
   cp.carFw = fw_list
   return CarInterface(cam.apply_angle_mode(cp, angle))
+
+
+def wire_of_linear(deg):
+  """the 0x14A STEER_ANGLE raw the firmware publishes at a linear angle (carState degrees): the middle of its 0x6A2 cell"""
+  raw = int(round(deg * tva_angle.RAW_PER_DEG))
+  d = (raw * 16384 + (16384 // 2)) // tva_angle.NQ
+  return tva_angle.wire_of_d(d)
+
+
+class Car(_ProfileCar):
+  """The Accord's EPS side as the gateway lets it through, at 100 Hz: 0x14A STEERING_SENSORS and 0x18F STEER_STATUS every frame,
+  0x1AB STEER_MOTOR_TORQUE every other. send_lin = 0x14A present; ref_latched = STEER_SENSOR_STATUS 7 (else 5, the firmware's
+  value before the EEPROM neutral is restored, with its false 0 angle); ctrl_lag = frames from the first DRIVE to
+  STEER_CONTROL_ACTIVE (-1: never); motor = 0x1AB MOTOR_TORQUE (None: follows the request); out_disabled = OUTPUT_DISABLED."""
+  def __init__(self, ci, *args, **kwargs):
+    super().__init__(ci, *args, **kwargs)
+    self.ctrl_lag, self.drive_frames, self.motor, self.out_disabled, self.torque = 0, 0, None, 0, 0.0
+
+  def frames(self):
+    out = []
+    if self.send_lin:
+      wire = wire_of_linear(self.wheel) if self.ref_latched else 0
+      st = 1 if self.ref_latched else 0
+      out.append(self.pack("STEERING_SENSORS", {"STEER_ANGLE": wire / -10., "STEER_SENSOR_STATUS_1": 1, "STEER_SENSOR_STATUS_2": st,
+                                                "STEER_SENSOR_STATUS_3": 1, "COUNTER": self.k % 4}))
+    ctrl = self.ctrl_lag >= 0 and self.drive_frames > self.ctrl_lag
+    out.append(self.pack("STEER_STATUS", {"STEER_CONTROL_ACTIVE": int(ctrl), "STEER_TORQUE_SENSOR": -self.torque, "COUNTER": self.k % 4}))
+    if self.k % 2 == 0:
+      motor = (40 if ctrl else 0) if self.motor is None else self.motor
+      out.append(self.pack("STEER_MOTOR_TORQUE", {"MOTOR_TORQUE": motor, "OUTPUT_DISABLED": self.out_disabled, "CONFIG_VALID": 1,
+                                                  "COUNTER": (self.k // 2) % 4}))
+    return out
+
+  def pack(self, name, values):
+    addr, dat, bus = self.packer.make_can_msg(name, self.bus.pt, values)
+    return addr, dat, bus
+
+  def step(self, lat, desired, pressed=False, torque=0.0):
+    self.torque = float(torque)
+    cs, dat, ok, target = super().step(lat, desired, pressed=pressed, torque=torque)
+    self.drive_frames = self.drive_frames + 1 if request(dat) else 0
+    return cs, dat, ok, target
 
 
 # --- detection ---

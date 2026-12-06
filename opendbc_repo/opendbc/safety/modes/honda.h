@@ -437,7 +437,7 @@ static int honda_angle_carry_g(int raw156) {
 // the theta with low byte p nearest to G(0x156)
 static int honda_angle_carry_resolve(int p, int raw156) {
   const int g = honda_angle_carry_g(raw156);
-  const int g_lo = (int)((uint32_t)g & 0xFFU);
+  const int g_lo = ((g % 256) + 256) % 256;   // the two's-complement low byte of g, in 0..255
   return g + (((p - g_lo) + 384) % 256) - 128;
 }
 

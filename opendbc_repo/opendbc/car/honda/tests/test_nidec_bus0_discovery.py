@@ -30,7 +30,7 @@ def layout_frames(layout, counter=0):
 # The Fit tester's bus-0 answers (EPS = the 0x15 angle image), Biscuit-Labs#149
 FIT_FW = [
   structs.CarParams.CarFw(ecu='fwdRadar', fwVersion=b'36161-T5R-A520\x00\x00', address=0x18dab0f1, subAddress=0, bus=0, brand='honda'),
-  structs.CarParams.CarFw(ecu='eps', fwVersion=b'39990+T5R+C030\x00\x00', address=0x18da30f1, subAddress=0, bus=0, brand='honda'),
+  structs.CarParams.CarFw(ecu='eps', fwVersion=b'39990-T5R-C030\x00\x00', address=0x18da30f1, subAddress=0, bus=0, brand='honda'),
   structs.CarParams.CarFw(ecu='vsa', fwVersion=b'57114-T5R-L220\x00\x00', address=0x18da28f1, subAddress=0, bus=0, brand='honda'),
   structs.CarParams.CarFw(ecu='srs', fwVersion=b'77959-T5R-A230\x00\x00', address=0x18da53f1, subAddress=0, bus=0, brand='honda'),
 ]
@@ -87,7 +87,7 @@ def discover(fw):
 def test_fit_is_fingerprinted_on_bus0_without_obd_multiplexing():
   (candidate, _, _, car_fw, source, exact), bus, vin, normal, present, full = discover(FIT_FW)
   assert candidate == CAR.HONDA_FIT and source == structs.CarParams.FingerprintSource.fw and exact
-  assert any(fw.ecu == 'eps' and fw.fwVersion == b'39990+T5R+C030\x00\x00' for fw in car_fw)
+  assert any(fw.ecu == 'eps' and fw.fwVersion == b'39990-T5R-C030\x00\x00' for fw in car_fw)
   assert bus.switches and set(bus.switches) == {False}, 'panda CAN1 must never be switched to the OBD port'
   vin.assert_called_once()
   assert vin.call_args.args[2] == (0,)

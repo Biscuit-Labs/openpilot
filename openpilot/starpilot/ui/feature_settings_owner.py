@@ -94,7 +94,8 @@ BOOL_DEFAULTS = {
   "SubaruStopStartOff": False,
   "SubaruSNG": False,
   "SubaruRedneckCruise": False,
-  "ReverseCruise": False, "ToyotaAutoHold": False, "SNGHack": False, "JeepBrakeHold": False, "VoltSNG": False, "GMAutoHold": False, "VoltOnePedalMode": False,
+  "ReverseCruise": False, "ToyotaAutoHold": False, "SNGHack": False, "JeepBrakeHold": False, "ICBM": False,
+  "VoltSNG": False, "GMAutoHold": False, "VoltOnePedalMode": False,
   "RemapCancelToDistance": False, "LongPitch": True, "DisableOpenpilotLongitudinal": False,
   "SpeedLimitController": False, "ShowSpeedLimits": True,
   "SLCOnEngage": False,
@@ -420,6 +421,35 @@ class FeatureSettingsOwner:
               self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
     return commit_exact(self.params, key=request.key, max_bytes=128, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".gm-stop-").verified
+
+  def _icbm_capability(self):
+    """Honda Bosch with radar on stock ACC (the ICBM predicate); None hides the row."""
+    from openpilot.starpilot.car.honda.icbm_caller import eligible
+    cp = self.vehicle_params()
+    try:
+      return (str(cp.carFingerprint), int(cp.flags)) if eligible(cp) else None
+    except (AttributeError, TypeError, ValueError):
+      return None
+
+  def _icbm_row(self, capability):
+    reason = ("On stock ACC, openpilot presses the cruise +/- buttons so the set speed follows openpilot's planner. " +
+              "Your set speed shows as MAX. Changes apply the next time you start the car.")
+    try:
+      row = self._bool_row("ICBM", "ICBM", self.authority("vehicle"), reason)  # eligible implies alpha long off; changes while driving
+      return replace(row, available=row.available and self._readable("ICBM"), capability=capability)
+    except Exception:  # an older params library without the ICBM key (UnknownKeyName): show the row disabled
+      return FeatureRow("ICBM", "ICBM", "Unavailable", available=False, reason="ICBM is not supported by this software build",
+                        capability=capability)
+
+  def _apply_icbm(self, request):
+    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
+      return False
+    def authorized():
+      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
+              request.capability is not None and request.capability == self._icbm_capability() and
+              self.authority("vehicle") and request.expected in (None, b"0", b"1"))
+    return commit_exact(self.params, key="ICBM", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
+                        expected=request.expected, authorized=authorized, temp_prefix=".icbm-").verified
 
   def _jeep_hold_capability(self):
     from opendbc.car.chrysler.brake_hold import brake_hold_supported
@@ -898,6 +928,9 @@ class FeatureSettingsOwner:
                              configurable and parked and self.authority("parked_preferences"),
                              "Automatic resume for Toyota/Lexus vehicles without factory stop-and-go. Applies after the next startup.")
         rows.append(replace(row, available=row.available and self._readable("SNGHack"), capability=sng_capability))
+      icbm_capability = self._icbm_capability()
+      if icbm_capability is not None:
+        rows.append(self._icbm_row(icbm_capability))
       jeep_capability = self._jeep_hold_capability()
       if jeep_capability is not None:
         row = self._bool_row("JeepBrakeHold", "Jeep Brake Hold",
@@ -1100,6 +1133,11 @@ class FeatureSettingsOwner:
                           reason="Invalid saved master preference" if not master_valid or master not in ("0", "1") else
                                  "Invalid saved brake threshold" if not threshold_valid else
                                  "Applies after the next startup" if pending else
+                                 # Where LKAS can arm the latch with this setting off, say what each choice does.
+                                 "Steering arms each time openpilot engages and stays on after the brake"
+                                 if getattr(policy, "lkas_arm_when_off", False) and master == "1" else
+                                 "The brake ends steering unless you arm it with a mapped LKAS button"
+                                 if getattr(policy, "lkas_arm_when_off", False) else
                                  "Keep steering assistance available independently of cruise control"))
       threshold_available = allowed and unit_valid and all(self._readable(key) for key in
                                                           (AOL_THRESHOLD, AOL_LEGACY_THRESHOLD, "IsMetric"))
@@ -1225,7 +1263,8 @@ class FeatureSettingsOwner:
                                        "model holds back. The model still makes every slowdown. Turns off Accel Boost while on."))
       rows.append(self._bool_row(ENGAGE_66_KEY, "Engage at 66 mph in Experimental", self.authority("preferences"),
                                 reason="With the upstream planner in Experimental mode, engaging sets 66 mph or the current " +
-                                       "speed if faster. Off uses the saved initial cruise speed."))
+                                       "speed if faster. Off uses the saved initial cruise speed. " +
+                                       "With Set Speed Assist on, engaging sets the current speed instead."))
       if self._galaxy():
         rows.append(self._bool_row("DisengageOnAccelerator", "Disengage on Accelerator Pedal", self.authority("preferences")))
       document, raw, valid = self._document()
@@ -1473,6 +1512,8 @@ class FeatureSettingsOwner:
       return self._apply_long_pitch(request)
     if key == "JeepBrakeHold":
       return self._apply_jeep_hold(request)
+    if key == "ICBM":
+      return self._apply_icbm(request)
     if key == "AlphaLongitudinalEnabled":
       return self._apply_alpha_long(request)
     if key == "SNGHack":

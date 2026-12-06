@@ -12,8 +12,8 @@ from opendbc.car.honda.angle_profiles import angle_profile
 from opendbc.car.honda.eps_cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
 from opendbc.car.honda.hondacan import CanBus
-from opendbc.car.honda.modified_eps import SteeringPressedHysteresis, angle_mode_threshold, current_settings, modified_eps, \
-  steering_pressed_threshold
+from opendbc.car.honda.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, SteeringPressedHysteresis, \
+  angle_mode_threshold, modified_eps, steering_pressed_threshold
 from opendbc.car.honda.yaw_rate import get_yaw_rate_calibration
 from opendbc.car.honda.values import CAR, DBC, STEER_THRESHOLD, HondaFlags, CruiseButtons, CruiseSettings, \
                                                  GearShifter, CarControllerParams
@@ -35,7 +35,9 @@ class CarState(CarStateBase):
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
     self.eps_cal_status = EpsCalStatus(CP)
     # angle mode on a switch-capable EPS; a profile car (angle_profiles.py) is linear from the start
-    self.linear_angle = LinearAngle(self.eps_cal_status.angle, required=angle_profile(CP) is not None)
+    # a gateway car (meps/stock_status.py) has no 0x6A2: its linear angle is the firmware map inverted from 0x14A
+    self.linear_angle = LinearAngle(self.eps_cal_status.angle, required=angle_profile(CP) is not None,
+                                    from_14a=self.eps_cal_status.stock)
     self.published_angle_deg = 0.0
 
     if CP.transmissionType != TransmissionType.manual:
@@ -52,11 +54,9 @@ class CarState(CarStateBase):
 
     self.steer_status_values = defaultdict(lambda: "UNKNOWN", can_define.dv["STEER_STATUS"]["STEER_STATUS"])
 
-    # a modified EPS raises the steering-pressed threshold (openpilot attaches modified_eps_settings), and on those
-    # cars the GPS-checked VSA yaw rate fills yawRate. Only there: reading KINEMATICS makes the parser require 0x94,
+    # on an angle-capable (modified) EPS the GPS-checked VSA yaw rate fills yawRate. Only there: reading KINEMATICS makes the parser require 0x94,
     # which is confirmed on the modified-EPS fleet but not on every stock car of the same models.
     self.modified_eps = modified_eps(CP)
-    self.modified_eps_settings = None
     self.steering_pressed_hysteresis = SteeringPressedHysteresis()
     self.yaw_rate = get_yaw_rate_calibration(CP.carFingerprint) if self.modified_eps else None
 
@@ -87,6 +87,11 @@ class CarState(CarStateBase):
     self.dynamic_v_cruise_units = bool(self.CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_ALT_RADAR | HondaFlags.BOSCH_CANFD))
     self.cruise_setting = 0
     self.scm_ambient_light = 0
+    self.scm_buttons_counter = -1
+    # ICBM outputs, written in-process by starpilot/car/honda/icbm_caller.py
+    self.icbm_send_button = 0
+    self.icbm_counter_sync = False
+    self.icbm_v_target = 0.0
     self.v_cruise_pcm_prev = 0
     self.dashboard_limit = LimitTracker()
 
@@ -113,6 +118,8 @@ class CarState(CarStateBase):
     prev_cruise_setting = self.cruise_setting
     self.cruise_setting = cp.vl["SCM_BUTTONS"]["CRUISE_SETTING"]
     self.cruise_buttons = cp.vl["SCM_BUTTONS"]["CRUISE_BUTTONS"]
+    if "COUNTER" in cp.vl["SCM_BUTTONS"]:
+      self.scm_buttons_counter = int(cp.vl["SCM_BUTTONS"]["COUNTER"])
     if self.CP.carFingerprint == CAR.HONDA_ACCORD_11G:
       self.scm_ambient_light = cp.vl["SCM_BUTTONS"]["AMBIENT_LIGHT_MAYBE"]
 
@@ -243,14 +250,20 @@ class CarState(CarStateBase):
       ret.gasPressed = cp.vl["POWERTRAIN_DATA"]["PEDAL_GAS"] > 1e-5
 
     ret.steeringTorque = cp.vl["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
-    if self.modified_eps:
-      steer_threshold = steering_pressed_threshold(self.CP, current_settings(self.modified_eps_settings).override_threshold)
-      if self.CP.flags & HondaFlags.CLARITY_ANGLE_MODE:   # lower toward center, the full setting from 45 deg
-        steer_threshold = angle_mode_threshold(steer_threshold, self.published_angle_deg)
-      ret.steeringPressed = self.steering_pressed_hysteresis.update(ret.steeringTorque, steer_threshold)
+    if self.modified_eps and self.CP.flags & HondaFlags.MEPS_ANGLE_MODE:
+      # angle mode: the EPS owns the override law, so the press detector (it only reports) runs on fixed levels, up to 5 deg
+      # and 1.28 x from 45 deg. Torque mode (Angle Mode off, no angle build announced) uses the stock threshold below.
+      press_start = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_START_TORQUE), self.published_angle_deg)
+      press_end = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_END_TORQUE), self.published_angle_deg)
+      ret.steeringPressed = self.steering_pressed_hysteresis.update(ret.steeringTorque, press_start, press_end)
     else:
       steer_threshold = STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)
       ret.steeringPressed = abs(ret.steeringTorque) > steer_threshold
+    # gateway car: the EPS's own angle-loop faults show in no stock frame, so watch the wheel follow the target
+    if self.eps_cal_status.stock and self.eps_cal_status.update_tracking(
+        ret.steeringAngleDeg, self.linear_angle.steer_ok, ret.steeringPressed,
+        cp.vl["STEER_MOTOR_TORQUE"]["MOTOR_TORQUE"]):
+      ret.steerFaultTemporary = True
     # VSA yaw sensor. The DBC signal is clockwise-positive; yawRate is left-positive like steeringAngleDeg.
     if self.yaw_rate is not None:
       ret.yawRate = -self.yaw_rate.update(cp.vl["KINEMATICS"]["YAW_RATE"], ret.standstill) * CV.DEG_TO_RAD
@@ -358,7 +371,8 @@ class CarState(CarStateBase):
     pt_messages = [("CAMERA_MESSAGES", math.nan)] if has_tsr and on_pt else []
     if CP.flags & HondaFlags.GAS_INTERCEPTOR:
       pt_messages.append(("GAS_SENSOR", 50))
-    if EpsCalStatus(CP).enabled:
+    eps_cal_status = EpsCalStatus(CP)
+    if eps_cal_status.enabled and not eps_cal_status.stock:   # a gateway car never sees them
       pt_messages.append((EPS_CAL_STATUS_MSG, math.nan))   # optional: only switch-capable EPS builds send it
       pt_messages.append((EPS_LINEAR_ANGLE_MSG, math.nan))  # optional: only linear-angle builds (0x0C on) send it
     parsers = {

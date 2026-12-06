@@ -22,7 +22,8 @@ DESCRIPTIONS = {
   'lane_change:speed': 'Sets the lowest speed at which lane-change assistance can begin.',
   'lane_change:one': 'Allows one assisted lane change until you release the turn signal.',
   'lane_change:abort_blindspot': ('Cancels a lane change during its first three seconds if the target-side blind spot lights and ' +
-    'tells the driver to take control, since the car may keep moving; the driver must signal again to retry.'),
+    'alerts the driver to take control. The car may still finish the lane change, so be ready to steer back; ' +
+    'signal again to retry.'),
   'lane_change:require_cruise': ('Limits nudgeless lane changes to when factory cruise or openpilot speed control is engaged. ' +
     'With cruise off, use a wheel nudge. If cruise engages after signaling, release and reapply the signal. ' +
     'Off also allows automatic changes during lateral-only driving; lane and blindspot checks still apply.'),
@@ -62,7 +63,8 @@ DESCRIPTIONS = {
   'ForceStopDistanceOffset': 'Moves the planned stopping point. Positive values stop farther forward; negative values stop earlier.',
   'LeadApproachBuffer': 'Gradually adds following distance when approaching a slower or braking lead vehicle.',
   'ExperimentalEngage66Mph': ('With the upstream planner in Experimental mode, engaging sets 66 mph or the current speed if faster. ' +
-                              'Off uses the saved initial cruise speed.'),
+                              'Off uses the saved initial cruise speed. ' +
+                              'With Set Speed Assist on, engaging sets the current speed instead.'),
   'ExperimentalSpeedNudge': ('Gently recovers toward set speed when Experimental mode hesitates on a clear road. ' +
                             'Leads, stops, curve limits and driver overrides retain priority.'),
   'SetSpeedAssist': ('In Experimental mode, pulls toward your set speed and following distance when the driving model holds back. ' +
@@ -105,6 +107,9 @@ DESCRIPTIONS = {
     'with cruise main on and cruise disengaged. Press the accelerator to release.'),
   'GMPedalLongitudinal': 'Uses a detected compatible pedal interceptor for StarPilot acceleration control.',
   'DisableOpenpilotLongitudinal': 'Turns off StarPilot acceleration and braking control for the supported Bolt configuration.',
+  'ICBM': ("ICBM: on stock ACC, openpilot presses the cruise +/- buttons so the set speed follows openpilot's planner " +
+           "(curves, stops, speed limits, leads), never above your set speed (except a speed limit raise, as on alpha long). " +
+           "Your set speed shows as MAX."),
   'VoltSNG': 'Assists automatic resume from a cruise-controlled stop when fresh lead and stopping information allow it.',
   'GMAutoHold': 'Holds the brakes at a stop with cruise main on. Press the accelerator or the supported regen paddle to release.',
   'VoltOnePedalMode': 'Slows and holds a Volt when you lift off the accelerator in Low or single-pedal mode, with cruise main on and cruise disengaged.',
@@ -115,19 +120,12 @@ DESCRIPTIONS = {
   'TeslaAOLScreenTap': 'Lets a three-finger tap on a supported Tesla screen toggle Always On Lateral.',
   'TeslaAOLDisengageOnBrake': 'Disarms Tesla Always On Lateral when you press the brake, with either harness.',
   'HondaEpsAngleRateLimit': 'Caps how fast the desired steering-wheel angle may move. 0 turns the cap off.',
-  'HondaDriverOverrideThreshold': 'Sets the driver torque that counts as a steering override on a modified EPS.',
-  'HondaMinSteerSpeed': 'Sends no steering torque below this speed. 0 steers down to a stop.',
-  'HondaOverrideTorqueScale': 'Keeps this share of the steering command while you override the wheel.',
-  'HondaOverrideFadeDownSecs': 'Eases the steering command out over this time when you override the wheel. 0 cuts it at once.',
-  'HondaOverrideFadeUpSecs': 'Brings the steering command back over this time after you let go of the wheel.',
-  'HondaDriverAssistDuringOverride': 'Keeps steering assist active while you override the wheel.',
+  'HondaMinSteerSpeed': 'Sends no steering below this speed. 0 steers down to a stop.',
   'HondaBcanTurnSignals': 'Lets openpilot hold the turn signal for a whole lane change and cancel it after. ' +
                           'Needs a body harness with B-CAN gateway; 10th-gen Accord tested.',
-  'HondaClarityAngleHoldOverride': ('Angle mode: keeps steering engaged through an override, with assist faded to zero while you steer ' +
-                                    'and ramped back after you let go.'),
-  'NrdrClarityAngleLookaheadMs': ('Clarity angle mode only: how far ahead (ms) the driving model\'s steering action is taken, in place of the ' +
+  'NrdrClarityAngleLookaheadMs': ('Honda angle mode only: how far ahead (ms) the driving model\'s steering action is taken, in place of the ' +
                                   'learned delay. 0 keeps the previous timing. Only models with a timed action output use it. Applies at the next start.'),
-  'HondaClarityAngleMode': ("Steers by wheel angle through the EPS's own angle loop. Needs an angle-mode EPS image " +
+  'HondaMepsAngleMode': ("Steers by wheel angle through the EPS's own angle loop. Needs an angle-mode EPS image " +
                             "(39990+XXX+YYY, '+' in the part number); a torque PTM image keeps torque mode. On a Clarity with any " +
                             'other EPS firmware steering stays unavailable, so turn this off. Applies at the next start.'),
   'DisableSeatbeltCheck': "Allows engaging and staying engaged with the driver's seatbelt unlatched.",

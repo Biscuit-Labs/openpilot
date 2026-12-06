@@ -646,8 +646,8 @@ msgid "Upgrade Now"
 msgstr "Mettre à niveau maintenant"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
-msgid "Upload data from the cabin camera and help improve the driver monitoring algorithm."
-msgstr "Envoyez les données de la caméra d’habitacle et contribuez à améliorer l’algorithme de surveillance du conducteur."
+msgid "Record the cabin camera with your drives and upload the data to help improve the driver monitoring algorithm."
+msgstr "Enregistrez la caméra de l'habitacle pendant vos trajets et envoyez les données pour aider à améliorer l'algorithme de surveillance du conducteur."
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Use Metric System"
@@ -3412,8 +3412,8 @@ msgid "Chooses the braking response used by personalities set to Selected Profil
 msgstr "Choisit la réponse de freinage utilisée par les personnalités réglées sur Profil sélectionné."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
-msgid "Chooses the camera view shown on the driving screen."
-msgstr "Choisit la vue caméra affichée sur l’écran de conduite."
+msgid "Chooses the camera shown on the driving screen. Auto uses the wide camera below about 11 mph and the standard camera above about 22 mph in Experimental Mode, and the standard camera otherwise."
+msgstr "Choisit la caméra affichée sur l'écran de conduite. Auto utilise la caméra grand angle en dessous d'environ 11 mph et la caméra standard au-dessus d'environ 22 mph en mode Expérimental, et la caméra standard dans les autres cas."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
 msgid "Chooses the first source checked for a fresh speed limit."
@@ -4913,8 +4913,8 @@ msgid "Enables saved following and jerk settings, plus preserved legacy curves. 
 msgstr "Active les paramètres enregistrés de suivi et de variation d’accélération, ainsi que les anciennes courbes conservées. Les nouveaux choix d’accélération et de décélération s’appliquent indépendamment."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
-msgid "Enables visual spot-monitor warnings for the configured camera regions when qualified camera observations are available."
-msgstr "Active les avertissements visuels de surveillance des zones configurées lorsque des observations de caméra admissibles sont disponibles."
+msgid "Watches the configured window regions of the cabin camera for vehicles while in Drive. A detection is shown only through the blind-spot camera preview, when its blind-spot warning option is on."
+msgstr "Surveille les zones de vitre configurées de la caméra d'habitacle pour repérer des véhicules en position Drive. Une détection n'est affichée que par l'aperçu de la caméra d'angle mort, lorsque son option d'alerte d'angle mort est activée."
 
 #: openpilot/starpilot/galaxy/web/js/starport.js
 msgid "Enabling…"
@@ -10209,8 +10209,8 @@ msgid "Requests Experimental on an open road without a tracked lead vehicle."
 msgstr "Demande le mode Expérimental sur une route dégagée sans véhicule de tête suivi."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
-msgid "Requests Experimental when a qualified slower lead is detected."
-msgstr "Demande le mode Expérimental lorsqu’un véhicule de tête plus lent admissible est détecté."
+msgid "Allows the slower-lead and stopped-lead conditions to request Experimental."
+msgstr "Permet aux conditions de véhicule précédent plus lent et à l'arrêt de demander Experimental."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
 msgid "Requests Experimental when approaching a slower lead vehicle."
@@ -12092,8 +12092,8 @@ msgid "Shows recognized speed-limit signs on the driving screen."
 msgstr "Affiche les panneaux de limite de vitesse reconnus sur l’écran de conduite."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
-msgid "Shows the blind-spot camera preview during a blind-spot warning."
-msgstr "Affiche l’aperçu de caméra d’angle mort pendant une alerte d’angle mort."
+msgid "Shows the blind-spot camera preview during a blind-spot warning from the car or a visual spot warning (V-ASM) on that side."
+msgstr "Affiche l'aperçu de la caméra d'angle mort lors d'une alerte d'angle mort du véhicule ou d'une alerte visuelle (V-ASM) de ce côté."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
 msgid "Shows the blind-spot camera preview while a turn signal is on."
@@ -12112,8 +12112,8 @@ msgid "Shows the lead vehicle distance or speed beside its indicator."
 msgstr "Affiche la distance ou la vitesse du véhicule de tête à côté de son indicateur."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
-msgid "Shows the lead-vehicle indicator on the driving screen."
-msgstr "Affiche l’indicateur du véhicule de tête sur l’écran de conduite."
+msgid "Shows the lead-vehicle indicator on the comma 4 driving screen. Lead Info is shown only while it is on."
+msgstr "Affiche l'indicateur du véhicule qui précède sur l'écran de conduite du comma 4. Lead Info n'est affiché que lorsqu'il est activé."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
 msgid "Shows when Curve Speed Controller is adjusting speed on the driving screen."
@@ -23521,3 +23521,26 @@ msgstr "Améliore les arrêts aux feux et permet l’arrêt automatique aux pann
 msgid "Enhanced Stops"
 msgstr "Arrêts améliorés"
 
+#: openpilot/selfdrive/ui/layouts/settings/device.py
+msgid "Clears the saved camera and steering calibration. openpilot recalibrates on the next drive."
+msgstr "Efface la calibration enregistrée de la caméra et de la direction. openpilot se recalibre lors du prochain trajet."
+
+#: openpilot/selfdrive/ui/layouts/settings/developer.py
+msgid "Adds the public SSH keys of your GitHub account so you can log in to this device over SSH."
+msgstr "Ajoute les clés SSH publiques de votre compte GitHub afin que vous puissiez vous connecter à cet appareil en SSH."
+
+#: openpilot/selfdrive/ui/layouts/settings/developer.py
+msgid "Lets joystick input steer and drive the car for testing. It replaces the normal controls while on."
+msgstr "Permet de diriger et de conduire la voiture avec un joystick pour des tests. Remplace les commandes normales tant qu'il est activé."
+
+#: openpilot/selfdrive/ui/layouts/settings/developer.py
+msgid "Replaces the speed planner with a scripted series of acceleration and braking test maneuvers. For tuning tests only."
+msgstr "Remplace le planificateur de vitesse par une série programmée de manœuvres d'essai d'accélération et de freinage. Réservé aux tests de réglage."
+
+#: openpilot/selfdrive/ui/layouts/settings/developer.py
+msgid "Runs a scripted series of steering test maneuvers once speed and road are steady. For tuning tests only."
+msgstr "Exécute une série programmée de manœuvres d'essai de direction une fois la vitesse et la route stables. Réservé aux tests de réglage."
+
+#: openpilot/selfdrive/ui/layouts/settings/developer.py
+msgid "Shows touch positions and the UI frame rate on the device screen."
+msgstr "Affiche les positions des appuis et la fréquence d'images de l'interface sur l'écran de l'appareil."

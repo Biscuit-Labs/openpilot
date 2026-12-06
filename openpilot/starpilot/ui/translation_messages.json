@@ -2848,7 +2848,7 @@
       ]
     },
     {
-      "source": "Chooses the camera view shown on the driving screen.",
+      "source": "Chooses the camera shown on the driving screen. Auto uses the wide camera below about 11 mph and the standard camera above about 22 mph in Experimental Mode, and the standard camera otherwise.",
       "refs": [
         "openpilot/starpilot/galaxy/setting_descriptions.py"
       ]
@@ -5127,7 +5127,7 @@
       ]
     },
     {
-      "source": "Enables visual spot-monitor warnings for the configured camera regions when qualified camera observations are available.",
+      "source": "Watches the configured window regions of the cabin camera for vehicles while in Drive. A detection is shown only through the blind-spot camera preview, when its blind-spot warning option is on.",
       "refs": [
         "openpilot/starpilot/galaxy/setting_descriptions.py"
       ]
@@ -13011,7 +13011,7 @@
       ]
     },
     {
-      "source": "Requests Experimental when a qualified slower lead is detected.",
+      "source": "Allows the slower-lead and stopped-lead conditions to request Experimental.",
       "refs": [
         "openpilot/starpilot/galaxy/setting_descriptions.py"
       ]
@@ -15804,7 +15804,7 @@
       ]
     },
     {
-      "source": "Shows the blind-spot camera preview during a blind-spot warning.",
+      "source": "Shows the blind-spot camera preview during a blind-spot warning from the car or a visual spot warning (V-ASM) on that side.",
       "refs": [
         "openpilot/starpilot/galaxy/setting_descriptions.py"
       ]
@@ -15834,7 +15834,7 @@
       ]
     },
     {
-      "source": "Shows the lead-vehicle indicator on the driving screen.",
+      "source": "Shows the lead-vehicle indicator on the comma 4 driving screen. Lead Info is shown only while it is on.",
       "refs": [
         "openpilot/starpilot/galaxy/setting_descriptions.py"
       ]

@@ -1,7 +1,9 @@
 """Reason-qualified intent retention; this module never grants an axis."""
 from openpilot.cereal import log
 from openpilot.starpilot.aol.panda_faults import blocking_fault_mask, blocking_fault_list
-from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, SAFETY_MAX_AGE_NS, STALE_ALERT_NS, current_native, native_inventory_matches_cp
+from openpilot.starpilot.aol.stale_grace_hold import (grace_prior_signature, grace_refuses_occurrence, in_stale_grace,
+  lateral_only_prior, silent_pause, stale_grace_hold_current)
+from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, SAFETY_MAX_AGE_NS, current_native, native_inventory_matches_cp
 from openpilot.starpilot.aol.wire import SafetyState, decode_intent
 
 
@@ -305,6 +307,8 @@ class TransportPauseFeedback:
     self.retention_event_ns = 0
     self.retention_started_ns = 0
     self.retention_verified = False
+    self.stale_grace_source_ns = 0
+    self.stale_grace_prior_signature = None
     self.availability_producer = ''
     self.availability_epoch = None
     self.source_retention_started_ns = 0
@@ -915,27 +919,18 @@ class TransportPauseFeedback:
       cs.gasPressed and not cs.brakePressed and not cs.regenBraking and self.lateral_only_baseline and
       not native.requestedLongitudinal and not native.longitudinalAllowed)
     stock_user = stock_lateral_user_event(cp)
-    # Date a silent pause from the newest nominal LAT axis; lateral_source_ns can be minutes old.
-    if (previous is not None and previous[0] == self.session and previous[5] == 'none' and
-        previous[9] and previous[11] and previous[13] and 0 < previous[8] <= previous[2] <= stamp):
-      self.silent_source_ns = int(previous[8])
-    silent_source_ns = max(self.lateral_source_ns, self.silent_source_ns)
-    silent_fresh = bool(0 < silent_source_ns <= stamp and stamp - silent_source_ns < STALE_ALERT_NS)
-    # Honda stock ACC off: held gas or brake is normal LAT-only, admitted for a young pause only.
-    honda_pedal = bool(cp.brand == 'honda' and stock_user is not None and silent_fresh and
-      (cs.brakePressed or cs.gasPressed) and not cs.regenBraking and self.lateral_only_baseline and
-      not native.requestedLongitudinal and not native.longitudinalAllowed)
+    silent_fresh, honda_pedal = silent_pause(self, cp, cs, native, previous, stamp, stock_user)
+    event_ns = int(sm.logMonoTime['onroadEvents'])
+    grace_prev = grace_prior_signature(self, previous, axis, event_ns)
     stock_lateral = bool(reason == 'availabilityPause' and axis.sourceCarStateMonoTime == 0 and
       not axis.lateralActive and not axis.longitudinalActive and not axis.desiredLongitudinal and
       stock_lateral_off(cp, cs, native, allow_independent_brake=toyota_pedal,
                         allow_independent_gas=stock_gas or toyota_pedal and cs.gasPressed,
-                        honda_held_pedal=honda_pedal) and previous is not None and
-      previous[0] == self.session and previous[7] == self.session and
-      previous[14] == intent_producer_session and previous[15] == self.availability_epoch and
-      (previous[11] and not previous[12] and previous[13] and not previous[10] and
-       (previous[9] and previous[5] == 'none' or (self.retention_verified or self.retention_started_ns) and
-        previous[5] == 'availabilityPause' and previous[8] == 0 and not previous[9] and
-        previous[6] == axis.faultEventMonoTime) or
+                        honda_held_pedal=honda_pedal) and
+      previous is not None and grace_prev is not None and
+      grace_prev[0] == self.session and grace_prev[7] == self.session and
+      grace_prev[14] == intent_producer_session and grace_prev[15] == self.availability_epoch and
+      (lateral_only_prior(self, grace_prev, axis, event_ns, stamp) or
        # Critical: matched lag only; otherwise keep pending_event.
        # Else clear LAT-only baseline before signature change.
        self.lateral_only_baseline and not self.failed and not self.pending_event and
@@ -961,17 +956,17 @@ class TransportPauseFeedback:
           event.userDisable and not event.softDisable and not event.immediateDisable)]
     event_ns = int(sm.logMonoTime['onroadEvents'])
     faults = [event for event in events if event.immediateDisable or event.softDisable]
+    users = [event for event in events if event.userDisable]
     live_event = bool(sm.valid['onroadEvents'] and sm.alive['onroadEvents'] and
       0 < event_ns <= now_ns and now_ns - event_ns <= 1_500_000_000)
     host_source_off = bool(reason == 'availabilityPause' and axis.sourceCarStateMonoTime == 0 and
       not axis.lateralActive and not axis.longitudinalActive)
     issue = live_event and (availability_only(events) or host_source_off and host_source_availability_only(events))
-    # SelfdriveD's <100 ms stale-carState grace publishes availabilityPause with source 0 and no fault event:
-    # a silent pause, an issue only with no fault/userDisable and inside that grace (route 000000f1 seg 8).
-    silent_grace = bool(live_event and host_source_off and not faults and silent_fresh and
-      not any(e.userDisable for e in events))
+    # Silent pause and the user-disable rule inside the stale-carState grace: see stale_grace_hold.
+    silent_grace = bool(live_event and host_source_off and not faults and silent_fresh and not users)
     issue = issue or silent_grace
-    if reason not in ('none', 'availabilityPause') or faults and not issue:
+    if (reason not in ('none', 'availabilityPause') or users and in_stale_grace(self, host_source_off, stamp) or
+        faults and not issue):
       return False
     typed = bool(reason == 'availabilityPause' and not axis.lateralActive and not axis.longitudinalActive and
                  0 < axis.faultEventMonoTime <= stamp)
@@ -987,6 +982,8 @@ class TransportPauseFeedback:
     matched = typed and issue and axis.faultEventMonoTime == event_ns
     occurrence = max(int(axis.faultEventMonoTime) if typed else 0, event_ns if issue else 0)
     if not occurrence or occurrence < self.retention_event_ns:
+      return False
+    if grace_refuses_occurrence(self, occurrence, issue, previous, event_ns):
       return False
     if matched:
       if not self.retention_verified and not silent_grace and not 0 <= now_ns - self.lateral_baseline_ns <= baseline_age_limit:
@@ -1006,6 +1003,7 @@ class TransportPauseFeedback:
         return False
     self.retention_qualified, self.retention_pending = matched, not matched
     self.lateral_native_ns = native.observedMonoTime
+    self._clear_stale_grace()
     return True
 
   def _availability_recovery_current(self, sm, cp, cs, axis, stamp, now_ns, *, latched, current, continuity, producer):
@@ -1348,6 +1346,10 @@ class TransportPauseFeedback:
     return bool((granted or withdrawn) and native.observedMonoTime >= self.healthy_native_ns and
       self.healthy_inventory == (native.pandaSerial, tuple(slot.hardwareSerial for slot in native.pandaInventory)))
 
+  def _clear_stale_grace(self):
+    self.stale_grace_source_ns = 0
+    self.stale_grace_prior_signature = None
+
   def observe(self, sm, cp, cs, now_ns, *, latched=True, cancel_source_ns=0, brake_source_ns=0,
               gm_withdrawal_source_ns=0, intent_producer_session='', main_arm_ns=0, startup_calibration_pending=False, intent_paused=False):
     self.ordinary_warning_qualified = False
@@ -1367,6 +1369,7 @@ class TransportPauseFeedback:
         self.ccnc_main_off_source_ns = 0
         self.cold_park_waiting = False
         self.cold_main_sparse_waiting = False
+        self._clear_stale_grace()
       stamp = int(sm.logMonoTime['aolAxisState'])
       reason = str(axis.faultReason)
       signature = (str(axis.sessionId), int(axis.sequence), stamp, int(axis.observedMonoTime),
@@ -1511,16 +1514,11 @@ class TransportPauseFeedback:
           self.sequence, self.signature = int(axis.sequence), signature
           return False
       # Night Star: ahead of the generic host paths, so a held Honda brake keeps its own baseline fresh
-      brake_native = (self._honda_brake_lateral_current(sm, cp, cs, axis, now_ns,
-        latched=latched, brake_source_ns=brake_source_ns) if current and continuity else None)
-      if brake_native is None and current and continuity:
-        brake_native = self._honda_cancel_lateral_current(sm, cp, cs, axis, now_ns,
-          latched=latched, cancel_source_ns=cancel_source_ns)
-      if brake_native is not None:
-        self.healthy_feedback_ns = stamp
-        self.healthy_native_ns = int(brake_native.observedMonoTime)
-        self.sequence, self.signature = int(axis.sequence), signature
-        return False
+      if current and continuity:
+        from openpilot.starpilot.aol.honda_long_withdrawal import brake_or_cancel_retained
+        if brake_or_cancel_retained(self, sm, cp, cs, axis, stamp, now_ns, latched=latched, signature=signature,
+                                    brake_source_ns=brake_source_ns, cancel_source_ns=cancel_source_ns):
+          return False
       if current and continuity and self._ordinary_warning_intent_current(sm, cp, cs, axis, stamp, now_ns,
           latched=latched, producer=intent_producer_session):
         self.ordinary_warning_qualified = any(event.softDisable for event in sm['onroadEvents'])
@@ -1608,6 +1606,10 @@ class TransportPauseFeedback:
       if self._source_availability_retention(sm, cp, cs, axis, stamp, now_ns,
           latched=latched, continuity=continuity, producer=intent_producer_session, signature=signature):
         self.sequence, self.signature = int(axis.sequence), signature
+        return False
+      if stale_grace_hold_current(self, sm, cp, cs, axis, stamp, now_ns,
+          latched=latched, current=current, continuity=continuity,
+          producer=intent_producer_session, signature=signature):
         return False
       if not self.failed and self._availability_retention(sm, cp, cs, axis, stamp, now_ns,
           latched=latched, current=current, continuity=continuity, intent_producer_session=intent_producer_session):
@@ -1713,6 +1715,7 @@ class TransportPauseFeedback:
         self.pending_event = 0
         self.failed = False
         self.longitudinal_cancel_ns = 0
+        self._clear_stale_grace()
         continuity = True
       if self.failed:
         self.longitudinal_cancel_ns = 0
@@ -1738,6 +1741,7 @@ class TransportPauseFeedback:
           self.longitudinal_cancel_ns = 0
       if not current or not continuity or reason not in ('none', 'transportPause'):
         self.longitudinal_cancel_ns = 0
+        self._clear_stale_grace()
         hard = (self.paused or bool(self.pending_event) or reason == 'critical' or
                 bool(self.session and (latched or not continuity)))
         self.paused = False
@@ -1747,8 +1751,9 @@ class TransportPauseFeedback:
         return hard
       known = bool(self.session)
       if reason == 'none':
-        if not baseline:
+        if not baseline or self.stale_grace_source_ns and not axis.sourceCarStateMonoTime > self.stale_grace_source_ns:
           hard = self.paused or bool(self.pending_event) or bool(self.session and latched)
+          self._clear_stale_grace()
           self.paused = False
           self.pending_event = 0
           self.failed = hard
@@ -1781,6 +1786,7 @@ class TransportPauseFeedback:
           self.longitudinal_cancel_ns = int(cancel_source_ns)
           self.last_cancel_source_ns = int(cancel_source_ns)
         self.source_retention_started_ns = 0
+        self._clear_stale_grace()
         self.healthy_feedback_ns = now_ns
         self.healthy_native_ns = int(native.observedMonoTime) if native is not None else 0
         self.healthy_inventory = ((native.pandaSerial, tuple(p.hardwareSerial for p in native.pandaInventory))
@@ -1837,6 +1843,7 @@ class TransportPauseFeedback:
       return False
     except (AttributeError, KeyError, IndexError, TypeError, ValueError):
       self.longitudinal_cancel_ns = 0
+      self._clear_stale_grace()
       hard = self.paused or bool(self.pending_event) or bool(self.session and latched)
       self.paused = False
       self.pending_event = 0

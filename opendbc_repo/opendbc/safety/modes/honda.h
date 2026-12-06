@@ -278,11 +278,8 @@ static float honda_angle_accel_limit_vm(float speed) {
 
 #define HONDA_ANGLE_PROFILE_TVA 8U   // the Accord: EPS behind the gateway, measured angle from 0x14A
 
-// floor shift / floor division (b > 0) of signed ints, as the firmware's arithmetic shifts and opendbc's Python do
-static int honda_tva_fshr(int a, int n) {
-  return (a >= 0) ? (a >> n) : -(((-a) + ((1 << n) - 1)) >> n);
-}
-
+// floor division (b > 0) of signed ints: the firmware's arithmetic right shifts (a >> n == floor(a / 2^n)) and opendbc's
+// Python // and >>, without shifting a signed value
 static int honda_tva_fdiv(int a, int b) {
   int q = a / b;
   if (((a % b) != 0) && (a < 0)) {
@@ -296,7 +293,7 @@ static int honda_tva_wire_of(int d) {
   static const int X[8] = {0, 784, 1162, 1503, 1858, 2284, 4340, 11513};
   static const int Y[8] = {0, 43, 59, 69, 73, 72, 45, -52};
   const int ad = (d < 0) ? -d : d;
-  const int x = (ad * 45) >> 9;
+  const int x = (ad * 45) / 512;   // ad >= 0: the firmware's >> 9
   int y = Y[7];
   if (x < X[7]) {
     int i = 1;
@@ -308,13 +305,13 @@ static int honda_tva_wire_of(int d) {
   if (d < 0) {
     y = -y;
   }
-  const int lin = honda_tva_fshr(honda_tva_fshr(honda_tva_fshr(d, 3) * 1159, 8) * 900, 14);
+  const int lin = honda_tva_fdiv(honda_tva_fdiv(honda_tva_fdiv(d, 8) * 1159, 256) * 900, 16384);
   return y + lin;   // -(s * F + s * lin) with s = -1
 }
 
 // 0x6A2 LINEAR_ANGLE for motor counts d
 static int honda_tva_theta_of(int d) {
-  return honda_tva_fshr(d * 571, 14);
+  return honda_tva_fdiv(d * 571, 16384);
 }
 
 #define HONDA_TVA_D_MAX 160000
@@ -325,14 +322,14 @@ static int honda_tva_search(int wire, bool upper) {
   int hi = HONDA_TVA_D_MAX;
   for (int k = 0; (k < 24) && (lo < hi); k++) {
     if (upper) {
-      const int mid = honda_tva_fshr(lo + hi + 1, 1);
+      const int mid = honda_tva_fdiv(lo + hi + 1, 2);
       if (honda_tva_wire_of(mid) <= wire) {
         lo = mid;
       } else {
         hi = mid - 1;
       }
     } else {
-      const int mid = honda_tva_fshr(lo + hi, 1);
+      const int mid = honda_tva_fdiv(lo + hi, 2);
       if (honda_tva_wire_of(mid) >= wire) {
         hi = mid;
       } else {

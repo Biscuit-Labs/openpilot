@@ -127,7 +127,7 @@ class TestNidecAngleWithPedal(AngleComboBase):
     # the helper picks the NIDEC_ALT message set from the bare words 4/36; with the angle bits set, pick it from the bit
     h.alt = bool(word & HondaSafetyFlags.NIDEC_ALT)
     h.packer = CANPacker("acura_ilx_2016_can_generated" if h.alt else "honda_civic_touring_2016_can_generated")
-    self.safety, self.packer, self.profile, self.ctr = h.safety, h.packer, ANGLE_PROFILES[car], 0
+    self.car, self.safety, self.packer, self.profile, self.ctr = car, h.safety, h.packer, ANGLE_PROFILES[car], 0
     for tick in range(20):
       h.feed(tick)
       self.lin(0)

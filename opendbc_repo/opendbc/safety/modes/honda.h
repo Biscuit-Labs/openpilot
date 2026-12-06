@@ -110,6 +110,383 @@ static int honda_nidec_brake(const CANPacket_t *msg) {
   return SAFETY_MAX(brake, brake_hybrid);
 }
 
+// Angle-mode EPS (safety param HONDA_PARAM_ANGLE), protocol v3 (car/honda/meps/protocol.py, build 0x15). The
+// modified EPS firmware reads 0xE4 bytes 0-1 as a steering-wheel angle target, in the units of its own angle (0x14A
+// STEER_ANGLE, 0.1 deg, same sign; rack-linear on a linear-angle EPS), when byte 2 bits 3:2 = 3 with the request bit 0
+// (byte 2 = 0x4C DRIVE; YIELD 0x0C is not allowed, the EPS owns the override law; byte 3 zero). A target of 0 steers to centre, so the torque rule "bytes
+// 0-1 must be 0" does not protect an angle car. Earlier protocols (request + payload bit) are not allowed.
+// Rules: the standard vehicle-model angle rule of the other angle brands (steer_angle_cmd_checks_vm: 3.6 m/s^2 lateral
+// accel, 3.6 m/s^3 lateral jerk, at speed - 1 m/s, last target reset to the measured angle after a violation or while
+// not steering), with the angle for a lateral acceleration taken from the EPS's own clamp table (angle_ref AMAX, which
+// matches the car: v x yaw rate / table accel = 1.02) instead of a bicycle model, plus Honda's frame format:
+//  - lateral not allowed, or not an angle frame: bytes 0-1, the request and the payload bit must be 0 and the marker
+//    only as STANDBY (0x0D with a zero target); byte 3 always 0
+//  - steering needs a measured angle (0x14A, an RX check in this mode) no older than 50 ms
+//  - |target| <= the 3.6 m/s^2 angle: 0.9 x the EPS 4.0 m/s^2 table, extended as 1/v^2 below 5 and above 30 m/s,
+//    capped at 500 deg. No exemptions.
+//  - per-frame step <= the angle the jerk limit allows in 10 ms: with jerk = accel = 3.6, that is the 3.6 m/s^2 angle
+//    per second (31.8 deg/s at 20 m/s), and never more than the EPS's own jump threshold
+//  - the first target after not steering or after a blocked frame is within one step of the measured angle (any of
+//    the last 6 0x14A samples when that target is checked)
+// Evidence: rwd-xray lab/clarity/PANDA_ANGLE_SAFETY_20261121 (re-simulated sender on the owner's drives, closed loop).
+// Linear-angle EPS (build 0x0C on, rwd-xray lab/clarity/CLARITY_ANGLE_MODE_0x0C_20261122): the target is the rack-linear
+// angle the EPS publishes on 0x6A2 bytes 0-1 (raw angle minus reference, before the firmware VGR map; same 0.1 deg units
+// and sign). The first valid 0x6A2 (checksum, counter) latches linear mode until the next safety init: from then on the
+// measured angle is 0x6A2's (0x14A no longer feeds it), a stale 0x6A2 (> 50 ms) blocks steering exactly as a stale 0x14A
+// does, and the limits are the same physical limits in linear units (the 3.6 m/s^2 published angle converted through the
+// firmware map at the EPS clamp table's knots, rwd-xray gen_linear_limit.py; the EPS clamp is never tighter). A build
+// without 0x6A2 (0x0B) keeps the 0x14A rule above unchanged.
+// Angle profiles (the fleet's 0x0C linear-angle EPS builds): a 4-bit index, bits 2:0 in param bits 15:13 and bit 3 in param
+// bit 8 (256), read only with the angle bit set: 256 is otherwise the Nidec Odyssey TWN word, which has no angle EPS, and
+// Bosch never uses it. Profile 0 is the Clarity rule above.
+// Profile 1..15 is one platform's row in HONDA_ANGLE_VM_PARAMS, on Nidec or Bosch: same 0xE4 frame and rules, linear from
+// the start, 0x6A2 on the powertrain bus is the RX check and the only measured angle (0x14A and 0x156 never feed it).
+// The linear unit is steering-wheel degrees at the on-center ratio, so the 3.6 m/s^2 angle is the standard vehicle model
+// at that ratio (each EPS's own clamp is never tighter). A profile without a row never steers.
+// Gateway profile (HONDA_ANGLE_PROFILE_TVA, the 2018-22 Accord): the car's CAN gateway forwards only the EPS's stock 0x14A,
+// 0x18F and 0x1AB, so 0x6A2 never arrives. 0x14A is the RX check and the measured angle is the firmware's own map inverted
+// (honda_tva_linear_of; the same integer procedure as opendbc car/honda/meps/tva_angle.py), taken only while the three
+// STEER_SENSOR_STATUS bits (byte 4 bits 2:0) read 1 and the angle is not the invalid 0x7FFF; any other 0x14A refreshes
+// nothing, so the measured angle goes stale (> 50 ms) and steering is blocked. 0x6A2 never feeds this profile.
+#define HONDA_PARAM_ANGLE 4096U
+#define HONDA_ANGLE_MEAS_TIMEOUT_US 50000U
+#define HONDA_ANGLE_MAX 5000  // 0.1 deg
+#define HONDA_ANGLE_MAX_LINEAR 5784  // 0.1 deg: the 500 deg published cap in linear units
+#define HONDA_PARAM_ANGLE_PROFILE_SHIFT 13U
+#define HONDA_PARAM_ANGLE_PROFILE_MASK 0xE000U  // bits 15:13: profile bits 2:0
+#define HONDA_PARAM_ANGLE_PROFILE_HI 256U       // bit 8: profile bit 3, only with HONDA_PARAM_ANGLE
+static uint16_t honda_angle_profile = 0U;   // 0: Clarity rule; 1..15: a vehicle-model row (linear-angle EPS)
+#define HONDA_ANGLE_PROFILE_NONE 16U  // angle mode on Bosch without a profile: no row, never steers
+
+// the angle profile in an angle-mode param (bits 15:13 low, bit 8 high)
+static uint16_t honda_angle_profile_of(uint16_t param_raw) {
+  uint16_t profile = (param_raw & HONDA_PARAM_ANGLE_PROFILE_MASK) >> HONDA_PARAM_ANGLE_PROFILE_SHIFT;
+  if (GET_FLAG(param_raw, HONDA_PARAM_ANGLE_PROFILE_HI)) {
+    profile |= 8U;
+  }
+  return profile;
+}
+
+// the param without the angle bits, for the exact-value checks of every other option. Bit 8 is an angle bit only with the
+// angle bit set (otherwise the Odyssey TWN's 260 / 804 words keep it).
+static uint16_t honda_param_without_angle(uint16_t param_raw) {
+  uint16_t mask = HONDA_PARAM_ANGLE | HONDA_PARAM_ANGLE_PROFILE_MASK;
+  if (GET_FLAG(param_raw, HONDA_PARAM_ANGLE)) {
+    mask |= HONDA_PARAM_ANGLE_PROFILE_HI;
+  }
+  return param_raw & (uint16_t)~mask;
+}
+static bool honda_angle_mode = false;
+static int honda_angle_last = 0;
+static bool honda_angle_from_wheel = true;   // the next target's step is measured from the wheel, not the last target
+static bool honda_angle_meas_seen = false;
+static uint32_t honda_angle_meas_ts = 0U;
+static bool honda_angle_linear = false;     // a valid 0x6A2 seen: target and measured angle are rack-linear
+static int honda_angle_linear_counter = -1;  // last 0x6A2 counter (-1: none yet)
+
+static void honda_angle_reset(bool enabled) {
+  honda_angle_mode = enabled;
+  honda_angle_last = 0;
+  honda_angle_from_wheel = true;
+  honda_angle_meas_seen = false;
+  honda_angle_meas_ts = 0U;
+  honda_angle_linear = false;
+  honda_angle_linear_counter = -1;
+}
+
+static float honda_angle_interp(const float *xs, const float *ys, int n, float x) {
+  float ret = ys[n - 1];
+  if (x <= xs[0]) {
+    ret = ys[0];
+  } else {
+    for (int i = 0; i < (n - 1); i++) {
+      if (x < xs[i + 1]) {
+        ret = ys[i] + ((ys[i + 1] - ys[i]) * (x - xs[i]) / (xs[i + 1] - xs[i]));
+        break;
+      }
+    }
+  }
+  return ret;
+}
+
+// the 3.6 m/s^2 steering-wheel angle at speed (m/s, >= 1), 0.1 deg
+static float honda_angle_accel_limit(float speed) {
+  static const float V[8] = {5., 8., 10., 12., 16., 20., 25., 30.};
+  static const float LIM[8] = {3411., 1440., 981., 722.7, 450., 317.7, 231.3, 183.6};  // 0.9 x angle_ref AMAX
+  float lim;
+  if (speed < V[0]) {
+    lim = LIM[0] * (V[0] * V[0]) / (speed * speed);
+  } else if (speed > V[7]) {
+    lim = LIM[7] * (V[7] * V[7]) / (speed * speed);
+  } else {
+    lim = honda_angle_interp(V, LIM, 8, speed);
+  }
+  return SAFETY_MIN(lim, (float)HONDA_ANGLE_MAX);
+}
+
+// the 3.6 m/s^2 angle in the linear units of a linear-angle EPS (speed m/s, >= 1), 0.1 deg; 1/v^2 above 80 m/s
+static float honda_angle_accel_limit_linear(float speed) {
+  static const float LV[21] = {1.0f, 4.13f, 4.25f, 4.5f, 4.75f, 5.0f, 8.0f, 10.0f, 12.0f, 16.0f, 20.0f, 25.0f, 30.0f,
+                               32.5f, 35.0f, 37.5f, 40.0f, 45.0f, 50.0f, 60.0f, 80.0f};
+  static const float LLIM[21] = {5783.6f, 5783.0f, 5461.0f, 4863.4f, 4342.0f, 3901.1f, 1566.1f, 1026.5f, 736.3f,
+                                 449.1f, 314.7f, 228.5f, 181.5f, 154.5f, 133.5f, 116.4f, 102.2f, 80.5f, 65.2f, 45.3f, 25.6f};
+  // car-to-car spread (owner 11-23): the table fits the owner's car (1295 segments); a second Clarity (one highway route)
+  // understeers less, so the table is scaled by the two cars' measured ratio at the cautious end:
+  // (1 + 0.00049 v^2) / (1 + 0.00062 v^2), i.e. -7.5 % at 30 m/s, -4 % at 20, -1 % at 10, ~0 at parking speeds
+  const float spread = (1.0f + (0.00049f * speed * speed)) / (1.0f + (0.00062f * speed * speed));
+  float lim;
+  if (speed > LV[20]) {
+    lim = LLIM[20] * (LV[20] * LV[20]) / (speed * speed);
+  } else {
+    lim = honda_angle_interp(LV, LLIM, 21, speed);
+  }
+  return SAFETY_MIN(lim * spread, (float)HONDA_ANGLE_MAX_LINEAR);
+}
+
+// the angle profiles' vehicle models (index = profile - 1), the same rows as opendbc car/honda/angle_profiles.py
+static const AngleSteeringParams HONDA_ANGLE_VM_PARAMS[] = {
+  // measured on-center SR and understeer per platform, cautious side (angle_profiles.py); a platform shares a row only
+  // when its limit stays within 0.90-1.00 of its own model (test_angle_profiles.py)
+  {.slip_factor = -0.000782, .steer_ratio = 16.28, .wheelbase = 2.66},  // 1: HONDA_CRV_5G; ACURA_RDX_3G, HONDA_INSIGHT
+  {.slip_factor = -0.000448, .steer_ratio = 14.99, .wheelbase = 2.70},  // 2: HONDA_CIVIC (Nidec)
+  {.slip_factor = -0.000638, .steer_ratio = 16.0, .wheelbase = 2.70},   // 3: HONDA_CIVIC_BOSCH
+  {.slip_factor = -0.00035, .steer_ratio = 17.81, .wheelbase = 3.00},   // 4: HONDA_ODYSSEY
+  {.slip_factor = -0.00075, .steer_ratio = 18.01, .wheelbase = 3.18},   // 5: HONDA_RIDGELINE
+  {.slip_factor = -0.001329, .steer_ratio = 17.47, .wheelbase = 2.82},  // 6: HONDA_PILOT
+  {.slip_factor = -0.000973, .steer_ratio = 17.0, .wheelbase = 2.53},   // 7: HONDA_FIT
+  {.slip_factor = -0.0008, .steer_ratio = 16.40, .wheelbase = 2.83},    // 8: HONDA_ACCORD (TVA angle build 0x15)
+  {.slip_factor = -0.0006125, .steer_ratio = 15.435, .wheelbase = 2.78},  // 9: HONDA_ACCORD_9G (T2F EPS, declared: no CAN diagnostics)
+};
+#define HONDA_ANGLE_VM_PROFILES (sizeof(HONDA_ANGLE_VM_PARAMS) / sizeof(HONDA_ANGLE_VM_PARAMS[0]))
+
+// a vehicle-model profile with a row
+static bool honda_angle_vm_valid(void) {
+  return (honda_angle_profile >= 1U) && (honda_angle_profile <= HONDA_ANGLE_VM_PROFILES);
+}
+
+// a vehicle-model profile: the 3.6 m/s^2 angle, 0.1 deg (speed m/s, >= 1); 0 without a row
+static float honda_angle_accel_limit_vm(float speed) {
+  float lim = 0.0f;
+  if (honda_angle_vm_valid()) {
+    const AngleSteeringParams params = HONDA_ANGLE_VM_PARAMS[honda_angle_profile - 1U];
+    const float max_accel = ISO_LATERAL_ACCEL + (EARTH_G * AVERAGE_ROAD_ROLL);  // ~3.6 m/s^2
+    const float curvature_factor = get_curvature_factor(speed, params);
+    lim = get_angle_from_curvature(max_accel / (speed * speed), curvature_factor, params) * 10.0f;
+  }
+  return SAFETY_MIN(lim, (float)HONDA_ANGLE_MAX_LINEAR);
+}
+
+#define HONDA_ANGLE_PROFILE_TVA 8U   // the Accord: EPS behind the gateway, measured angle from 0x14A
+
+// floor division (b > 0) of signed ints: the firmware's arithmetic right shifts (a >> n == floor(a / 2^n)) and opendbc's
+// Python // and >>, without shifting a signed value
+static int honda_tva_fdiv(int a, int b) {
+  int q = a / b;
+  if (((a % b) != 0) && (a < 0)) {
+    q -= 1;
+  }
+  return q;
+}
+
+// TVA A160 0x14A STEER_ANGLE for motor counts d from the EEPROM neutral (FUN_3BD7C / FUN_3E6D8 / FUN_3E600; cal 0xC6xxx)
+static int honda_tva_wire_of(int d) {
+  static const int X[8] = {0, 784, 1162, 1503, 1858, 2284, 4340, 11513};
+  static const int Y[8] = {0, 43, 59, 69, 73, 72, 45, -52};
+  const int ad = (d < 0) ? -d : d;
+  const int x = (ad * 45) / 512;   // ad >= 0: the firmware's >> 9
+  int y = Y[7];
+  if (x < X[7]) {
+    int i = 1;
+    while ((i < 7) && (x > X[i])) {
+      i++;
+    }
+    y = (((Y[i] - Y[i - 1]) * (x - X[i - 1])) / (X[i] - X[i - 1])) + Y[i - 1];  // C truncation, as the firmware
+  }
+  if (d < 0) {
+    y = -y;
+  }
+  const int lin = honda_tva_fdiv(honda_tva_fdiv(honda_tva_fdiv(d, 8) * 1159, 256) * 900, 16384);
+  return y + lin;   // -(s * F + s * lin) with s = -1
+}
+
+// 0x6A2 LINEAR_ANGLE for motor counts d
+static int honda_tva_theta_of(int d) {
+  return honda_tva_fdiv(d * 571, 16384);
+}
+
+#define HONDA_TVA_D_MAX 160000
+
+// binary search over motor counts: the first d with wire_of(d) >= wire, or (upper) the last d with wire_of(d) <= wire
+static int honda_tva_search(int wire, bool upper) {
+  int lo = -HONDA_TVA_D_MAX;
+  int hi = HONDA_TVA_D_MAX;
+  for (int k = 0; (k < 24) && (lo < hi); k++) {
+    if (upper) {
+      const int mid = honda_tva_fdiv(lo + hi + 1, 2);
+      if (honda_tva_wire_of(mid) <= wire) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    } else {
+      const int mid = honda_tva_fdiv(lo + hi, 2);
+      if (honda_tva_wire_of(mid) >= wire) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+  }
+  return lo;
+}
+
+// 0x14A STEER_ANGLE -> the 0x6A2-equivalent linear angle: of the motor counts the search gives for it, the 0x6A2 value that
+// covers the most (a tie goes to the smaller magnitude)
+static int honda_tva_linear_of(int wire) {
+  const int d_lo = honda_tva_search(wire, false);
+  const int d_hi = SAFETY_MAX(honda_tva_search(wire, true), d_lo);
+  int best_t = 0;
+  int best_n = -1;
+  int t = honda_tva_theta_of(d_lo);
+  for (int k = 0; k < 16; k++) {
+    const int s = SAFETY_MAX(d_lo, -honda_tva_fdiv(-(t * 16384), 571));
+    const int e = SAFETY_MIN(d_hi, -honda_tva_fdiv(-((t + 1) * 16384), 571) - 1);
+    const int n = e - s + 1;
+    const int at = (t < 0) ? -t : t;
+    const int ab = (best_t < 0) ? -best_t : best_t;
+    if ((n > best_n) || ((n == best_n) && (at < ab))) {
+      best_t = t;
+      best_n = n;
+    }
+    if (e >= d_hi) {
+      break;
+    }
+    t++;
+  }
+  return best_t;
+}
+
+// a 0x14A frame of the gateway profile (RX check: checksum, counter and rate already verified)
+static void honda_angle_tva_sample(const CANPacket_t *msg) {
+  const int wire = to_signed((msg->data[0] << 8) | msg->data[1], 16);
+  if (((msg->data[4] & 7U) == 7U) && (wire != 0x7FFF)) {
+    update_sample(&angle_meas, honda_tva_linear_of(wire));
+    honda_angle_meas_seen = true;
+    honda_angle_meas_ts = microsecond_timer_get();
+  }
+}
+
+// a rack-linear sample (0x6A2 bytes 0-1): the first one latches linear mode and restarts the window with linear samples only
+static void honda_angle_linear_sample(const CANPacket_t *msg) {
+  const int lin = to_signed((msg->data[0] << 8) | msg->data[1], 16);
+  if (!honda_angle_linear) {
+    honda_angle_linear = true;
+    for (int i = 0; i < 6; i++) {
+      update_sample(&angle_meas, lin);
+    }
+  } else {
+    update_sample(&angle_meas, lin);
+  }
+  honda_angle_meas_seen = true;
+  honda_angle_meas_ts = microsecond_timer_get();
+}
+
+static void honda_angle_rx(const CANPacket_t *msg, unsigned int pt_bus) {
+  if (honda_angle_mode && (msg->bus == pt_bus)) {
+    if (msg->addr == 0x158U) {
+      UPDATE_VEHICLE_SPEED(((msg->data[0] << 8) | msg->data[1]) * 0.01 / 3.6);  // XMISSION_SPEED, 0.01 kph
+    }
+    if ((msg->addr == 0x6A2U) && (honda_angle_profile != 0U) && (honda_angle_profile != HONDA_ANGLE_PROFILE_TVA)) {  // the RX check of a profile: checksum and counter already verified
+      honda_angle_linear_sample(msg);
+    }
+    if ((msg->addr == 0x14AU) && (honda_angle_profile == HONDA_ANGLE_PROFILE_TVA)) {  // the gateway profile's RX check
+      honda_angle_tva_sample(msg);
+    }
+    if ((msg->addr == 0x14AU) && (honda_angle_profile == 0U) && !honda_angle_linear) {  // an RX check in angle mode: checksum, counter and rate already verified
+      update_sample(&angle_meas, to_signed((msg->data[0] << 8) | msg->data[1], 16));
+      honda_angle_meas_seen = true;
+      honda_angle_meas_ts = microsecond_timer_get();
+    }
+  }
+}
+
+// EPS_LINEAR_ANGLE (0x6A2) is not an RX check (a 0x0B EPS never sends it), so it arrives through the optional ingress
+// hook; it can only latch linear mode and feed the measured angle, never satisfy a required check.
+static void honda_angle_optional_rx(const CANPacket_t *msg) {
+  if (honda_angle_mode && (msg->bus == honda_get_pt_bus())) {
+    if ((msg->addr == 0x6A2U) && (GET_LEN(msg) == 8U) && (honda_compute_checksum(msg) == honda_get_checksum(msg))) {
+      const int counter = (int)honda_get_counter(msg);
+      const bool in_sequence = (honda_angle_linear_counter < 0) || (counter == ((honda_angle_linear_counter + 1) & 3));
+      honda_angle_linear_counter = counter;
+      if (in_sequence) {  // EPS_LINEAR_ANGLE: bytes 0-1 the rack-linear angle
+        honda_angle_linear_sample(msg);
+      }
+    }
+  }
+}
+
+// real-time rate limit: the standard angle brands' window (lateral.h rt_angle_rate_limit_check): at most
+// 100 Hz * 250 ms * 1.2 + 1 = 31 steering frames per 250 ms, so the target moves at most 31 x the per-frame step
+// (jerk/EPS jump) per window. openpilot sends 100 Hz: 25 per window.
+static bool honda_angle_tx_violation(const CANPacket_t *msg) {
+  static const AngleSteeringLimits RT_LIMITS = {
+    .frequency = 100U,
+  };
+  static const float V[9] = {0., 5., 8., 10., 12., 15., 20., 25., 30.};
+  static const float JUMP[9] = {40., 40., 31., 25., 19., 10., 10., 10., 10.};          // EPS jump threshold, 0.1 deg per frame
+  const int target = to_signed((msg->data[0] << 8) | msg->data[1], 16);
+  const bool request = GET_BIT(msg, 23U);
+  const bool payload = GET_BIT(msg, 21U);
+  // byte 2 = 0x4C is DRIVE, the only steering frame (build 0x15 never yields: the EPS owns the override law, so a YIELD
+  // frame 0x0C is blocked); 0x0D with a zero target is STANDBY; any other byte 2 with bits 3:2 = 3 is a blocked marker
+  const uint8_t b2 = msg->data[2];
+  const bool marker = (b2 & 0x0CU) == 0x0CU;
+  const bool steering = b2 == 0x4CU;
+  const bool standby = (b2 == 0x0DU) && (target == 0);
+  bool violation = msg->data[3] != 0U;
+
+  if (!lateral_controls_allowed() || !steering) {
+    violation |= (target != 0) || request || payload;
+    violation |= marker && !standby;   // the marker only as STANDBY when not steering
+    // not steering: the real-time window starts over (as the torque check resets its window)
+    rt_angle_msgs = 0U;
+    ts_angle_check_last = microsecond_timer_get();
+  } else {
+    // fudge the speed down 1 m/s: both limits only widen as speed falls
+    const float speed = SAFETY_MAX(((float)vehicle_speed.min / VEHICLE_SPEED_FACTOR) - 1.0f, 1.0f);
+    const bool meas_fresh = honda_angle_meas_seen &&
+      (safety_get_ts_elapsed(microsecond_timer_get(), honda_angle_meas_ts) <= HONDA_ANGLE_MEAS_TIMEOUT_US);
+    float lim = honda_angle_accel_limit(speed);
+    if (honda_angle_profile != 0U) {
+      lim = honda_angle_accel_limit_vm(speed);
+    } else if (honda_angle_linear) {
+      lim = honda_angle_accel_limit_linear(speed);
+    } else {
+      // Nidec 0x14A rule: the published-angle table above
+    }
+    const int angle_max = (honda_angle_linear || (honda_angle_profile != 0U)) ? HONDA_ANGLE_MAX_LINEAR : HONDA_ANGLE_MAX;
+    // jerk limit: with lateral jerk = lateral accel = 3.6, the angle rate is the accel angle per second (100 Hz frames)
+    const float step = SAFETY_MIN(lim / 100.0f, honda_angle_interp(V, JUMP, 9, speed));
+    const int step_can = (int)(step + 1.0f);
+    const int lim_can = (int)(lim + 1.0f);
+    // from the wheel: within one step of the last 6 measured samples (the standard's inactive check uses the same
+    // min/max window; openpilot's carState angle is 10-20 ms older than the newest 0x14A); otherwise of the last target
+    const int hi = honda_angle_from_wheel ? SAFETY_CLAMP(angle_meas.max, -angle_max, angle_max) : honda_angle_last;
+    const int lo = honda_angle_from_wheel ? SAFETY_CLAMP(angle_meas.min, -angle_max, angle_max) : honda_angle_last;
+    violation |= !meas_fresh;
+    violation |= (honda_angle_profile != 0U) && !honda_angle_vm_valid();
+    violation |= safety_max_limit_check(target, hi + step_can, lo - step_can);
+    violation |= safety_max_limit_check(target, lim_can, -lim_can);
+    violation |= rt_angle_rate_limit_check(RT_LIMITS);   // always evaluated: it counts the frame
+  }
+  honda_angle_last = target;
+  // not steering, or a violation: the next target must be within one step of the wheel, measured when it is checked
+  // (the standard resets the last target to the measured angle here; checking against the samples current at the next
+  // frame follows a wheel that moves in between)
+  honda_angle_from_wheel = violation || !lateral_controls_allowed() || !steering;
+  return violation;
+}
+
 static void honda_rx_hook(const CANPacket_t *msg) {
   const bool pcm_cruise = ((honda_hw == HONDA_BOSCH) && !honda_bosch_long) || ((honda_hw == HONDA_NIDEC) && !honda_interceptor);
   unsigned int pt_bus = honda_get_pt_bus();
@@ -119,6 +496,7 @@ static void honda_rx_hook(const CANPacket_t *msg) {
   if (msg->addr == 0x158U) {
     vehicle_moving = msg->data[0] | msg->data[1];
   }
+  honda_angle_rx(msg, pt_bus);
 
   // check ACC main state
   // 0x326 for all Bosch and some Nidec, 0x1A6 for some Nidec
@@ -263,7 +641,14 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
   // BRAKE: safety check (nidec)
   if (msg_matches(msg, 0x1FAU, bus_pt)) {
     honda_brake = honda_nidec_brake(msg);
-    if (longitudinal_brake_checks(honda_brake, HONDA_NIDEC_LONG_LIMITS)) {
+    // COMPUTER_BRAKE keeps the Nidec 255. COMPUTER_BRAKE_HYBRID, read only by a hybrid's brake module (Clarity), may
+    // reach 320: the stock ACC camera's own ceiling on that field (00000042--6d427003af segs 5/10), where 255 left
+    // openpilot's hardest braking at ~-2.7 m/s2 against a -3.5 plan.
+    const LongitudinalLimits HONDA_NIDEC_HYBRID_LIMITS = {.max_brake = 320};
+    int brake_standard = (msg->data[0] << 2) + ((msg->data[1] >> 6) & 0x3U);
+    int brake_hybrid = (msg->data[6] << 2) + ((msg->data[7] >> 6) & 0x3U);
+    if (longitudinal_brake_checks(brake_standard, HONDA_NIDEC_LONG_LIMITS) ||
+        longitudinal_brake_checks(brake_hybrid, HONDA_NIDEC_HYBRID_LIMITS)) {
       tx = false;
     }
     if (honda_fwd_brake) {
@@ -318,13 +703,22 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
   }
 
   // STEER: safety check
-  if ((msg->addr == 0xE4U) || (msg->addr == 0x194U)) {
+  if (honda_angle_mode && (msg->addr == 0xE4U)) {
+    if (honda_angle_tx_violation(msg)) {
+      tx = false;
+    }
+  } else if ((msg->addr == 0xE4U) || (msg->addr == 0x194U)) {
     if (!lateral_controls_allowed()) {
       bool steer_applied = msg->data[0] | msg->data[1];
       if (steer_applied) {
         tx = false;
       }
     }
+    // torque config: never the modified-EPS protocol v3 angle marker (0xE4 byte 2 bits 3:2 = 3)
+    if ((msg->addr == 0xE4U) && ((msg->data[2] & 0x0CU) == 0x0CU)) {
+      tx = false;
+    }
+  } else {
   }
 
   // B-CAN turn signal (body BCM): only the exact cancel, or a well-formed start (byte2 must
@@ -374,7 +768,11 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
   return tx;
 }
 
-static safety_config honda_nidec_init(uint16_t param) {
+static safety_config honda_nidec_init(uint16_t param_raw) {
+  // the angle bits are independent of every other Nidec option, so the exact-value checks below see the param without them
+  honda_angle_reset(GET_FLAG(param_raw, HONDA_PARAM_ANGLE));
+  honda_angle_profile = honda_angle_mode ? honda_angle_profile_of(param_raw) : 0U;
+  const uint16_t param = honda_param_without_angle(param_raw);
   honda_mvl_stock = false;
   honda_mvl_buttons_fresh = 0U;
   // 0x1FA is dynamically forwarded based on stock AEB
@@ -438,6 +836,17 @@ static safety_config honda_nidec_init(uint16_t param) {
     ret = honda_copy_rx(honda_nidec_common_rx_checks, sizeof(honda_nidec_common_rx_checks) / sizeof(honda_nidec_common_rx_checks[0]), ret);
   }
 
+  if (honda_angle_mode && (ret.rx_checks_len < 7)) {
+    // the measured angle the angle rule bounds the target against (never steers without it): STEERING_SENSORS for the
+    // Clarity rule, EPS_LINEAR_ANGLE for a profile
+    static const RxCheck angle_source[] = {
+      {.msg = {{0x14A, 0, 8, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
+      {.msg = {{0x6A2, 0, 8, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
+    };
+    honda_rx_workspace[ret.rx_checks_len] = angle_source[(honda_angle_profile != 0U) ? 1U : 0U];
+    ret.rx_checks_len++;
+  }
+
   if (honda_interceptor && (ret.rx_checks_len < 7)) {
     honda_rx_workspace[ret.rx_checks_len] = interceptor_source;
     ret.rx_checks_len++;
@@ -445,12 +854,20 @@ static safety_config honda_nidec_init(uint16_t param) {
   } else {
     SET_TX_MSGS(HONDA_N_TX_MSGS, ret);
   }
-  ret = honda_stock_aol_configure(param, true, enable_nidec_alt, 0U, ret);
+  ret = honda_stock_aol_configure(param, true, enable_nidec_alt, 0U, honda_angle_mode, ret);
 
   return ret;
 }
 
-static safety_config honda_bosch_init(uint16_t param) {
+static safety_config honda_bosch_init(uint16_t param_raw) {
+  // the angle bits are independent of every other Bosch option, so the exact-value checks below see the param without them.
+  // Bosch has no Clarity rule: angle mode on Bosch is always a profile (profile 0 there has no row and never steers)
+  honda_angle_reset(GET_FLAG(param_raw, HONDA_PARAM_ANGLE));
+  honda_angle_profile = honda_angle_mode ? honda_angle_profile_of(param_raw) : 0U;
+  if (honda_angle_mode && (honda_angle_profile == 0U)) {
+    honda_angle_profile = HONDA_ANGLE_PROFILE_NONE;
+  }
+  const uint16_t param = honda_param_without_angle(param_raw);
   honda_mvl_stock = ((param == 80U) || (param == 81U)) && ((alternative_experience == 0) || (alternative_experience == 32));
   honda_mvl_buttons_fresh = 0U;
   honda_interceptor_reset(false);
@@ -579,6 +996,21 @@ static safety_config honda_bosch_init(uint16_t param) {
    }
   }
 
+  if (honda_angle_mode && (ret.rx_checks_len < 7)) {
+    // EPS_LINEAR_ANGLE: the measured angle the angle rule bounds the target against (never steers without it)
+    static const RxCheck angle_source[] = {
+      {.msg = {{0x6A2, 0, 8, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
+      {.msg = {{0x6A2, 1, 8, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
+    };
+    // STEERING_SENSORS on the gateway profile: 0x6A2 never crosses the Accord's gateway
+    static const RxCheck tva_source[] = {
+      {.msg = {{0x14A, 0, 8, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
+      {.msg = {{0x14A, 1, 8, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
+    };
+    honda_rx_workspace[ret.rx_checks_len] = (honda_angle_profile == HONDA_ANGLE_PROFILE_TVA) ? tva_source[honda_get_pt_bus()] : angle_source[honda_get_pt_bus()];
+    ret.rx_checks_len++;
+  }
+
   if (honda_bosch_radarless) {
     if (honda_bosch_long) {
       SET_TX_MSGS(HONDA_RADARLESS_LONG_TX_MSGS, ret);
@@ -605,7 +1037,7 @@ static safety_config honda_bosch_init(uint16_t param) {
     ret.tx_msgs = NULL;
     ret.tx_msgs_len = 0;
   }
-  ret = honda_stock_aol_configure(param, false, false, honda_get_pt_bus(), ret);
+  ret = honda_stock_aol_configure(param, false, false, honda_get_pt_bus(), honda_angle_mode, ret);
   return ret;
 }
 
@@ -624,6 +1056,7 @@ static bool honda_nidec_fwd_hook(int bus_num, int addr) {
 const safety_hooks honda_nidec_hooks = {
   .init = honda_nidec_init,
   .rx = honda_rx_hook,
+  .optional_rx = honda_angle_optional_rx,
   .tx = honda_tx_hook,
   .fwd = honda_nidec_fwd_hook,
   .get_counter = honda_get_counter,

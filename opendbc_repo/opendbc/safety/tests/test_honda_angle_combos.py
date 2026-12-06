@@ -1,6 +1,7 @@
 """Angle-profile cars in their option combinations (owner 11-23): a Nidec angle car with a pedal interceptor, and a Bosch
-angle car with openpilot longitudinal. The angle rule (0x6A2 the measured angle, the row's 3.6 m/s^2 limit, the jerk
-step) must hold unchanged, and the option's own messages must stay bounded exactly as without angle mode."""
+angle car with openpilot longitudinal. The angle rule (0x6A2 the measured angle, or 0x14A inverted on the Accord; the row's
+3.6 m/s^2 limit, the jerk step) must hold unchanged, and the option's own messages must stay bounded exactly as without angle
+mode."""
 import unittest
 
 import numpy as np
@@ -13,8 +14,10 @@ from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.nidec_interceptor import create_command
 from opendbc.car.honda.values import CAR, DBC, HondaFlags, HondaSafetyFlags
 from opendbc.safety.tests.libsafety import libsafety_py
+from opendbc.safety.tests.test_honda import tva_wire_for
 
 SafetyModel = structs.CarParams.SafetyModel
+ANGLE_PROFILE_TVA = 8   # safety honda.h HONDA_ANGLE_PROFILE_TVA
 JUMP = ([0., 5., 8., 10., 12., 15., 20., 25., 30.], [40, 40, 31, 25, 19, 10, 10, 10, 10])
 
 
@@ -48,6 +51,11 @@ class AngleComboBase(unittest.TestCase):
 
   def lin(self, raw):
     self.ctr = (self.ctr + 1) & 3
+    if CAR_ROWS[self.car] == ANGLE_PROFILE_TVA:
+      # the gateway car (the Accord): the measured angle is the inverse of the EPS's stock 0x14A, 0x6A2 never reaches panda
+      msg = self.packer.make_can_msg("STEERING_SENSORS", self.PT_BUS, {"STEER_ANGLE": tva_wire_for(raw) / -10., "COUNTER": self.ctr,
+                                     "STEER_SENSOR_STATUS_1": 1, "STEER_SENSOR_STATUS_2": 1, "STEER_SENSOR_STATUS_3": 1})
+      return self.rx_raw(msg[0], msg[2], msg[1])
     w = raw & 0xFFFF
     dat = bytearray([w >> 8, w & 0xFF, w >> 8, w & 0xFF, 0, 0, 0x03, self.ctr << 4])
     dat[7] |= honda_checksum(0x6A2, None, dat)

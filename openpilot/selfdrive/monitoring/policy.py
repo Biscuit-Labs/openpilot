@@ -102,12 +102,12 @@ class DRIVER_MONITOR_SETTINGS:
     self._WHEELPOS_MAX_COUNT = -1
 
 def monitoring_settings_for(params):
-  """Build the driver monitoring settings from the saved Testing Mode preference.
+  """Build the driver monitoring settings from the saved Testing Mode preference (DmSilentMode).
 
-  Off (the default) keeps the stock warning schedule; on selects the 24-hour timing.
+  On (the default) selects the 24-hour timing, so monitoring is silent; off keeps the stock warning schedule.
   dmonitoringd reads this once at start, so a change takes effect on the next start.
   """
-  return DRIVER_MONITOR_SETTINGS(testing_mode=params.get_bool("DmTestingMode"))
+  return DRIVER_MONITOR_SETTINGS(testing_mode=params.get_bool("DmSilentMode"))
 
 
 class DriverPose:

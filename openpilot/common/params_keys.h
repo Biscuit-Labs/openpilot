@@ -426,7 +426,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // Reveals the hidden Testing Mode row in the device Developer settings
     {"DeveloperOptionsUnlocked", {PERSISTENT, BOOL, "0"}},
     // Testing Mode: driver monitoring uses the 24-hour timing (selfdrive/monitoring/dmonitoringd.py)
-    {"DmTestingMode", {PERSISTENT, BOOL, "0"}},
+    {"DmSilentMode", {PERSISTENT, BOOL, "1"}},
 
     // Modified-EPS PID fine trim, percent per speed band (selfdrive/controls/lib/latcontrol_honda_modified_pid.py).
     // The base banding is in interface.py; these stay 100 (I: 20 low / 0 highway) unless trimming.

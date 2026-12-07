@@ -6,6 +6,7 @@ Within AOL_LEASE_LATE_TOLERANCE_NS and with a fresh successor, a cancel or pedal
 disable. The lease is never renewed. Everything else stays critical. Static unit evidence only: no replay, no road.
 """
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 from openpilot.selfdrive.selfdrived import selfdrived as sd_mod
@@ -31,7 +32,7 @@ def soft_only_event():
 
 def build(events, *, overrun_ns, fresh=True, engaged=True):
   """A SelfdriveD that published a lease ending overrun_ns ago; carState is fresh unless fresh=False."""
-  sd = SelfdriveD.__new__(SelfdriveD)
+  sd: Any = SelfdriveD.__new__(SelfdriveD)
   source_ns = NOW - 5_000_000
   proof_ns = NOW - overrun_ns - LEASE
   # (session, source_ns, proof_ns, lease_end, producer, epoch, p6, p7, lateral, longitudinal)

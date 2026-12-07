@@ -4,7 +4,7 @@ VEHICLE_BOOL_KEYS = frozenset(("AlphaLongitudinalEnabled", "SubaruAvhStartup", "
                               "GMPedalLongitudinal", "DisableOpenpilotLongitudinal", "LongPitch", "VoltSNG", "SNGHack", "GMAutoHold", "VoltOnePedalMode",
                               "TeslaCoopSteering", "TeslaAOLScreenTap", "TeslaAOLDisengageOnBrake",
                               "RemoteStartBootsComma", "HKGRemoteStartBootsComma", "IgnoreIgnitionLine", "TeslaWakeOnCAN",
-                              "HondaBcanTurnSignals", "HondaAngleUndersteerCorrection"))
+                              "HondaBcanTurnSignals", "HondaAngleUndersteerCorrection", "HondaBoschLaunchTune"))
 
 
 def confirmation_question(request):
@@ -54,4 +54,7 @@ def confirmation_question(request):
   if request.key == "HondaAngleUndersteerCorrection":
     return (f"{verb} understeer correction above 300° after the next startup? " +
             "Only needed if the car turns less than openpilot asks in tight turns; racks differ.")
+  if request.key == "HondaBoschLaunchTune":
+    return (f"{verb} the smoother launch after the next startup? " +
+            "The gas no longer builds up while the car is still held at a stop.")
   raise ValueError("Unsupported vehicle preference")

@@ -94,7 +94,8 @@ BOOL_DEFAULTS = {
   "SubaruStopStartOff": False,
   "SubaruSNG": False,
   "SubaruRedneckCruise": False,
-  "ReverseCruise": False, "ToyotaAutoHold": False, "SNGHack": False, "JeepBrakeHold": False, "VoltSNG": False, "GMAutoHold": False, "VoltOnePedalMode": False,
+  "ReverseCruise": False, "ToyotaAutoHold": False, "SNGHack": False, "JeepBrakeHold": False, "ICBM": False,
+  "VoltSNG": False, "GMAutoHold": False, "VoltOnePedalMode": False,
   "RemapCancelToDistance": False, "LongPitch": True, "DisableOpenpilotLongitudinal": False,
   "SpeedLimitController": False, "ShowSpeedLimits": True,
   "SLCOnEngage": False,
@@ -111,6 +112,7 @@ BOOL_DEFAULTS = {
   CURVE_MASTER_KEY: False, CURVE_NO_LEAD_KEY: False,
   "ShowCSCStatus": False,
   "ForceAutoTuneOff": False, "AlwaysOnLateral": True, "NostalgiaMode": False,
+  "HondaBoschLaunchTune": False,
 }
 FLOAT_SPECS = {
   "ForceStopDistanceOffset": (-20, 20, 1, "ft"),
@@ -421,6 +423,35 @@ class FeatureSettingsOwner:
     return commit_exact(self.params, key=request.key, max_bytes=128, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".gm-stop-").verified
 
+  def _icbm_capability(self):
+    """Honda Bosch with radar on stock ACC (the ICBM predicate); None hides the row."""
+    from openpilot.starpilot.car.honda.icbm_caller import eligible
+    cp = self.vehicle_params()
+    try:
+      return (str(cp.carFingerprint), int(cp.flags)) if eligible(cp) else None
+    except (AttributeError, TypeError, ValueError):
+      return None
+
+  def _icbm_row(self, capability):
+    reason = ("On stock ACC, openpilot presses the cruise +/- buttons so the set speed follows openpilot's planner. " +
+              "Your set speed shows as MAX. Changes apply the next time you start the car.")
+    try:
+      row = self._bool_row("ICBM", "ICBM", self.authority("vehicle"), reason)  # eligible implies alpha long off; changes while driving
+      return replace(row, available=row.available and self._readable("ICBM"), capability=capability)
+    except Exception:  # an older params library without the ICBM key (UnknownKeyName): show the row disabled
+      return FeatureRow("ICBM", "ICBM", "Unavailable", available=False, reason="ICBM is not supported by this software build",
+                        capability=capability)
+
+  def _apply_icbm(self, request):
+    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
+      return False
+    def authorized():
+      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
+              request.capability is not None and request.capability == self._icbm_capability() and
+              self.authority("vehicle") and request.expected in (None, b"0", b"1"))
+    return commit_exact(self.params, key="ICBM", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
+                        expected=request.expected, authorized=authorized, temp_prefix=".icbm-").verified
+
   def _jeep_hold_capability(self):
     from opendbc.car.chrysler.brake_hold import brake_hold_supported
     cp = self.vehicle_params()
@@ -484,6 +515,29 @@ class FeatureSettingsOwner:
               self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
     return commit_exact(self.params, key="HondaAngleUndersteerCorrection", max_bytes=128, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".honda-angle-understeer-").verified
+
+  def _honda_bosch_launch_tune_capability(self):
+    from opendbc.car.honda.bosch_longitudinal import bosch_a_harness
+    from opendbc.car.honda.values import CAR
+    cp = self.vehicle_params()
+    try:
+      if (cp is None or cp.brand != "honda" or cp.carFingerprint != CAR.HONDA_ACCORD or not bosch_a_harness(cp) or
+          not cp.openpilotLongitudinalControl):
+        return None
+      return (str(cp.carFingerprint), int(cp.flags),
+              tuple((str(config.safetyModel), int(config.safetyParam)) for config in cp.safetyConfigs))
+    except (AttributeError, TypeError, ValueError):
+      return None
+
+  def _apply_honda_bosch_launch_tune(self, request):
+    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
+      return False
+    def authorized():
+      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
+              request.capability is not None and request.capability == self._honda_bosch_launch_tune_capability() and
+              self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
+    return commit_exact(self.params, key="HondaBoschLaunchTune", max_bytes=128, raw=b"1" if request.value == "On" else b"0",
+                        expected=request.expected, authorized=authorized, temp_prefix=".honda-bosch-launch-tune-").verified
 
   def _toyota_sng_capability(self):
     from opendbc.car.toyota.sng import eligible
@@ -896,6 +950,7 @@ class FeatureSettingsOwner:
           self.panda_wake.capability() is not None or FordRearFogFeature(self).capability() is not None or
           self._honda_bcan_turn_signals_capability() is not None or
           self._honda_angle_understeer_capability() is not None or
+          self._honda_bosch_launch_tune_capability() is not None or
           preap_radar_capability(self.vehicle_params()) is not None):
         rows.append(FeatureRow("", "Vehicle Settings", "Configure features supported by your vehicle", page=FeaturePage.VEHICLE, available=True))
       rows.append(FeatureRow("", "Driving Personalities", "Adjust Aggressive, Standard, Relaxed and Traffic profiles",
@@ -920,6 +975,9 @@ class FeatureSettingsOwner:
                              configurable and parked and self.authority("parked_preferences"),
                              "Automatic resume for Toyota/Lexus vehicles without factory stop-and-go. Applies after the next startup.")
         rows.append(replace(row, available=row.available and self._readable("SNGHack"), capability=sng_capability))
+      icbm_capability = self._icbm_capability()
+      if icbm_capability is not None:
+        rows.append(self._icbm_row(icbm_capability))
       jeep_capability = self._jeep_hold_capability()
       if jeep_capability is not None:
         row = self._bool_row("JeepBrakeHold", "Jeep Brake Hold",
@@ -942,6 +1000,14 @@ class FeatureSettingsOwner:
                              "racks differ and most cars do not need it. Applies after the next startup")
         rows.append(replace(row, available=row.available and self._readable("HondaAngleUndersteerCorrection"),
                             capability=understeer_capability))
+      launch_tune_capability = self._honda_bosch_launch_tune_capability()
+      if launch_tune_capability is not None:
+        row = self._bool_row("HondaBoschLaunchTune", "Smoother Launch",
+                             configurable and parked and self.authority("parked_preferences"),
+                             "Stops the gas from building up while the brakes are still letting go at a launch from a stop, then uses a " +
+                             "fixed gain for the first second of motion. Launches spend less time at full gas and follow the requested " +
+                             "acceleration more closely. Takes effect the next time the car is started.")
+        rows.append(replace(row, available=row.available and self._readable("HondaBoschLaunchTune"), capability=launch_tune_capability))
       rows.extend(self.tesla_screen.rows(parked))
       rows.extend(self.tesla_coop.rows(parked))
       rows.extend(self.gm_cancel_remap.rows(parked))
@@ -1510,6 +1576,8 @@ class FeatureSettingsOwner:
       return self._apply_long_pitch(request)
     if key == "JeepBrakeHold":
       return self._apply_jeep_hold(request)
+    if key == "ICBM":
+      return self._apply_icbm(request)
     if key == "AlphaLongitudinalEnabled":
       return self._apply_alpha_long(request)
     if key == "SNGHack":
@@ -1520,6 +1588,8 @@ class FeatureSettingsOwner:
       return self._apply_honda_bcan_turn_signals(request)
     if key == "HondaAngleUndersteerCorrection":
       return self._apply_honda_angle_understeer(request)
+    if key == "HondaBoschLaunchTune":
+      return self._apply_honda_bosch_launch_tune(request)
     if key == PLANNER_SELECTION_KEY:
       if request.value not in ("Off", "On") or not self.authority("preferences"):
         return False

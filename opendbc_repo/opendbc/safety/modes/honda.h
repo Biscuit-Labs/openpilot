@@ -157,6 +157,18 @@ static int honda_nidec_brake(const CANPacket_t *msg) {
 #define HONDA_PARAM_ANGLE_PROFILE_HI 256U       // bit 8: profile bit 3, only with HONDA_PARAM_ANGLE
 static uint16_t honda_angle_profile = 0U;   // 0: Clarity rule; 1..15: a vehicle-model row (linear-angle EPS)
 #define HONDA_ANGLE_PROFILE_NONE 16U  // angle mode on Bosch without a profile: no row, never steers
+// RDX (TJB carry build): the RDX gateway drops 0x6A2, so the EPS carries the low byte of the same LINEAR_ANGLE word in 9 bits
+// of every 0x18F STEER_STATUS (byte 6 bit 7 marker; P = byte 6 bit 6, byte 5 bits 7:4, byte 4 bits 2:0, MSB first), only in
+// angle mode with its reference latched. The high bits come from 0x156 STEERING_SENSORS through the rack's measured ratio
+// map G (rwd-xray RDX_A_ROUTE2_20261204/vgr: |linear - G(0x156)| <= 7.5 deg on 434,466 car frames; a low byte is unique
+// within 12.8 deg): theta = the value with low byte P nearest to G(0x156). In this profile 0x18F on the powertrain bus is
+// the RX check and its resolved samples (100 Hz) are the only measured angle (0x6A2 and 0x14A never feed it); a carry frame
+// needs a 0x156 (an RX check in this profile) no older than 20 ms, and a theta more than 12.8 deg from the previous frame's is no sample.
+// Stock firmware in standby never sets the marker, so a non-carry image never gets a measured angle and never steers.
+// Same integer procedure as opendbc car/honda/meps/carry_18f.py.
+#define HONDA_ANGLE_PROFILE_CARRY 10U
+#define HONDA_ANGLE_CARRY_S156_AGE_US 20000U
+#define HONDA_ANGLE_CARRY_JUMP_MAX 128
 
 // the angle profile in an angle-mode param (bits 15:13 low, bit 8 high)
 static uint16_t honda_angle_profile_of(uint16_t param_raw) {
@@ -183,6 +195,11 @@ static bool honda_angle_meas_seen = false;
 static uint32_t honda_angle_meas_ts = 0U;
 static bool honda_angle_linear = false;     // a valid 0x6A2 seen: target and measured angle are rack-linear
 static int honda_angle_linear_counter = -1;  // last 0x6A2 counter (-1: none yet)
+static bool honda_angle_carry_s156_seen = false;  // carry profile: a checksum-valid 0x156 seen
+static int honda_angle_carry_s156 = 0;            // its STEER_ANGLE raw (0.1 deg)
+static uint32_t honda_angle_carry_s156_ts = 0U;
+static bool honda_angle_carry_prev_ok = false;    // the previous 0x18F gave a sample
+static int honda_angle_carry_prev = 0;
 
 static void honda_angle_reset(bool enabled) {
   honda_angle_mode = enabled;
@@ -192,6 +209,11 @@ static void honda_angle_reset(bool enabled) {
   honda_angle_meas_ts = 0U;
   honda_angle_linear = false;
   honda_angle_linear_counter = -1;
+  honda_angle_carry_s156_seen = false;
+  honda_angle_carry_s156 = 0;
+  honda_angle_carry_s156_ts = 0U;
+  honda_angle_carry_prev_ok = false;
+  honda_angle_carry_prev = 0;
 }
 
 static float honda_angle_interp(const float *xs, const float *ys, int n, float x) {
@@ -247,7 +269,7 @@ static float honda_angle_accel_limit_linear(float speed) {
 static const AngleSteeringParams HONDA_ANGLE_VM_PARAMS[] = {
   // measured on-center SR and understeer per platform, cautious side (angle_profiles.py); a platform shares a row only
   // when its limit stays within 0.90-1.00 of its own model (test_angle_profiles.py)
-  {.slip_factor = -0.000782, .steer_ratio = 16.28, .wheelbase = 2.66},  // 1: HONDA_CRV_5G; ACURA_RDX_3G, HONDA_INSIGHT
+  {.slip_factor = -0.000782, .steer_ratio = 16.28, .wheelbase = 2.66},  // 1: HONDA_CRV_5G; HONDA_INSIGHT
   {.slip_factor = -0.000448, .steer_ratio = 14.99, .wheelbase = 2.70},  // 2: HONDA_CIVIC (Nidec)
   {.slip_factor = -0.000638, .steer_ratio = 16.0, .wheelbase = 2.70},   // 3: HONDA_CIVIC_BOSCH
   {.slip_factor = -0.00035, .steer_ratio = 17.81, .wheelbase = 3.00},   // 4: HONDA_ODYSSEY
@@ -256,6 +278,7 @@ static const AngleSteeringParams HONDA_ANGLE_VM_PARAMS[] = {
   {.slip_factor = -0.000973, .steer_ratio = 17.0, .wheelbase = 2.53},   // 7: HONDA_FIT
   {.slip_factor = -0.0008, .steer_ratio = 16.40, .wheelbase = 2.83},    // 8: HONDA_ACCORD (TVA angle build 0x15)
   {.slip_factor = -0.0006125, .steer_ratio = 15.435, .wheelbase = 2.78},  // 9: HONDA_ACCORD_9G (T2F EPS, declared: no CAN diagnostics)
+  {.slip_factor = -0.00077, .steer_ratio = 16.79, .wheelbase = 2.75},    // 10: ACURA_RDX_3G (TJB carry build: angle from 0x18F)
 };
 #define HONDA_ANGLE_VM_PROFILES (sizeof(HONDA_ANGLE_VM_PARAMS) / sizeof(HONDA_ANGLE_VM_PARAMS[0]))
 
@@ -377,8 +400,7 @@ static void honda_angle_tva_sample(const CANPacket_t *msg) {
 }
 
 // a rack-linear sample (0x6A2 bytes 0-1): the first one latches linear mode and restarts the window with linear samples only
-static void honda_angle_linear_sample(const CANPacket_t *msg) {
-  const int lin = to_signed((msg->data[0] << 8) | msg->data[1], 16);
+static void honda_angle_linear_sample_value(int lin) {
   if (!honda_angle_linear) {
     honda_angle_linear = true;
     for (int i = 0; i < 6; i++) {
@@ -391,12 +413,71 @@ static void honda_angle_linear_sample(const CANPacket_t *msg) {
   honda_angle_meas_ts = microsecond_timer_get();
 }
 
+static void honda_angle_linear_sample(const CANPacket_t *msg) {
+  honda_angle_linear_sample_value(to_signed((msg->data[0] << 8) | msg->data[1], 16));
+}
+
+// the RDX rack's ratio map: |0x156| raw (0.1 deg) -> |linear| raw (0.1 deg), odd-symmetric, the last segment extends
+static int honda_angle_carry_g(int raw156) {
+  static const int BP[42] = {0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1100, 1200, 1300, 1400, 1500, 1600, 1700, 1800,
+                             1900, 2000, 2100, 2200, 2300, 2400, 2500, 2600, 2700, 2800, 2900, 3000, 3100, 3200, 3300, 3400, 3500,
+                             3600, 3700, 3800, 3900, 4080, 4100};
+  static const int LIN[42] = {0, 99, 196, 293, 392, 493, 596, 704, 816, 933, 1052, 1173, 1294, 1415, 1534, 1651, 1767, 1881, 1995,
+                              2109, 2223, 2339, 2456, 2574, 2693, 2814, 2936, 3059, 3181, 3302, 3423, 3543, 3661, 3778, 3894, 4008,
+                              4123, 4238, 4353, 4470, 4687, 4712};
+  const int a = (raw156 < 0) ? -raw156 : raw156;
+  int i = 1;
+  while ((i < 41) && (a > BP[i])) {
+    i++;
+  }
+  const int g = LIN[i - 1] + (((LIN[i] - LIN[i - 1]) * (a - BP[i - 1])) / (BP[i] - BP[i - 1]));
+  return (raw156 < 0) ? -g : g;
+}
+
+// the theta with low byte p nearest to G(0x156)
+static int honda_angle_carry_resolve(int p, int raw156) {
+  const int g = honda_angle_carry_g(raw156);
+  const int g_lo = ((g % 256) + 256) % 256;   // the two's-complement low byte of g, in 0..255
+  return g + (((p - g_lo) + 384) % 256) - 128;
+}
+
+// carry profile: one 0x18F (an RX check: checksum, counter and rate already verified)
+static void honda_angle_carry_sample(const CANPacket_t *msg) {
+  const bool marker = GET_BIT(msg, 55U);
+  const bool s156_fresh = honda_angle_carry_s156_seen &&
+                          ((microsecond_timer_get() - honda_angle_carry_s156_ts) <= HONDA_ANGLE_CARRY_S156_AGE_US);
+  if (marker && s156_fresh) {
+    const uint32_t p = ((((uint32_t)msg->data[6] >> 6U) & 1U) << 7U) | (((uint32_t)msg->data[5] >> 4U) << 3U) |
+                       ((uint32_t)msg->data[4] & 7U);   // P7 byte6 b6, P6..3 byte5 b7..4, P2..0 byte4 b2..0
+    const int theta = honda_angle_carry_resolve((int)p, honda_angle_carry_s156);
+    const int jump = theta - honda_angle_carry_prev;
+    if (honda_angle_carry_prev_ok && ((jump > HONDA_ANGLE_CARRY_JUMP_MAX) || (jump < -HONDA_ANGLE_CARRY_JUMP_MAX))) {
+      honda_angle_carry_prev_ok = false;   // a resolution slip: no sample, re-resolve from 0x156 next frame
+    } else {
+      honda_angle_carry_prev = theta;
+      honda_angle_carry_prev_ok = true;
+      honda_angle_linear_sample_value(theta);
+    }
+  } else {
+    honda_angle_carry_prev_ok = false;
+  }
+}
+
 static void honda_angle_rx(const CANPacket_t *msg, unsigned int pt_bus) {
   if (honda_angle_mode && (msg->bus == pt_bus)) {
     if (msg->addr == 0x158U) {
       UPDATE_VEHICLE_SPEED(((msg->data[0] << 8) | msg->data[1]) * 0.01 / 3.6);  // XMISSION_SPEED, 0.01 kph
     }
-    if ((msg->addr == 0x6A2U) && (honda_angle_profile != 0U) && (honda_angle_profile != HONDA_ANGLE_PROFILE_TVA)) {  // the RX check of a profile: checksum and counter already verified
+    if ((msg->addr == 0x156U) && (honda_angle_profile == HONDA_ANGLE_PROFILE_CARRY)) {  // the carry's high bits: an RX check here
+      honda_angle_carry_s156 = to_signed((msg->data[0] << 8) | msg->data[1], 16);
+      honda_angle_carry_s156_ts = microsecond_timer_get();
+      honda_angle_carry_s156_seen = true;
+    }
+    if ((msg->addr == 0x18FU) && (honda_angle_profile == HONDA_ANGLE_PROFILE_CARRY)) {
+      honda_angle_carry_sample(msg);
+    }
+    if ((msg->addr == 0x6A2U) && (honda_angle_profile != 0U) && (honda_angle_profile != HONDA_ANGLE_PROFILE_TVA) &&
+        (honda_angle_profile != HONDA_ANGLE_PROFILE_CARRY)) {  // the RX check of a profile: checksum and counter already verified
       honda_angle_linear_sample(msg);
     }
     if ((msg->addr == 0x14AU) && (honda_angle_profile == HONDA_ANGLE_PROFILE_TVA)) {  // the gateway profile's RX check
@@ -414,7 +495,8 @@ static void honda_angle_rx(const CANPacket_t *msg, unsigned int pt_bus) {
 // hook; it can only latch linear mode and feed the measured angle, never satisfy a required check.
 static void honda_angle_optional_rx(const CANPacket_t *msg) {
   if (honda_angle_mode && (msg->bus == honda_get_pt_bus())) {
-    if ((msg->addr == 0x6A2U) && (GET_LEN(msg) == 8U) && (honda_compute_checksum(msg) == honda_get_checksum(msg))) {
+    if ((msg->addr == 0x6A2U) && (honda_angle_profile != HONDA_ANGLE_PROFILE_CARRY) && (GET_LEN(msg) == 8U) &&
+        (honda_compute_checksum(msg) == honda_get_checksum(msg))) {
       const int counter = (int)honda_get_counter(msg);
       const bool in_sequence = (honda_angle_linear_counter < 0) || (counter == ((honda_angle_linear_counter + 1) & 3));
       honda_angle_linear_counter = counter;
@@ -1007,7 +1089,18 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
       {.msg = {{0x14A, 0, 8, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
       {.msg = {{0x14A, 1, 8, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
     };
-    honda_rx_workspace[ret.rx_checks_len] = (honda_angle_profile == HONDA_ANGLE_PROFILE_TVA) ? tva_source[honda_get_pt_bus()] : angle_source[honda_get_pt_bus()];
+    // the carry profile: 0x156 STEERING_SENSORS (the high bits) here; 0x18F (the low byte) after stock AOL below
+    static const RxCheck carry_s156[] = {
+      {.msg = {{0x156, 0, 6, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
+      {.msg = {{0x156, 1, 6, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
+    };
+    if (honda_angle_profile == HONDA_ANGLE_PROFILE_TVA) {
+      honda_rx_workspace[ret.rx_checks_len] = tva_source[honda_get_pt_bus()];
+    } else if (honda_angle_profile == HONDA_ANGLE_PROFILE_CARRY) {
+      honda_rx_workspace[ret.rx_checks_len] = carry_s156[honda_get_pt_bus()];
+    } else {
+      honda_rx_workspace[ret.rx_checks_len] = angle_source[honda_get_pt_bus()];
+    }
     ret.rx_checks_len++;
   }
 
@@ -1038,6 +1131,17 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
     ret.tx_msgs_len = 0;
   }
   ret = honda_stock_aol_configure(param, false, false, honda_get_pt_bus(), honda_angle_mode, ret);
+  // the carry profile's low byte rides on 0x18F STEER_STATUS (7 bytes on Bosch). Stock AOL already checks 0x18F (its EPS
+  // check, which admits the 7-byte frame); a second check on the same address would never be fed, so add one only without it.
+  if (honda_angle_mode && (honda_angle_profile == HONDA_ANGLE_PROFILE_CARRY) && (honda_stock_aol_eps_check() == NULL) &&
+      (ret.rx_checks_len < (int)HONDA_RX_WORKSPACE_LEN) && (ret.rx_checks == honda_rx_workspace)) {
+    static const RxCheck carry_source[] = {
+      {.msg = {{0x18F, 0, 7, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
+      {.msg = {{0x18F, 1, 7, 100U, .max_counter = 3U, .ignore_quality_flag = true}, {0}, {0}}},
+    };
+    honda_rx_workspace[ret.rx_checks_len] = carry_source[honda_get_pt_bus()];
+    ret.rx_checks_len++;
+  }
   return ret;
 }
 

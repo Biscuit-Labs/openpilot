@@ -45,7 +45,7 @@ class OwnGeometry:
 # and at most 10 % less authority (openpilot asks for <= 3.0 m/s^2, panda allows 3.6). Rows are scarce (4 bits, 15 rows),
 # so platforms share rows where that holds (test_angle_profiles.py checks it). The orchestrator allocates the indices.
 PANDA_ROWS: dict[int, AngleProfile] = {
-  1: AngleProfile(1, -0.000782, 16.28, 2.66),     # HONDA_CRV_5G's own; also ACURA_RDX_3G (0.94-1.00), HONDA_INSIGHT (0.91-1.00)
+  1: AngleProfile(1, -0.000782, 16.28, 2.66),     # HONDA_CRV_5G's own; also HONDA_INSIGHT (0.91-1.00)
   2: AngleProfile(2, -0.000448, 14.99, 2.70),     # HONDA_CIVIC (Nidec)'s own
   3: AngleProfile(3, -0.000638, 16.0, 2.70),      # HONDA_CIVIC_BOSCH's own
   4: AngleProfile(4, -0.00035, 17.81, 3.00),      # HONDA_ODYSSEY's own (one public route)
@@ -54,6 +54,9 @@ PANDA_ROWS: dict[int, AngleProfile] = {
   7: AngleProfile(7, -0.000973, 17.0, 2.53),      # HONDA_FIT's own (one public route, no highway)
   8: AngleProfile(8, -0.0008, 16.40, 2.83),       # HONDA_ACCORD's own (TVA angle build 0x15's clamp model)
   9: AngleProfile(9, -0.0006125, 15.435, 2.78),   # HONDA_ACCORD_9G's own (T2F EPS; slip = calc_slip_factor, K_us pending)
+  # ACURA_RDX_3G's own. Its own row (not row 1) because panda reads this row's measured angle from the 0x18F carry
+  # (honda.h HONDA_ANGLE_PROFILE_CARRY, meps/carry_18f.py): the RDX gateway drops 0x6A2
+  10: AngleProfile(10, -0.00077, 16.79, 2.75),
 }
 
 # MEASURED (owner 11-23): on-center SR and understeer K_us from each platform's routes, in the EPS's linear unit
@@ -82,8 +85,8 @@ OWN_GEOMETRY: dict[str, OwnGeometry] = {
 }
 
 CAR_ROWS: dict[str, int] = {
-  CAR.ACURA_RDX_3G: 1,
-  CAR.ACURA_RDX_3G_MMR: 1,
+  CAR.ACURA_RDX_3G: 10,
+  CAR.ACURA_RDX_3G_MMR: 10,
   CAR.HONDA_CRV_5G: 1,
   CAR.HONDA_INSIGHT: 1,
   CAR.HONDA_CIVIC: 2,

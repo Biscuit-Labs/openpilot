@@ -37,7 +37,8 @@ class CarState(CarStateBase):
     # angle mode on a switch-capable EPS; a profile car (angle_profiles.py) is linear from the start
     # a gateway car (meps/stock_status.py) has no 0x6A2: its linear angle is the firmware map inverted from 0x14A
     self.linear_angle = LinearAngle(self.eps_cal_status.angle, required=angle_profile(CP) is not None,
-                                    from_14a=self.eps_cal_status.stock)
+                                    from_14a=self.eps_cal_status.stock and not self.eps_cal_status.carry,
+                                    from_carry=self.eps_cal_status.carry)
     self.published_angle_deg = 0.0
 
     if CP.transmissionType != TransmissionType.manual:

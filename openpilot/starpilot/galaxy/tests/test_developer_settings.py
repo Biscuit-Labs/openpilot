@@ -158,7 +158,7 @@ class DeveloperSettingsTest(unittest.TestCase):
         self.params.put_bool("DeveloperOptionsUnlocked", unlocked)
         rows = self.owner.snapshot().rows
         listing = " ".join(f"{row.key} {row.label} {row.value} {row.reason}" for row in rows)
-        for needle in ("Testing Mode", "DmTestingMode", "DeveloperOptionsUnlocked"):
+        for needle in ("Testing Mode", "DmSilentMode", "DeveloperOptionsUnlocked"):
           self.assertNotIn(needle, listing)
 
   def test_starport_stay_on_wifi_toggle(self):

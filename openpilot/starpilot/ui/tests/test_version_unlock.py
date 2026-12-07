@@ -174,7 +174,7 @@ def test_testing_mode_row_is_absent_when_locked_and_last_when_unlocked(monkeypat
   monkeypatch.setattr(gui_app, 'texture', lambda *a, **k: NS(width=0, height=0))
   from openpilot.common.params import Params
   Params().put_bool("DeveloperOptionsUnlocked", False, block=True)  # the stub params dir is shared between tests
-  Params().put_bool("DmTestingMode", False, block=True)
+  Params().put_bool("DmSilentMode", False, block=True)
   from openpilot.selfdrive.ui.layouts.settings.developer import DeveloperLayout
   layout = DeveloperLayout()
   visible = [item for item in layout._scroller._items if item.is_visible]
@@ -188,7 +188,7 @@ def test_testing_mode_row_is_absent_when_locked_and_last_when_unlocked(monkeypat
   assert layout._testing_mode_toggle.title == tr("Testing Mode")
   assert layout._testing_mode_toggle.description == tr("Testing Mode - off-road use only")
   layout._on_testing_mode(True)
-  assert layout._params.get_bool("DmTestingMode") is True
+  assert layout._params.get_bool("DmSilentMode") is True
 
 
 class TestCompactUnlock(unittest.TestCase):
@@ -199,7 +199,7 @@ class TestCompactUnlock(unittest.TestCase):
     self.addCleanup(directory.cleanup)
     self.params = Params(directory.name)
     self.params.put_bool("DeveloperOptionsUnlocked", False, block=True)
-    self.params.put_bool("DmTestingMode", False, block=True)
+    self.params.put_bool("DmSilentMode", False, block=True)
     self.ui = NS(params=self.params, CP=None, is_release=False, is_offroad=lambda: True,
                  add_offroad_transition_callback=Mock(), update_params=Mock())
     self.enterContext(patch.object(software_mici, "ui_state", self.ui))
@@ -280,13 +280,13 @@ class TestCompactUnlock(unittest.TestCase):
     panel = developer_mici.DeveloperLayoutMici()
     self.assertFalse(panel._testing_mode_toggle.is_visible)
     self.assertEqual(panel._testing_mode_toggle.text, "Testing Mode")
-    self.assertEqual(panel._testing_mode_toggle.param, "DmTestingMode")
+    self.assertEqual(panel._testing_mode_toggle.param, "DmSilentMode")
     self.assertEqual(panel._scroller.items[-1], panel._testing_mode_toggle)
     self.params.put_bool("DeveloperOptionsUnlocked", True, block=True)
     panel._refresh_testing_mode()
     self.assertTrue(panel._testing_mode_toggle.is_visible)
     panel._testing_mode_toggle._handle_mouse_release(MousePos(0, 0))
-    self.assertTrue(self.params.get_bool("DmTestingMode"))
+    self.assertTrue(self.params.get_bool("DmSilentMode"))
     self.params.put_bool("DeveloperOptionsUnlocked", False, block=True)
     panel._refresh_testing_mode()
     self.assertFalse(panel._testing_mode_toggle.is_visible)

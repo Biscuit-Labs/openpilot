@@ -10,8 +10,13 @@ stale 0x6A2 after that is a temporary steering fault, never a silent switch back
 Gateway car (meps/stock_status.py STOCK_FRAME_CARS, the TVA Accord): 0x6A2 never reaches openpilot. The linear angle is
 the firmware map inverted from 0x14A STEERING_SENSORS (meps/tva_angle.py, the same procedure panda runs), valid only
 while all three STEER_SENSOR_STATUS bits read 1 (the frame REF_LATCHED rises on the EPS), fresh by 0x14A's own timestamps.
-No gross check (the angle is a function of the published one)."""
-from opendbc.car.honda.meps import tva_angle
+No gross check (the angle is a function of the published one).
+
+RDX (meps/stock_status.py CARRY_CARS, the TJB carry build): 0x6A2 never reaches openpilot either. The EPS carries the low
+byte of the 0x6A2 LINEAR_ANGLE word in every 0x18F STEER_STATUS (100 Hz), the high bits come from 0x156 through the rack's
+measured ratio map (meps/carry_18f.py). A carry frame is only sent with the EPS reference latched, so there is no separate
+not-aligned state; no gross check (the angle is resolved from the published one, within 12.8 deg of it by construction)."""
+from opendbc.car.honda.meps import carry_18f, tva_angle
 from opendbc.car.honda.meps.protocol import LINEAR_ANGLE_BUILDS
 
 MSG = "EPS_LINEAR_ANGLE"
@@ -37,10 +42,12 @@ GROSS_REL = 0.25
 class LinearAngle:
   """required: a profile car (angle_profiles.py), linear from the start: until the first valid 0x6A2 it never steers,
   whatever build 0x6A4 reports (panda: 0x6A2 is its RX check)."""
-  def __init__(self, enabled: bool, required: bool = False, from_14a: bool = False):
+  def __init__(self, enabled: bool, required: bool = False, from_14a: bool = False, from_carry: bool = False):
     self.enabled = enabled
-    self.required = enabled and (required or from_14a)
+    self.required = enabled and (required or from_14a or from_carry)
     self.from_14a = enabled and from_14a   # gateway car: the linear angle from 0x14A, never 0x6A2
+    self.from_carry = enabled and from_carry and not from_14a   # RDX carry build: the linear angle from 0x18F pairs
+    self.carry = carry_18f.Carry18F()
     self.latched = False
     self.angle_deg = 0.0        # rack-linear angle (carState sign: left positive)
     self.published_deg = 0.0    # the 0x14A angle of the same pass
@@ -74,6 +81,8 @@ class LinearAngle:
     self.build_id = build_id
     if self.from_14a:
       return self._update_14a(cp)
+    if self.from_carry:
+      return self._update_carry(cp)
     ts = cp.ts_nanos[MSG]["COUNTER"]
     if ts and ts != self.last_ts:
       self.last_ts, self.frames_since, self.latched = ts, 0, True
@@ -117,4 +126,19 @@ class LinearAngle:
       return "linear_angle_lost"
     if not self.ref_latched:
       return "linear_angle_not_aligned"   # 0x14A not valid yet (EEPROM neutral not restored) or the invalid angle
+    return ""
+
+  def _update_carry(self, cp) -> str:
+    # 0x156 raw (0.1 deg, same sign as LINEAR_ANGLE): the latest one, for the high bits of every carry frame of this update
+    self.published_deg = float(cp.vl[MSG_14A]["STEER_ANGLE"])
+    thetas = self.carry.feed_parser(cp, int(round(self.published_deg * carry_18f.RAW_PER_DEG)))
+    if thetas:
+      self.frames_since, self.latched, self.ref_latched = 0, True, True
+      self.angle_deg = thetas[-1] / carry_18f.RAW_PER_DEG
+    else:
+      self.frames_since += 1
+    if self.latched and self.frames_since > STALE_FRAMES:
+      return "linear_angle_lost"   # carry gone: angle mode left, reference not latched, or frames lost
+    if not self.latched:
+      return "no_linear_angle"     # no carry yet: not the carry build, angle mode not reached the EPS, or stripped
     return ""

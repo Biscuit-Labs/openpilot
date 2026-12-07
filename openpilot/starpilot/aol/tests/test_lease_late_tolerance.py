@@ -13,7 +13,7 @@ from openpilot.selfdrive.selfdrived import selfdrived as sd_mod
 from openpilot.selfdrive.selfdrived.events import EVENTS, ET, Events
 from openpilot.selfdrive.selfdrived.selfdrived import AOL_LEASE_LATE_TOLERANCE_NS, SelfdriveD
 from openpilot.starpilot.aol.runtime import AxisDecision
-from cereal import log
+from openpilot.cereal import log
 from opendbc.car.structs import car
 
 EventName = log.OnroadEvent.EventName

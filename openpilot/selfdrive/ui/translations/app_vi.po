@@ -646,8 +646,8 @@ msgid "Upgrade Now"
 msgstr "Nâng cấp ngay"
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
-msgid "Upload data from the cabin camera and help improve the driver monitoring algorithm."
-msgstr "Tải lên dữ liệu camera trong cabin để giúp cải thiện thuật toán giám sát người lái."
+msgid "Record the cabin camera with your drives and upload the data to help improve the driver monitoring algorithm."
+msgstr "Ghi hình camera trong cabin cùng các chuyến đi và tải dữ liệu lên để giúp cải thiện thuật toán giám sát người lái."
 
 #: openpilot/selfdrive/ui/layouts/settings/toggles.py
 msgid "Use Metric System"
@@ -3408,8 +3408,8 @@ msgid "Chooses the braking response used by personalities set to Selected Profil
 msgstr "Chọn phản hồi phanh cho phong cách đặt thành Cấu hình đã chọn."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
-msgid "Chooses the camera view shown on the driving screen."
-msgstr "Chọn góc nhìn camera hiển thị trên màn hình lái."
+msgid "Chooses the camera shown on the driving screen. Auto uses the wide camera below about 11 mph and the standard camera above about 22 mph in Experimental Mode, and the standard camera otherwise."
+msgstr "Chọn camera hiển thị trên màn hình lái xe. Auto dùng camera góc rộng dưới khoảng 11 mph và camera tiêu chuẩn trên khoảng 22 mph ở chế độ Experimental, còn lại dùng camera tiêu chuẩn."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
 msgid "Chooses the first source checked for a fresh speed limit."
@@ -4909,8 +4909,8 @@ msgid "Enables saved following and jerk settings, plus preserved legacy curves. 
 msgstr "Bật khoảng cách theo xe và độ giật đã lưu, cùng các đường cong cũ được giữ lại. Lựa chọn tăng/giảm tốc mới áp dụng độc lập."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
-msgid "Enables visual spot-monitor warnings for the configured camera regions when qualified camera observations are available."
-msgstr "Bật cảnh báo giám sát điểm mù bằng hình ảnh cho vùng camera đã cấu hình khi có quan sát camera đủ điều kiện."
+msgid "Watches the configured window regions of the cabin camera for vehicles while in Drive. A detection is shown only through the blind-spot camera preview, when its blind-spot warning option is on."
+msgstr "Theo dõi các vùng cửa sổ đã cấu hình của camera cabin để tìm xe khi đang ở số Drive. Phát hiện chỉ được hiển thị qua bản xem trước camera điểm mù, khi tùy chọn cảnh báo điểm mù của nó đang bật."
 
 #: openpilot/starpilot/galaxy/web/js/starport.js
 msgid "Enabling…"
@@ -10205,8 +10205,8 @@ msgid "Requests Experimental on an open road without a tracked lead vehicle."
 msgstr "Yêu cầu Thử nghiệm trên đường thông thoáng khi không theo dõi xe phía trước."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
-msgid "Requests Experimental when a qualified slower lead is detected."
-msgstr "Yêu cầu Thử nghiệm khi phát hiện xe trước chậm hơn đủ điều kiện."
+msgid "Allows the slower-lead and stopped-lead conditions to request Experimental."
+msgstr "Cho phép các điều kiện xe phía trước chậm hơn và xe phía trước đang dừng yêu cầu Experimental."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
 msgid "Requests Experimental when approaching a slower lead vehicle."
@@ -12088,8 +12088,8 @@ msgid "Shows recognized speed-limit signs on the driving screen."
 msgstr "Hiện biển giới hạn tốc độ nhận diện được trên màn hình lái."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
-msgid "Shows the blind-spot camera preview during a blind-spot warning."
-msgstr "Hiện xem trước camera điểm mù khi có cảnh báo điểm mù."
+msgid "Shows the blind-spot camera preview during a blind-spot warning from the car or a visual spot warning (V-ASM) on that side."
+msgstr "Hiển thị bản xem trước camera điểm mù khi có cảnh báo điểm mù từ xe hoặc cảnh báo trực quan (V-ASM) ở phía đó."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
 msgid "Shows the blind-spot camera preview while a turn signal is on."
@@ -12108,8 +12108,8 @@ msgid "Shows the lead vehicle distance or speed beside its indicator."
 msgstr "Hiện khoảng cách hoặc tốc độ xe phía trước cạnh chỉ báo của nó."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
-msgid "Shows the lead-vehicle indicator on the driving screen."
-msgstr "Hiện chỉ báo xe phía trước trên màn hình lái."
+msgid "Shows the lead-vehicle indicator on the comma 4 driving screen. Lead Info is shown only while it is on."
+msgstr "Hiển thị chỉ báo xe phía trước trên màn hình lái xe của comma 4. Lead Info chỉ hiển thị khi mục này đang bật."
 
 #: openpilot/starpilot/galaxy/setting_descriptions.py
 msgid "Shows when Curve Speed Controller is adjusting speed on the driving screen."
@@ -23517,3 +23517,26 @@ msgstr "Cải thiện cách dừng xe tại đèn giao thông và cho phép tự
 msgid "Enhanced Stops"
 msgstr "Dừng xe nâng cao"
 
+#: openpilot/selfdrive/ui/layouts/settings/device.py
+msgid "Clears the saved camera and steering calibration. openpilot recalibrates on the next drive."
+msgstr "Xóa hiệu chuẩn camera và hệ thống lái đã lưu. openpilot sẽ hiệu chuẩn lại trong chuyến đi tiếp theo."
+
+#: openpilot/selfdrive/ui/layouts/settings/developer.py
+msgid "Adds the public SSH keys of your GitHub account so you can log in to this device over SSH."
+msgstr "Thêm các khóa SSH công khai của tài khoản GitHub của bạn để bạn có thể đăng nhập vào thiết bị này qua SSH."
+
+#: openpilot/selfdrive/ui/layouts/settings/developer.py
+msgid "Lets joystick input steer and drive the car for testing. It replaces the normal controls while on."
+msgstr "Cho phép dùng cần điều khiển để đánh lái và điều khiển xe khi thử nghiệm. Thay thế bộ điều khiển thông thường trong khi bật."
+
+#: openpilot/selfdrive/ui/layouts/settings/developer.py
+msgid "Replaces the speed planner with a scripted series of acceleration and braking test maneuvers. For tuning tests only."
+msgstr "Thay bộ lập kế hoạch tốc độ bằng một chuỗi thao tác thử tăng tốc và phanh được lập trình sẵn. Chỉ dùng cho thử nghiệm tinh chỉnh."
+
+#: openpilot/selfdrive/ui/layouts/settings/developer.py
+msgid "Runs a scripted series of steering test maneuvers once speed and road are steady. For tuning tests only."
+msgstr "Chạy một chuỗi thao tác thử đánh lái được lập trình sẵn khi tốc độ và mặt đường đã ổn định. Chỉ dùng cho thử nghiệm tinh chỉnh."
+
+#: openpilot/selfdrive/ui/layouts/settings/developer.py
+msgid "Shows touch positions and the UI frame rate on the device screen."
+msgstr "Hiển thị vị trí chạm và tốc độ khung hình của giao diện trên màn hình thiết bị."

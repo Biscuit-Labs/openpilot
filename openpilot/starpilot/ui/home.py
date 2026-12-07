@@ -153,7 +153,7 @@ class HomeView:
     self._text(network_labels.get(state.network, "Unknown"), FontRole.NORMAL, 35, 58, 247)
     temperature = "--"
     if state.temperature_c is not None:
-      temperature = f"{state.temperature_c:.0f}°C" if state.metric else f"{state.temperature_c * 1.8 + 32:.0f}°F"
+      temperature = f"{state.temperature_c:.0f}°C"  # always Celsius, whatever the metric setting
     metrics = [("TEMP", temperature, rl.Color(201, 34, 49, 255) if state.temperature_high else rl.WHITE, 338),
                ("VEHICLE" if state.vehicle_online else "NO", "ONLINE" if state.vehicle_online else "PANDA",
                 rl.WHITE if state.vehicle_online else rl.Color(201, 34, 49, 255), 496),

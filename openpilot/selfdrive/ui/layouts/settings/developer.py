@@ -117,7 +117,7 @@ class DeveloperLayout(Widget):
     self._testing_mode_toggle = toggle_item(
       lambda: tr("Testing Mode"),
       description=lambda: tr("Testing Mode - off-road use only"),
-      initial_state=self._params.get_bool("DmTestingMode"),
+      initial_state=self._params.get_bool("DmSilentMode"),
       callback=self._on_testing_mode,
       enabled=ui_state.is_offroad,
     )
@@ -153,7 +153,7 @@ class DeveloperLayout(Widget):
   def _refresh_testing_mode(self):
     # The Testing Mode row is present only while the developer options are unlocked
     self._testing_mode_toggle.set_visible(self._params.get_bool("DeveloperOptionsUnlocked"))
-    self._testing_mode_toggle.action_item.set_state(self._params.get_bool("DmTestingMode"))
+    self._testing_mode_toggle.action_item.set_state(self._params.get_bool("DmSilentMode"))
 
   def _update_toggles(self):
     ui_state.update_params()
@@ -205,7 +205,7 @@ class DeveloperLayout(Widget):
     self._params.put_bool("CellularDisabled", state, block=True)
 
   def _on_testing_mode(self, state: bool):
-    self._params.put_bool("DmTestingMode", state, block=True)
+    self._params.put_bool("DmSilentMode", state, block=True)
 
   def _on_enable_adb(self, state: bool):
     self._params.put_bool("AdbEnabled", state, block=True)

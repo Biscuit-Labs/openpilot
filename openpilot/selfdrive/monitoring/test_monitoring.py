@@ -254,7 +254,7 @@ def test_testing_mode_selects_the_monitoring_timing():
       self.testing = testing
 
     def get_bool(self, key):
-      assert key == "DmTestingMode"
+      assert key == "DmSilentMode"
       return self.testing
 
   stock = monitoring_settings_for(SavedPreference(False))

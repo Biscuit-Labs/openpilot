@@ -122,7 +122,7 @@ class DeveloperLayoutMici(NavScroller):
                                                             "SIM is untouched. Remote access over cellular data is unavailable while this is enabled.")
 
     # Hidden until the developer options are unlocked (five quick taps on the software version info)
-    self._testing_mode_toggle = BigParamControl("Testing Mode", "DmTestingMode",
+    self._testing_mode_toggle = BigParamControl("Testing Mode", "DmSilentMode",
                                                 description="Testing Mode - off-road use only")
     self._testing_mode_toggle.set_visible(ui_state.params.get_bool("DeveloperOptionsUnlocked"))
     self._testing_mode_toggle.set_enabled(lambda: ui_state.is_offroad())
@@ -149,7 +149,7 @@ class DeveloperLayoutMici(NavScroller):
       ("ShowDebugInfo", self._debug_mode_toggle),
       ("NavigationEnabled", self._navigation_toggle),
       ("CellularDisabled", self._cellular_off_toggle),
-      ("DmTestingMode", self._testing_mode_toggle),
+      ("DmSilentMode", self._testing_mode_toggle),
     )
     onroad_blocked_toggles = (self._adb_toggle, self._joystick_toggle)
     release_blocked_toggles = (self._joystick_toggle, self._alpha_long_toggle, self._navigation_toggle)

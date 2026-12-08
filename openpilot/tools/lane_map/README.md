@@ -27,7 +27,10 @@ cloud/build.py                                                # uploads from dev
 
 `starpilot/lane_map` runs `lane_mapd` while parked: each closed segment's rlog becomes a packed extract (the same
 keys as `extract.py`, quantized: about 100 KB per minute) and a preview of its lane lines placed by dead reckoning
-held to GPS (`preview.py`; within a minute the GPS residual is typically 0.3 to 1 m). Two toggles on the Data Uploads
+held to GPS (`preview.py`: per segment a heading, a yaw-rate bias and a linearly drifting offset; the GPS lag is fixed
+at 0.5 s). Against the eight drives' aligned odometry, cut into minutes: 0.7 m lateral (p90 1.9 m), 0.4 m of that is
+shape within the segment, and consecutive segments step by 1.9 m (p90 5.4 m). Fitting the lag per segment had slid
+segments 10-20 m along the road. Two toggles on the Data Uploads
 settings page, both on by default: **Lane Map Plotting** (`LaneMapEnabled`) and **Upload Lane Maps**
 (`LaneMapUpload`, unmetered networks unless Always Allow Uploads is on). Galaxy's **Lane Map** page draws where
 lanes were plotted, the lane lines and road edges from zoom 15, and the shared aligned map downloaded from the host.
@@ -37,7 +40,11 @@ Hosting, deployment and the map build are in [cloud/README.md](cloud/README.md).
 
 - `odometry.py`: 10 Hz trajectory per drive. Heading from the calibrated VSA yaw rate held to GPS bearing; position
   from wheel speed along that heading held to GPS position. GPS is weighted only on the long scale (robust, 3 m and
-  2 deg); the fit also solves the GPS lag, yaw bias, yaw scale and speed scale. Positions are UTM metres.
+  2 deg); the fit also solves the GPS lag, yaw bias, yaw scale and speed scale. Positions are UTM metres. The
+  position solve also carries a correction to the heading (same process noise and bearings), so GPS positions steer
+  the heading too. Without it, heading came from bearings alone: right after a 1 s logging gap a 1 deg error put `0f`
+  17-29 m off its own GPS for over a kilometre, and the alignment had to repair it. The unknowns are interleaved per
+  node so the system is banded: about a minute per drive.
 - `lanes.py`: per camera frame, the ego lane center and width, adjacent lines, road edges, the lane's direction, and
   the ego lane relative to the first lane of its group. Line probabilities collapse for a few seconds while a lane
   change crosses a line, so lane changes are found by relating the tracked runs before and after each gap in the
@@ -51,7 +58,8 @@ Hosting, deployment and the map build are in [cloud/README.md](cloud/README.md).
     window where both cues lock but more than 5 m apart is dropped.
   - opposite direction: along-road shifts the same way, with one drive's profiles reversed and negated. Matching
     includes heading, so a drive that went out and back is matched to the right pass.
-  Slope and curvature priors keep each field GPS-like, and a weak pull to zero puts the map at the drives' mean GPS.
+  Slope and curvature priors keep each field GPS-like, and a pull to zero (5 m per knot) puts the map at the drives'
+  mean GPS.
   Robust least squares, re-matched and re-solved four times; from the second pass, measurements too far from the
   current alignment are gated out (lanes 1 m, edges 3 m, along-road 8 m). Matches where the roads converge faster
   than 10 m/km are rejected (ramps), and the priors do not connect across data gaps. `--holdout` solves without every
@@ -118,13 +126,38 @@ interchange where `0f` joins from a cloverleaf ramp: there nothing but GPS const
   0.3 m (p90 0.9 m) along the road in the same direction, and 0.7 (3.0) / 0.5 (1.0) m in the opposite direction.
   That is the price of not letting a new drive move the map. Re-run the joint solve once in a while.
 
+## Eight drives: adding `10`, `77`, `79`, `7b`, `7c`
+
+36 drive pairs. Several stretches now have three to four drives in the same direction, and `0f`, `14`, `77`, `79`
+each cover some road both ways. Held-out 1 km blocks, median (p90):
+
+| step                                       | lane center   | road edge     | along road    | largest correction |
+|--------------------------------------------|---------------|---------------|---------------|--------------------|
+| as above, eight drives                     | 0.55 (2.06) m | 0.58 (2.26) m | 1.22 (3.69) m | 16.5 m (`0f`)      |
+| odometry: positions steer the heading      | 0.35 (1.29) m | 0.53 (1.59) m | 0.93 (3.30) m | 9.3 m (`10`)       |
+| pull to GPS 15 m -> 5 m per knot           | 0.36 (1.32) m | 0.54 (1.61) m | 0.81 (2.66) m | 4.7 m (`10`)       |
+
+- The 16.5 m was the odometry fault above (`0f` after its gap at km 23.4); the lanes against `10` had found it. With
+  odometry fixed, GPS residuals halved on every drive (2.1-3.1 m to 1.0-1.4 m).
+- The 9.3 m was `10` on a ramp (its km 3.5-5): nothing ties it sideways to another drive there, and a 15 m pull let it
+  drift. At 5 m the held-out scores are as good or better. At 3 m lanes got worse (0.43 m).
+- Lane integers now close around loops. `0f` to `11` is -1, `0f` to `7c` is -1, so `11` to `7c` is 0: the
+  third-drive rule supplies it, and their own edges say +0.23. One pair (`0f:3` / `10:3`, 37 samples, no usable edges)
+  stays unresolved rather than guessed. One (`14:1` / `7b:4`) is held from the alignment: its edges were at 2.8 standard errors,
+  just short of 3. The integers depend on the lane groups, which follow the trajectory. Compare them within a run, not
+  across odometry versions.
+- Route `10` fits a +1.2 % yaw scale; every other drive is within +-0.5 %. Its alignment is unremarkable.
+- Opposite-direction along-road is the weakest measurement: held out 2.1 (5.3) m, and 20 % of windows are false locks
+  that the gate drops.
+
 Open:
-- More drives are still the real confirmation of lane integers. With them, third-drive resolution and its conflict
-  check start to work; on these three drives no group pair needed it.
+- Lane integers on short stretches still rest on 3-4 standard errors. Two more drives over the `0f:6` merge would
+  settle it.
 - Opposite directions are tied along the road only. A lateral tie needs a feature both directions see in the same
   place: a painted center line on undivided roads, or a barrier the model reports reliably.
 - `PATH_LAG` is one value from about 100 opposite-direction windows below 20 m/s per car. Check it at highway speed and
   on other drivers.
+- Unresolved pairs (no edges) need a cue besides the edges, e.g. how many lines each drive sees to either side.
 - `--onto` still compares the new drive with every map drive that overlaps it. Past tens of drives, compare it with
   the map itself (below).
 

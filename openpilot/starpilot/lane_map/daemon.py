@@ -2,7 +2,8 @@
 
 Runs offroad only (the manager stops it at ignition), at low priority, one segment at a time:
   1. LaneMapEnabled: the newest closed segment with an rlog and no extract yet is read once into a packed extract
-     (extract.py) and a GPS-placed preview (preview.py), both in store.root().
+     (extract.py) and a GPS-placed preview (preview.py), both in store.root(). With nothing new, previews made by
+     an older preview.VERSION are redrawn from their extract, newest first (the rlog may be gone by then).
   2. LaneMapUpload: extracts not yet accepted by the lane-map host are uploaded, newest first, on unmetered networks
      (or any network with AlwaysAllowUploads), and the host's aligned map is fetched for the area this device drove.
 Progress goes to the LaneMapStatus param for Galaxy.
@@ -10,6 +11,7 @@ Progress goes to the LaneMapStatus param for Galaxy.
 import io
 import json
 import os
+import re
 import time
 import traceback
 
@@ -17,8 +19,8 @@ import numpy as np
 
 from openpilot.common.hardware.hw import Paths
 from openpilot.starpilot.lane_map import store
-from openpilot.starpilot.lane_map.extract import extract_events, pack, read_events
-from openpilot.starpilot.lane_map.preview import NotPlaceable, preview
+from openpilot.starpilot.lane_map.extract import extract_events, pack, read_events, unpack
+from openpilot.starpilot.lane_map.preview import VERSION, NotPlaceable, preview
 
 RLOG_NAMES = ('rlog.zst', 'rlog', 'rlog.bz2')
 SETTLE_S = 30            # a segment directory untouched this long, without a lock, is closed
@@ -91,6 +93,37 @@ def process(name: str, rlog: str) -> str:
   return 'plotted'
 
 
+def preview_version(name: str) -> int:
+  """The preview's 'v', read from its first bytes ('v' is the first key written), so a scan stays cheap."""
+  try:
+    with open(store.path('preview', name + '.json'), 'rb') as f:
+      head = f.read(32).decode('ascii', 'replace')
+  except OSError:
+    return VERSION
+  m = re.match(r'\{"v":(\d+)[,}]', head)
+  return int(m.group(1)) if m else 0
+
+
+def replot(name: str) -> str:
+  """Redraw one segment's preview from its stored extract. Returns 'replotted' or the reason it was not."""
+  try:
+    with np.load(store.path('extracts', name + '.npz')) as z:
+      data = unpack(z)
+  except OSError:
+    return 'no extract'
+  try:
+    p = preview(data, name)
+  except NotPlaceable as e:
+    store.mark('skipped', name, str(e))
+    try:
+      os.unlink(store.path('preview', name + '.json'))
+    except OSError:
+      pass
+    return str(e)
+  store.write_atomic(store.path('preview', name + '.json'), json.dumps(p, separators=(',', ':')).encode())
+  return 'replotted'
+
+
 def area() -> list[float] | None:
   boxes = []
   for n in store.names('preview', '.json'):
@@ -119,6 +152,7 @@ class LaneMapd:
     self.upload_failures = 0
     self.map_sync_at = 0.0
     self.status = {'state': 'starting', 'last_error': None, 'host': None}
+    self.stale: list[str] | None = None  # previews to redraw, newest last; found on first use
 
   # ---- conditions
   def network_ok(self) -> bool:
@@ -168,6 +202,26 @@ class LaneMapd:
         cloudlog.exception('lane_mapd: plotting failed')
         result = 'error'
       cloudlog.event('lane_mapd_segment', segment=name, result=result)
+      self.status.pop('current', None)
+      return True
+    return False
+
+  def replot_one(self) -> bool:
+    if self.stale is None:
+      self.stale = sorted((n for n in store.names('preview', '.json') if preview_version(n) < VERSION), key=store.segment_key)
+    while self.stale:
+      name = self.stale.pop()
+      if not os.path.isfile(store.path('extracts', name + '.npz')):
+        continue  # extract dropped by the budget: the old preview stays
+      self.status['state'] = 'replotting'
+      self.status['current'] = name
+      self.publish()
+      try:
+        result = replot(name)
+      except Exception as e:
+        cloudlog.exception('lane_mapd: replotting failed')
+        result = f'error: {type(e).__name__}'
+      cloudlog.event('lane_mapd_replot', segment=name, result=result)
       self.status.pop('current', None)
       return True
     return False
@@ -229,6 +283,7 @@ class LaneMapd:
       'upload': self.params.get_bool('LaneMapUpload'),
       'plotted': len(previews), 'skipped': len(store.names('skipped')),
       'upload_pending': len(extracts - uploaded), 'uploaded': len(uploaded),
+      'replot_pending': len(self.stale or ()),
       'updated': int(time.time()),  # noqa: TID251  shown as a date
     })
     try:
@@ -240,7 +295,7 @@ class LaneMapd:
     """One unit of work; False when idle."""
     worked = False
     if self.params.get_bool('LaneMapEnabled'):
-      worked = self.plot_one()
+      worked = self.plot_one() or self.replot_one()
     if not worked and self.params.get_bool('LaneMapUpload'):
       worked = self.upload_one()
       if not worked:

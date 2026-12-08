@@ -58,7 +58,8 @@ GATE_ALONG = 8.0       # m, a grade/curvature lock further off is a false one (t
 MAX_LATERAL_RATE = 0.010  # m/m: raw lateral offset between drives changing faster than this over SLOPE_SPAN means
                           # the roads converge or diverge (a ramp), which no position error between drives explains
 SLOPE_SPAN = 300.0     # m
-SIG_PRIOR = 15.0       # m, each knot's pull to zero (GPS); tighter drags blind stretches back to raw GPS
+SIG_PRIOR = 5.0        # m, each knot's pull to zero (GPS). Odometry now follows GPS to ~1 m; at 15 m a drive tied to no other
+                       # drive sideways (route 10 on a ramp) drifted 9 m; 5 m held-out scored best, 3 m hurt lanes
 HUBER_K = 2.0
 MATCH_DIST = 30.0      # m, how far apart (after the current correction) two drives can be and still be matched
 OPP_MATCH_DIST = 50.0  # m, the same for opposite directions: a divided highway's carriageways are 15-35 m apart

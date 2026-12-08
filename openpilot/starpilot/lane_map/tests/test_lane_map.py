@@ -9,19 +9,22 @@ import pytest
 from openpilot.starpilot.lane_map import store
 from openpilot.starpilot.lane_map.extract import arrays, concat, pack, unpack
 from openpilot.starpilot.lane_map.geometry import latlon_to_enu, split_runs
-from openpilot.starpilot.lane_map.preview import NotPlaceable, preview
+from openpilot.starpilot.lane_map.preview import GPS_LAG, NotPlaceable, place, preview
 
 LAT0, LON0 = 41.5, -81.4
 
 
-def synthetic(heading_deg=30.0, speed=20.0, seconds=60.0, t0=1000.0, gps_noise=2.0, lane_offsets=(-5.4, -1.8, 1.8, 5.4)):
-  """A straight drive at constant speed, with GPS noise and lane lines at fixed offsets from the car."""
+def synthetic(heading_deg=30.0, speed=20.0, seconds=60.0, t0=1000.0, gps_noise=2.0, lane_offsets=(-5.4, -1.8, 1.8, 5.4),
+              yaw_bias_dps=0.0, gps_lag=0.0):
+  """A straight drive at constant speed, with GPS noise and lane lines at fixed offsets from the car. The yaw rate
+  reads yaw_bias_dps on the straight road, and each GPS fix is logged gps_lag seconds after the position it gives."""
   rng = np.random.default_rng(0)
   psi = math.radians(heading_deg)
-  cs = [(t, speed, speed, 0.0, 0.0, 0.0, 0, 0, 0) for t in t0 + np.arange(0, seconds, 0.01)]
+  yaw = math.radians(yaw_bias_dps)
+  cs = [(t, speed, speed, 0.0, yaw, 0.0, 0, 0, 0) for t in t0 + np.arange(0, seconds, 0.01)]
   gps = []
   for t in t0 + np.arange(0, seconds, 1.0):
-    d = speed * (t - t0)
+    d = speed * (t - t0 - gps_lag)
     e, n = d * math.cos(psi) + rng.normal(0, gps_noise), d * math.sin(psi) + rng.normal(0, gps_noise)
     lat = LAT0 + math.degrees(n / 6378137.0)
     lon = LON0 + math.degrees(e / (6378137.0 * math.cos(math.radians(LAT0))))
@@ -81,6 +84,20 @@ def test_preview_places_lines_at_their_offsets_despite_gps_noise():
   assert np.allclose(side, 1.8, atol=0.12)  # coordinates are rounded to 1e-6 deg (~0.1 m)
   assert abs(np.median(side) - 1.8) < 0.03
   assert 1.1 < p['km'] < 1.3
+
+
+def test_preview_fits_yaw_bias_and_holds_the_gps_lag():
+  # a biased yaw rate would bend the path by metres over a minute; a fitted lag would slide it along the road
+  d = synthetic(yaw_bias_dps=0.05, gps_lag=GPS_LAG, gps_noise=0.3)
+  pose = place(d)
+  assert abs(math.degrees(pose['yaw_bias']) - 0.05) <= 0.011
+  ref_e, ref_n = latlon_to_enu(*pose['ref'][:1], *pose['ref'][1:], LAT0, LON0)
+  xy = pose['xy'] + np.r_[ref_e, ref_n]
+  psi = math.radians(30.0)
+  along = xy @ np.array([math.cos(psi), math.sin(psi)]) - 20.0 * (d['mv_t'] - 1000.0)
+  across = xy @ np.array([math.sin(psi), -math.cos(psi)])
+  assert np.abs(across).max() < 0.5
+  assert np.abs(along).max() < 0.5
 
 
 def test_preview_needs_a_moving_gps():
@@ -154,6 +171,28 @@ def test_daemon_plots_new_segments_then_idles(tmp_path, monkeypatch):
   (logs / '0000000a--0123456789--3' / 'rlog.zst').write_bytes(b'')
   os.utime(logs / '0000000a--0123456789--3', (1e9, 1e9))
   assert not d.step()  # plotting off: nothing new
+
+
+def test_daemon_redraws_old_previews_from_their_extracts(tmp_path, monkeypatch):
+  from openpilot.starpilot.lane_map import daemon
+  from openpilot.starpilot.lane_map.preview import VERSION
+  monkeypatch.setenv('LANE_MAP_ROOT', str(tmp_path / 'lane_map'))
+  old, gone, current = (f'0000000a--0123456789--{n}' for n in range(3))
+  buf = io.BytesIO()
+  np.savez_compressed(buf, **pack(synthetic()))
+  store.write_atomic(store.path('extracts', old + '.npz'), buf.getvalue())
+  store.write_atomic(store.path('preview', old + '.json'), b'{"v":1,"segment":"old","features":[]}')
+  store.write_atomic(store.path('preview', gone + '.json'), b'{"v":1,"segment":"gone","features":[]}')  # no extract
+  store.write_atomic(store.path('preview', current + '.json'), json.dumps({'v': VERSION, 'features': []}).encode())
+  params = FakeParams(LaneMapEnabled=True, LaneMapUpload=False)
+  d = daemon.LaneMapd(params=params, log_root=str(tmp_path / 'realdata'))
+  assert d.step()
+  assert not d.step()
+  redrawn = store.read_preview(old)
+  assert redrawn['v'] == VERSION and redrawn['features']
+  assert store.read_preview(gone)['v'] == 1
+  assert store.read_preview(current) == {'v': VERSION, 'features': []}
+  assert params.values['LaneMapStatus']['replot_pending'] == 0
 
 
 def test_daemon_waits_for_a_host_before_uploading(tmp_path, monkeypatch):

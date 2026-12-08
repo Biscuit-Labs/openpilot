@@ -83,6 +83,36 @@ class AngleComboBase(unittest.TestCase):
     dat[6] |= honda_checksum(0x18F, None, dat)
     return self.rx_raw(0x18F, self.PT_BUS, dat)
 
+  def eps_status(self, status, length=7):
+    # one 0x18F STEER_STATUS: 7 bytes (status = byte 4 high nibble; the carry car keeps its marker and low byte) or the
+    # 6-byte frame (status = byte 4 low nibble)
+    self.c18 = (self.c18 + 1) & 3
+    if length == 6:
+      dat = bytearray([0, 0, 0, 0, status, self.c18 << 4])
+    else:
+      p = (self.last_raw & 0xFF) if CAR_ROWS[self.car] == ANGLE_PROFILE_CARRY else 0
+      marker = (0x80 | (((p >> 7) & 1) << 6)) if CAR_ROWS[self.car] == ANGLE_PROFILE_CARRY else 0
+      dat = bytearray([0, 0, 0, 0, (status << 4) | (p & 7), ((p >> 3) & 0xF) << 4, marker | (self.c18 << 4)])
+    dat[-1] |= honda_checksum(0x18F, None, dat)
+    return self.rx_raw(0x18F, self.PT_BUS, dat)
+
+  def check_hard_press_latch(self, length=7, v_ms=10.):
+    self.start(v_ms)
+    self.assertTrue(self.angle(0))
+    self.eps_status(4, length)
+    self.assertFalse(self.angle(0))                      # the EPS hard-press latch: no steering frame
+    self.assertTrue(self.angle(0, False, False))         # STANDBY passes
+    self.eps_status(4, length)
+    self.assertFalse(self.angle(0))                      # still latched
+    self.eps_status(0, length)
+    self.assertTrue(self.angle(0))                       # cleared: steering again, from the wheel
+    self.assertFalse(self.angle(3 * self.step(v_ms)))
+    if CAR_ROWS[self.car] != ANGLE_PROFILE_CARRY:        # (on the carry car 0x18F is an RX check: a bad frame drops controls)
+      bad = bytearray([0, 0, 0, 0, 4 << 4, 0, 0]) if length == 7 else bytearray([0, 0, 0, 0, 4, 0])
+      self.rx_raw(0x18F, self.PT_BUS, bad)               # a bad checksum never latches
+      self.assertTrue(self.angle(0, False, False))
+      self.assertTrue(self.angle(0))
+
   def speed(self, v_ms):
     msg = self.packer.make_can_msg("ENGINE_DATA", self.PT_BUS, {"XMISSION_SPEED": v_ms * 3.6})
     return self.rx_raw(msg[0], msg[2], msg[1])
@@ -138,6 +168,12 @@ class TestNidecAngleWithPedal(AngleComboBase):
           self.setup_pedal(car)
           self.check_angle_rule()
   
+
+  def test_hard_press_latch_blocks_steering(self):
+    for car in NIDEC_CARS:
+      with self.subTest(car=car):
+          self.setup_pedal(car)
+          self.check_hard_press_latch(length=6)
 
   def engage_physically(self, car):
     # the pedal only accepts gas after a physical set (honda_interceptor); the angle word also needs 0x6A2 fresh to engage
@@ -218,6 +254,12 @@ class TestBoschAngleWithLongitudinal(AngleComboBase):
           self.setup_long(car)
           self.check_angle_rule()
   
+
+  def test_hard_press_latch_blocks_steering(self):
+    for car in BOSCH_CARS:
+      with self.subTest(car=car):
+          self.setup_long(car)
+          self.check_hard_press_latch()
 
   def test_longitudinal_stays_bounded(self):
     for car in BOSCH_CARS:

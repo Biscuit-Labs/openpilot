@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Refuse to push a commit that would not boot on a prebuilt comma device (tools/ci/check_boot_ready.py).
+# Install: ln -sf ../../tools/githooks/pre-push .git/hooks/pre-push
+# Bypass for a work-in-progress push that no device will install: git push --no-verify
+set -euo pipefail
+
+repo="$(git rev-parse --show-toplevel)"
+zero="0000000000000000000000000000000000000000"
+revisions=()
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+  [[ "${local_sha}" == "${zero}" ]] || revisions+=("${local_sha}")  # skip branch deletions
+done
+[[ ${#revisions[@]} -gt 0 ]] || exit 0
+
+if ! python3 "${repo}/tools/ci/check_boot_ready.py" --repo "${repo}" "${revisions[@]}"; then
+  echo "pre-push: refusing the push. Use 'git push --no-verify' only if no device will install it." >&2
+  exit 1
+fi

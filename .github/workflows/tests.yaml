@@ -57,7 +57,8 @@ jobs:
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
         git fetch --no-tags --depth=1 origin "$HEAD_SHA"
-        python3 tools/ci/check_prebuilt_receipt.py --revision "$HEAD_SHA"
+        # The receipt check, plus a direct check that the committed params library knows every params_keys.h key.
+        python3 tools/ci/check_boot_ready.py "$HEAD_SHA"
     - name: Check shipped device runtime dependencies
       run: |
         python3 -m unittest tools.laptop_device_build.tests.test_runtime_dependencies -v

@@ -190,6 +190,9 @@ class Controls:
       except Exception:
         self._discard_global_learning()
 
+    if isinstance(self.LaC, LatControlAngle):
+      # one read at startup: the map a drive steers through and measures curvature through does not change mid-drive
+      self.LaC.use_understeer_correction(self.params.get_bool("HondaAngleUndersteerCorrection"))
     self.vgr_inverse = self.LaC.vgr_inverse if isinstance(self.LaC, LatControlAngle) else None
     # the Honda angle mode keeps vfn's 0.1 s model-curvature smoothing: its delay is added here
     self.lat_smooth_seconds = lateral_smooth_seconds(self.CP, LAT_SMOOTH_SECONDS)

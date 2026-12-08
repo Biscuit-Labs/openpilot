@@ -22,7 +22,13 @@ class LatControlAngle(LatControl):
     # modified-EPS angle mode steers in the EPS's raw (rack-linear) angle from 0x6A2, or on the Accord (gateway) from 0x14A
     # through the firmware's own map inverted (opendbc honda/meps/linear_angle.py, tva_angle.py), already linear, so no VGR
     # table there; Ray's Accord angle-loop EPS takes the published angle and keeps it
-    self.vgr_inverse = get_honda_vgr_inverse(CP.flags) if CP.brand == "honda" and not honda_angle_mode(CP) else None
+    self.honda_flags = CP.flags if CP.brand == "honda" and not honda_angle_mode(CP) else None
+    self.vgr_inverse = get_honda_vgr_inverse(self.honda_flags) if self.honda_flags is not None else None
+
+  def use_understeer_correction(self, enabled):
+    """The HondaAngleUndersteerCorrection setting, read once at startup: the angle-loop Accord's firmware rack map."""
+    if self.honda_flags is not None:
+      self.vgr_inverse = get_honda_vgr_inverse(self.honda_flags, understeer_correction=bool(enabled))
 
   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay):
     angle_log = log.ControlsState.LateralAngleState.new_message()

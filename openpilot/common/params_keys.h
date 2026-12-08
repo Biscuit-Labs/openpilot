@@ -415,6 +415,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},  // mph; angle mode sends no steering below this
     // B-CAN turn signals in the car controller (opendbc/car/honda/bcan_blinker.py)
     {"HondaBcanTurnSignals", {PERSISTENT, BOOL, "0"}},
+    // Angle-loop Accord: the EPS firmware rack map in place of the measured one (opendbc/car/honda/steer_ratio.py)
+    {"HondaAngleUndersteerCorrection", {PERSISTENT, BOOL, "0"}},
     // Launch tune for the Bosch-A Accord gas request (opendbc/car/honda/bosch_longitudinal.py)
     {"HondaBoschLaunchTune", {PERSISTENT, BOOL, "0"}},
 };

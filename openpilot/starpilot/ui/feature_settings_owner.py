@@ -499,6 +499,27 @@ class FeatureSettingsOwner:
     return commit_exact(self.params, key="HondaBcanTurnSignals", max_bytes=128, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".honda-bcan-turn-signals-").verified
 
+  def _honda_angle_understeer_capability(self):
+    from opendbc.car.honda.values import HondaFlags
+    cp = self.vehicle_params()
+    try:
+      if cp is None or cp.brand != "honda" or not int(cp.flags) & int(HondaFlags.EPS_ANGLE_LOOP_FW):
+        return None
+      return (str(cp.carFingerprint), int(cp.flags),
+              tuple((str(config.safetyModel), int(config.safetyParam)) for config in cp.safetyConfigs))
+    except (AttributeError, TypeError, ValueError):
+      return None
+
+  def _apply_honda_angle_understeer(self, request):
+    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
+      return False
+    def authorized():
+      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
+              request.capability is not None and request.capability == self._honda_angle_understeer_capability() and
+              self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
+    return commit_exact(self.params, key="HondaAngleUndersteerCorrection", max_bytes=128, raw=b"1" if request.value == "On" else b"0",
+                        expected=request.expected, authorized=authorized, temp_prefix=".honda-angle-understeer-").verified
+
   def _honda_bosch_launch_tune_capability(self):
     from opendbc.car.honda.bosch_longitudinal import bosch_a_harness
     from opendbc.car.honda.values import CAR
@@ -936,6 +957,7 @@ class FeatureSettingsOwner:
           self.gm_ev_preset.capability() is not None or self.volt_radar.capability() is not None or
           self.panda_wake.capability() is not None or FordRearFogFeature(self).capability() is not None or
           self._honda_bcan_turn_signals_capability() is not None or
+          self._honda_angle_understeer_capability() is not None or
           self._honda_bosch_launch_tune_capability() is not None or
           preap_radar_capability(self.vehicle_params()) is not None):
         rows.append(FeatureRow("", "Vehicle Settings", "Configure features supported by your vehicle", page=FeaturePage.VEHICLE, available=True))
@@ -977,6 +999,15 @@ class FeatureSettingsOwner:
                              "Lets openpilot hold the turn signal for a whole lane change and cancel it after. " +
                              "Needs a body harness with B-CAN gateway; 10th-gen Accord tested.")
         rows.append(replace(row, available=row.available and self._readable("HondaBcanTurnSignals"), capability=bcan_capability))
+      understeer_capability = self._honda_angle_understeer_capability()
+      if understeer_capability is not None:
+        row = self._bool_row("HondaAngleUndersteerCorrection", "Understeer Correction Above 300°",
+                             configurable and parked and self.authority("parked_preferences"),
+                             "Uses the steering-angle table from the EPS firmware in place of the measured map on an angle-loop Accord. " +
+                             "Only needed if the car turns less than openpilot asks above about 300° of wheel angle; " +
+                             "racks differ and most cars do not need it. Applies after the next startup")
+        rows.append(replace(row, available=row.available and self._readable("HondaAngleUndersteerCorrection"),
+                            capability=understeer_capability))
       launch_tune_capability = self._honda_bosch_launch_tune_capability()
       if launch_tune_capability is not None:
         row = self._bool_row("HondaBoschLaunchTune", "Smoother Launch",
@@ -1563,6 +1594,8 @@ class FeatureSettingsOwner:
       return self._apply_auto_hold(request)
     if key == "HondaBcanTurnSignals":
       return self._apply_honda_bcan_turn_signals(request)
+    if key == "HondaAngleUndersteerCorrection":
+      return self._apply_honda_angle_understeer(request)
     if key == "HondaBoschLaunchTune":
       return self._apply_honda_bosch_launch_tune(request)
     if key == PLANNER_SELECTION_KEY:

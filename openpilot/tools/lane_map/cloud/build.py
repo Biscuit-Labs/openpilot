@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Build the shared lane map from device uploads and publish it to the lane-map host. Run it from cron.
+
+  LANE_MAP_HOST=https://lane-map.<account>.workers.dev LANE_MAP_ADMIN_TOKEN=... \
+    build.py [--work ~/lane_map_data/cloud] [--joint] [--no-publish]
+
+  1. sync     new uploads/<dongle>/<route>/<segment>.npz from the host into <work>/uploads (already-fetched ones skip)
+  2. drives   each route with new segments is joined (extract.concat), written as a drive dir
+              <work>/drives/<dongle>_<route>/lane_map_inputs.npz, and given a trajectory (odometry.py)
+  3. align    new drives are aligned onto the already-aligned ones (align.py --onto); --joint re-solves every drive
+              together, which the README recommends once in a while. Drives are aligned per UTM zone.
+  4. export   every aligned drive into tiles (export.py), in <work>/map
+  5. publish  tiles first, then index.json, then old tiles are deleted, so a device never sees an index naming a tile
+              that is not there yet
+
+State lives in <work>: deleting <work>/drives re-derives everything from <work>/uploads.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+from collections import defaultdict
+
+import numpy as np
+import requests
+
+from openpilot.starpilot.lane_map.extract import concat, unpack
+
+MIN_DRIVE_KM = 0.5
+
+
+class Host:
+  def __init__(self, base: str, token: str):
+    self.base = base.rstrip('/')
+    self.s = requests.Session()
+    self.s.headers['Authorization'] = f'Bearer {token}'
+
+  def list(self, prefix: str):
+    cursor = None
+    while True:
+      r = self.s.get(f'{self.base}/v1/admin/list', params={'prefix': prefix, **({'cursor': cursor} if cursor else {})}, timeout=60)
+      r.raise_for_status()
+      body = r.json()
+      yield from body['objects']
+      cursor = body.get('cursor')
+      if not cursor:
+        return
+
+  def get(self, key: str) -> bytes:
+    r = self.s.get(f'{self.base}/v1/admin/object/{requests.utils.quote(key, safe="")}', timeout=120)
+    r.raise_for_status()
+    return r.content
+
+  def put(self, key: str, body: bytes):
+    r = self.s.put(f'{self.base}/v1/admin/object/{requests.utils.quote(key, safe="")}', data=body, timeout=120)
+    r.raise_for_status()
+
+  def delete(self, key: str):
+    r = self.s.delete(f'{self.base}/v1/admin/object/{requests.utils.quote(key, safe="")}', timeout=60)
+    r.raise_for_status()
+
+
+def sync(host: Host, work: str) -> set[str]:
+  """Download new uploads. Returns the route keys (<dongle>/<route>) that gained segments."""
+  changed = set()
+  n = 0
+  for o in host.list('uploads/'):
+    key = o['key']
+    parts = key.split('/')
+    if len(parts) != 4 or not parts[3].endswith('.npz'):
+      continue
+    dest = os.path.join(work, key)
+    if os.path.exists(dest) and os.path.getsize(dest) == o['size']:
+      continue
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp = dest + '.part'
+    with open(tmp, 'wb') as f:
+      f.write(host.get(key))
+    os.replace(tmp, dest)
+    changed.add(f'{parts[1]}/{parts[2]}')
+    n += 1
+  print(f'sync: {n} new segment extracts in {len(changed)} routes')
+  return changed
+
+
+def drive_dir(work: str, route_key: str) -> str:
+  return os.path.join(work, 'drives', route_key.replace('/', '_'))
+
+
+def build_drive(work: str, route_key: str) -> str | None:
+  from openpilot.tools.lane_map.odometry import build_trajectory
+  seg_dir = os.path.join(work, 'uploads', route_key)
+  parts = []
+  for name in sorted(os.listdir(seg_dir)):
+    if name.endswith('.npz'):
+      with np.load(os.path.join(seg_dir, name)) as z:
+        parts.append(unpack(z))
+  try:
+    d = concat(parts)
+  except ValueError as e:
+    print(f'  {route_key}: {e}')
+    return None
+  if len(d['gps_t']) < 30 or len(d['mv_t']) < 100:
+    print(f'  {route_key}: too little GPS or model data')
+    return None
+  out = drive_dir(work, route_key)
+  os.makedirs(out, exist_ok=True)
+  np.savez_compressed(os.path.join(out, 'lane_map_inputs.npz'), **d)
+  tr = build_trajectory(d)
+  if tr.s[-1] < MIN_DRIVE_KM * 1000:
+    print(f'  {route_key}: only {tr.s[-1]:.0f} m')
+    return None
+  tr.save(os.path.join(out, 'trajectory.npz'))
+  # the drive changed: its old alignment no longer fits its distance axis
+  try:
+    os.unlink(os.path.join(out, 'alignment.npz'))
+  except OSError:
+    pass
+  print(f'  {route_key}: {tr.s[-1] / 1000:.1f} km, GPS residual {tr.gps_pos_rms:.1f} m')
+  return out
+
+
+def align_all(paths: list[str], joint: bool):
+  from openpilot.tools.lane_map import align
+  from openpilot.tools.lane_map.odometry import Trajectory
+  zones = defaultdict(list)
+  for p in paths:
+    zones[int(Trajectory.load(os.path.join(p, 'trajectory.npz')).epsg)].append(p)
+  for epsg, group in zones.items():
+    fixed = [] if joint else [p for p in group if os.path.exists(os.path.join(p, 'alignment.npz'))]
+    free = [p for p in group if p not in fixed]
+    if not free:
+      continue
+    print(f'align: EPSG {epsg}: {len(free)} drives onto {len(fixed)}')
+    drives = [align.Drive.load(p, fixed=True) for p in fixed] + [align.Drive.load(p) for p in free]
+    state = {}
+    for it in range(align.ITERATIONS):
+      m, _, _, _ = align.measure(drives, None, aligned=it > 0, state=state)
+      if not m.kind:
+        # no shared road (yet): the drives keep their odometry placement, a zero correction
+        print(f'align: EPSG {epsg}: no shared road between these drives')
+        break
+      align.solve(drives, m)
+    for D in drives:
+      if not D.fixed:
+        D.save()
+
+
+def publish(host: Host, out: str):
+  with open(os.path.join(out, 'index.json'), 'rb') as f:
+    index_body = f.read()
+  index = json.loads(index_body)
+  for key in index['tiles']:
+    with open(os.path.join(out, 'tiles', key + '.json'), 'rb') as f:
+      host.put(f'map/tiles/{key}.json', f.read())
+  host.put('map/index.json', index_body)
+  for o in host.list('map/tiles/'):
+    key = o['key'].removeprefix('map/tiles/').removesuffix('.json')
+    if key not in index['tiles']:
+      host.delete(o['key'])
+  print(f'publish: version {index["version"]}, {len(index["tiles"])} tiles')
+
+
+def main():
+  p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+  p.add_argument('--work', default=os.path.expanduser('~/lane_map_data/cloud'))
+  p.add_argument('--joint', action='store_true', help='re-solve every drive together instead of only the new ones')
+  p.add_argument('--no-publish', action='store_true')
+  args = p.parse_args()
+  base, token = os.environ.get('LANE_MAP_HOST'), os.environ.get('LANE_MAP_ADMIN_TOKEN')
+  if not base or not token:
+    sys.exit('set LANE_MAP_HOST and LANE_MAP_ADMIN_TOKEN')
+  host = Host(base, token)
+  os.makedirs(args.work, exist_ok=True)
+
+  changed = sync(host, args.work)
+  for route_key in sorted(changed):
+    build_drive(args.work, route_key)
+  drives_root = os.path.join(args.work, 'drives')
+  paths = sorted(os.path.join(drives_root, d) for d in os.listdir(drives_root)) if os.path.isdir(drives_root) else []
+  paths = [d for d in paths if os.path.exists(os.path.join(d, 'trajectory.npz'))]
+  if not paths:
+    print('no drives yet')
+    return
+  if changed or args.joint:
+    align_all(paths, args.joint)
+  else:
+    print('nothing new')
+    return
+
+  from openpilot.tools.lane_map.export import export
+  out = os.path.join(args.work, 'map')
+  index = export(paths, out, time.strftime('%Y%m%d-%H%M%S', time.gmtime()))
+  print(f'export: {len(index["tiles"])} tiles from {len(paths)} drives')
+  if not args.no_publish:
+    publish(host, out)
+
+
+if __name__ == '__main__':
+  main()

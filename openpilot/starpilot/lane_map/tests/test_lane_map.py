@@ -1,0 +1,238 @@
+import io
+import json
+import math
+import os
+
+import numpy as np
+import pytest
+
+from openpilot.starpilot.lane_map import store
+from openpilot.starpilot.lane_map.extract import arrays, concat, pack, unpack
+from openpilot.starpilot.lane_map.geometry import latlon_to_enu, split_runs
+from openpilot.starpilot.lane_map.preview import NotPlaceable, preview
+
+LAT0, LON0 = 41.5, -81.4
+
+
+def synthetic(heading_deg=30.0, speed=20.0, seconds=60.0, t0=1000.0, gps_noise=2.0, lane_offsets=(-5.4, -1.8, 1.8, 5.4)):
+  """A straight drive at constant speed, with GPS noise and lane lines at fixed offsets from the car."""
+  rng = np.random.default_rng(0)
+  psi = math.radians(heading_deg)
+  cs = [(t, speed, speed, 0.0, 0.0, 0.0, 0, 0, 0) for t in t0 + np.arange(0, seconds, 0.01)]
+  gps = []
+  for t in t0 + np.arange(0, seconds, 1.0):
+    d = speed * (t - t0)
+    e, n = d * math.cos(psi) + rng.normal(0, gps_noise), d * math.sin(psi) + rng.normal(0, gps_noise)
+    lat = LAT0 + math.degrees(n / 6378137.0)
+    lon = LON0 + math.degrees(e / (6378137.0 * math.cos(math.radians(LAT0))))
+    gps.append((t, lat, lon, 200.0, speed, (90.0 - heading_deg) % 360, 2.5, 1.0, 1.7e9 + t, 0))
+  dm = [(t, 0, 0, 0, 0.01, 0.01, 0) for t in t0 + np.arange(0, seconds, 0.05)]
+  mv = []
+  for t in t0 + np.arange(0, seconds, 0.05):
+    row = [t, t]
+    for off in lane_offsets:
+      row += [off] * 4
+    row += [-7.0] * 4 + [7.0] * 4
+    row += [0.9] * 4 + [0.1] * 4 + [0.2] * 2
+    mv.append(row)
+  return arrays(cs, gps, dm, mv)
+
+
+def test_pack_round_trip_within_half_a_step():
+  d = synthetic()
+  d['mv_lanes'][5, 0, 3] = np.nan
+  buf = io.BytesIO()
+  np.savez_compressed(buf, **pack(d))
+  buf.seek(0)
+  with np.load(buf) as z:
+    u = unpack(z)
+  assert set(u) == set(d)
+  assert np.isnan(u['mv_lanes'][5, 0, 3])
+  for k in d:
+    a, b = np.asarray(d[k], float), u[k]
+    m = np.isfinite(a)
+    assert np.array_equal(m, np.isfinite(b)), k
+    assert np.max(np.abs(a[m] - b[m]), initial=0) <= 0.0051, k
+
+
+def test_concat_orders_segments_by_time():
+  a, b = synthetic(t0=1000.0, seconds=5), synthetic(t0=1005.0, seconds=5)
+  d = concat([b, a])
+  for prefix in ('cs', 'gps', 'dm', 'mv'):
+    assert np.all(np.diff(d[f'{prefix}_t']) > 0), prefix
+  assert len(d['cs_t']) == len(a['cs_t']) + len(b['cs_t'])
+  assert d['mv_lanes'].shape[1:] == (4, 4)
+
+
+def test_preview_places_lines_at_their_offsets_despite_gps_noise():
+  p = preview(synthetic(), 'seg')
+  kinds = {(f['k'], f['i']) for f in p['features']}
+  assert {('path', 0), ('line', 1), ('line', 2), ('edge', 0), ('edge', 1)} <= kinds
+  assert p['gps_rms_m'] < 5
+  path = np.asarray(next(f['p'] for f in p['features'] if f['k'] == 'path'))
+  right = np.asarray(next(f['p'] for f in p['features'] if f['k'] == 'line' and f['i'] == 2))
+  pe, pn = latlon_to_enu(path[:, 0], path[:, 1], LAT0, LON0)
+  re_, rn = latlon_to_enu(right[:, 0], right[:, 1], LAT0, LON0)
+  psi = math.radians(30.0)
+  rvec = np.array([math.sin(psi), -math.cos(psi)])
+  # the right line is 1.8 m to the right of the path, everywhere along it
+  k = min(len(pe), len(re_))
+  side = (np.c_[re_[:k], rn[:k]] - np.c_[pe[:k], pn[:k]]) @ rvec
+  assert np.allclose(side, 1.8, atol=0.12)  # coordinates are rounded to 1e-6 deg (~0.1 m)
+  assert abs(np.median(side) - 1.8) < 0.03
+  assert 1.1 < p['km'] < 1.3
+
+
+def test_preview_needs_a_moving_gps():
+  with pytest.raises(NotPlaceable):
+    preview(synthetic(speed=0.5))
+
+
+def test_split_runs_breaks_at_gaps_and_nans():
+  xy = np.c_[np.arange(10.0) * 4, np.zeros(10)]
+  xy[4] = np.nan
+  xy[7:] += 100
+  runs = split_runs(xy)
+  assert [len(r) for r in runs] == [4, 3]
+
+
+def test_store_budgets_drop_uploaded_extracts_first(tmp_path, monkeypatch):
+  monkeypatch.setenv('LANE_MAP_ROOT', str(tmp_path))
+  monkeypatch.setattr(store, 'EXTRACT_BUDGET', 250)
+  for n in range(4):
+    store.write_atomic(store.path('extracts', f'0000000a--0123456789--{n}.npz'), b'x' * 100)
+  store.mark('uploaded', '0000000a--0123456789--2')
+  store.enforce_budgets()
+  left = sorted(store.names('extracts', '.npz'))
+  assert left == ['0000000a--0123456789--1', '0000000a--0123456789--3']
+
+
+def test_segment_names_are_validated():
+  assert store.valid_segment('0000000a--0123456789--12')
+  assert store.valid_segment('2026-12-07--10-00-00--0')
+  assert not store.valid_segment('../etc--passwd--1')
+  assert not store.valid_segment('0000000a--0123456789')
+
+
+class FakeParams:
+  def __init__(self, **values):
+    self.values = values
+
+  def get(self, key):
+    return self.values.get(key)
+
+  def get_bool(self, key):
+    return bool(self.values.get(key))
+
+  def put(self, key, value):
+    self.values[key] = value
+
+
+def test_daemon_plots_new_segments_then_idles(tmp_path, monkeypatch):
+  from openpilot.starpilot.lane_map import daemon
+  monkeypatch.setenv('LANE_MAP_ROOT', str(tmp_path / 'lane_map'))
+  logs = tmp_path / 'realdata'
+  for n in range(2):
+    seg = logs / f'0000000a--0123456789--{n}'
+    seg.mkdir(parents=True)
+    (seg / 'rlog.zst').write_bytes(b'')
+    os.utime(seg, (1e9, 1e9))
+  (logs / '0000000a--0123456789--2').mkdir()  # no rlog: ignored
+  data = synthetic()
+  monkeypatch.setattr(daemon, 'extract_events', lambda events: data)
+  monkeypatch.setattr(daemon, 'read_events', lambda path: [])
+  params = FakeParams(LaneMapEnabled=True, LaneMapUpload=False)
+  d = daemon.LaneMapd(params=params, log_root=str(logs))
+  assert d.step() and d.step()
+  assert not d.step()
+  assert store.names('preview', '.json') == {'0000000a--0123456789--0', '0000000a--0123456789--1'}
+  assert params.values['LaneMapStatus']['plotted'] == 2
+  assert params.values['LaneMapStatus']['state'] == 'idle'
+
+  params.values['LaneMapEnabled'] = False
+  (logs / '0000000a--0123456789--3').mkdir()
+  (logs / '0000000a--0123456789--3' / 'rlog.zst').write_bytes(b'')
+  os.utime(logs / '0000000a--0123456789--3', (1e9, 1e9))
+  assert not d.step()  # plotting off: nothing new
+
+
+def test_daemon_waits_for_a_host_before_uploading(tmp_path, monkeypatch):
+  from openpilot.starpilot.lane_map import cloud, daemon
+  monkeypatch.setenv('LANE_MAP_ROOT', str(tmp_path))
+  monkeypatch.setattr(cloud, 'DEFAULT_HOST', '')
+  store.write_atomic(store.path('extracts', '0000000a--0123456789--0.npz'), b'PK..')
+  params = FakeParams(LaneMapEnabled=False, LaneMapUpload=True, DongleId='0123456789abcdef')
+  d = daemon.LaneMapd(params=params, log_root=str(tmp_path / 'none'))
+  assert not d.step()
+  assert params.values['LaneMapStatus']['upload_pending'] == 1
+  assert params.values['LaneMapStatus']['host'] is None
+
+
+def test_galaxy_source_summarizes_and_serves_segments(tmp_path, monkeypatch):
+  from openpilot.starpilot.galaxy.lane_map_source import LaneMapSource
+  monkeypatch.setenv('LANE_MAP_ROOT', str(tmp_path))
+  p = preview(synthetic(), '0000000a--0123456789--0')
+  store.write_atomic(store.path('preview', '0000000a--0123456789--0.json'), json.dumps(p).encode())
+  store.mark('uploaded', '0000000a--0123456789--0')
+  src = LaneMapSource(params_factory=lambda: FakeParams(LaneMapEnabled=True, LaneMapUpload=True))
+  status = src.status()
+  assert status['plotting'] and status['upload'] and status['aligned'] is None
+  [s] = status['segments']
+  assert s['route'] == '0000000a--0123456789' and s['uploaded'] and s['path'] and len(s['bbox']) == 4
+  assert src.segment('0000000a--0123456789--0')['features']
+  with pytest.raises(ValueError):
+    src.segment('../../etc/passwd')
+  with pytest.raises(ValueError):
+    src.aligned_tile('../x')
+
+
+def test_host_addresses_are_normalized_or_refused():
+  from openpilot.starpilot.lane_map.cloud import normalize_host
+  assert normalize_host(' https://lane-map.x.workers.dev/ ') == 'https://lane-map.x.workers.dev'
+  assert normalize_host('https://lane-map.x.workers.dev/v1') == 'https://lane-map.x.workers.dev'
+  assert normalize_host('') == ''
+  assert normalize_host('http://127.0.0.1:8787') == 'http://127.0.0.1:8787'
+  for bad in ('http://lane-map.x.workers.dev', 'https://x.dev/path', 'https://user@x.dev', 'ftp://x', 'https://x.dev?a=1'):
+    with pytest.raises(ValueError):
+      normalize_host(bad)
+
+
+def test_galaxy_saves_and_checks_the_host(tmp_path, monkeypatch):
+  from openpilot.starpilot.lane_map import cloud
+  from openpilot.starpilot.galaxy.lane_map_source import LaneMapSource
+  monkeypatch.setenv('LANE_MAP_ROOT', str(tmp_path))
+  monkeypatch.setattr(cloud, 'DEFAULT_HOST', '')
+  checked = []
+  monkeypatch.setattr(cloud, 'check_host', lambda base: checked.append(base) or (None if 'good' in base else 'down'))
+
+  class Params(FakeParams):
+    def remove(self, key):
+      self.values.pop(key, None)
+
+  params = Params()
+  src = LaneMapSource(params_factory=lambda: params)
+  r = src.set_host('https://good.workers.dev/')
+  assert r == {'host': 'https://good.workers.dev', 'custom': True, 'reachable': True, 'problem': None}
+  assert params.values['LaneMapUploadUrl'] == 'https://good.workers.dev'
+  assert src.status()['custom_host'] and src.status()['host'] == 'https://good.workers.dev'
+  assert src.set_host('https://bad.workers.dev')['problem'] == 'down'
+  with pytest.raises(ValueError):
+    src.set_host('https://good.workers.dev/some/path')
+  assert params.values['LaneMapUploadUrl'] == 'https://bad.workers.dev'  # a refused address changes nothing
+  r = src.set_host('')
+  assert 'LaneMapUploadUrl' not in params.values and r['host'] is None and not r['reachable']
+  assert checked == ['https://good.workers.dev', 'https://bad.workers.dev']
+
+
+def test_daemon_retries_at_once_when_the_host_changes(tmp_path, monkeypatch):
+  from openpilot.starpilot.lane_map import daemon
+  monkeypatch.setenv('LANE_MAP_ROOT', str(tmp_path))
+  params = FakeParams(LaneMapUpload=True, LaneMapUploadUrl='https://a.workers.dev')
+  d = daemon.LaneMapd(params=params, log_root=str(tmp_path / 'none'), clock=lambda: 100.0)
+  d.seen_host = 'https://a.workers.dev'
+  d.upload_retry_at, d.upload_failures = 1000.0, 3
+  assert not d.upload_one()   # still backing off from the old failures, nothing pending anyway
+  assert d.upload_retry_at == 1000.0
+  params.values['LaneMapUploadUrl'] = 'https://b.workers.dev'
+  d.upload_one()
+  assert (d.upload_retry_at, d.upload_failures, d.seen_host) == (0.0, 0, 'https://b.workers.dev')

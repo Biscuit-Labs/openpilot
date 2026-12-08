@@ -1877,3 +1877,30 @@ progress { max-width: 100%; accent-color: var(--primary); }
 .gx-tuner__diagnostics dd { margin-bottom: 12px; }
 }
 .gx-tuner__manual .gx-row { padding-inline: 0; }
+
+/* Lane Map */
+.gx-lane-map__stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--sp-3, 12px); margin: 12px 0; }
+.gx-lane-map__stat { padding: 14px 16px; display: grid; gap: 2px; }
+.gx-lane-map__stat > span { color: var(--text-muted); font-size: var(--fs-sm); text-transform: uppercase; letter-spacing: .06em; }
+.gx-lane-map__stat > strong { font-size: 1.35rem; }
+.gx-lane-map__stat > small { color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gx-lane-map__map canvas { display: block; width: 100%; height: clamp(320px, 60vh, 720px); touch-action: none; }
+.gx-lane-map__map .gx-navigation-map__controls { position: absolute; right: 10px; top: 10px; display: grid; gap: 6px; }
+.gx-lane-map__map .gx-navigation-map__credits { position: absolute; left: 8px; bottom: 6px; font-size: 11px; opacity: .7; }
+.gx-lane-map__legend { position: absolute; left: 10px; top: 10px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; max-width: calc(100% - 80px); }
+.gx-lane-map__legend .gx-chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--glass-border); background: var(--glass-bg); color: var(--glass-text); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); cursor: pointer; }
+.gx-lane-map__hint { padding: 6px 10px; border-radius: 999px; background: var(--glass-bg); color: var(--glass-text); font-size: 12px; }
+.gx-lane-map__swatch { width: 14px; height: 4px; border-radius: 2px; display: inline-block; }
+.gx-lane-map__swatch--device { background: #7cc4ff; box-shadow: 0 0 6px #7cc4ff; }
+.gx-lane-map__swatch--aligned { background: #c08bff; box-shadow: 0 0 6px #c08bff; }
+.gx-lane-map__drives { padding: var(--panel-padding, 16px); margin-top: 12px; }
+.gx-lane-map__drives h3 { margin: 0 0 8px; }
+.gx-lane-map__drives ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; max-height: 360px; overflow-y: auto; }
+.gx-lane-map__drive { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid transparent; background: transparent; color: inherit; text-align: left; cursor: pointer; min-height: var(--touch-target, 44px); }
+.gx-lane-map__drive:hover, .gx-lane-map__drive--selected { background: var(--glass-active-bg); border-color: var(--glass-border); }
+.gx-lane-map__drive > span:first-child { display: grid; min-width: 0; }
+.gx-lane-map__drive small { color: var(--text-muted); font-family: ui-monospace, monospace; font-size: 11px; }
+.gx-lane-map__drive-meta { color: var(--text-muted); font-size: var(--fs-sm); white-space: nowrap; }
+.gx-lane-map__host { padding: var(--panel-padding, 16px); margin: 12px 0; display: grid; gap: 10px; }
+.gx-lane-map__host-form { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.gx-lane-map__host-form .gx-field { flex: 1 1 260px; min-width: 0; }

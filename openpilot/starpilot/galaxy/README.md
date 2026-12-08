@@ -45,6 +45,7 @@ StarPort log uploads use the built-in developer Discord webhook.
 | Vehicle Controls | One saved manual vehicle choice for the next start, or Auto for normal detection. |
 | Models and Model Laboratory | Verified model catalog management and parked Laboratory configuration. Paired inference is unavailable in the production model runner. |
 | Bluetooth | Local BlueZ adapter and device operations, including pairing confirmation. Bluetooth audio routing is unavailable. |
+| Lane Map | Lane lines and road edges `lane_mapd` plotted from finished drives, upload progress, and the shared aligned map's tiles for this area. Plotting and upload toggles reuse the Data Uploads settings page. See [tools/lane_map](../../tools/lane_map/README.md). |
 | Maps | Local map status and a parked catalog-region download, progress, or cancellation. A completed selection takes effect at the next map service start. |
 | Cameras and Sentry | Saved PiP and V-ASM settings and bounded Sentry event metadata. The crop editor uses a browser-local still image; it does not upload that image. |
 | Sound packs | Catalog status, verified download and cancellation through the local sound owner. |
@@ -69,7 +70,7 @@ The Vue router in `web/js/app.js` and the route handlers in `server.py` are the
 current route map. API groups include `/api/auth`, `/api/system/monitor`,
 `/api/software/status`, `/api/settings`, `/api/models`, `/api/maps`,
 `/api/sounds`, `/api/bluetooth`, `/api/vehicle-selection`, `/api/recordings`, `/api/replay`,
-`/api/sentry/events`, and `/api/flm`. An unknown API route returns an error;
+`/api/sentry/events`, `/api/lane-map`, and `/api/flm`. An unknown API route returns an error;
 there is no arbitrary Params or shell-command endpoint. The retired
 `POST /api/companion` cross-origin bridge is no longer supported. Local hotspot
 access uses the same authenticated, same-origin HTTP API as local Wi-Fi.

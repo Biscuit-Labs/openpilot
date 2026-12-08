@@ -88,8 +88,12 @@ from openpilot.starpilot.controllers.toyota_cruise import capability as toyota_c
 GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, SET_SPEED_ASSIST_KEY, ENGAGE_66_KEY,
                                     "DisengageOnAccelerator"))
 
+# Device-wide preferences with no vehicle fingerprint, committed under the "preferences" authority.
+DEVICE_PREFERENCE_KEYS = ("ShowSpeedLimits", "AlwaysAllowUploads", "LaneMapEnabled", "LaneMapUpload")
+
 BOOL_DEFAULTS = {
   "GMPedalLongitudinal": False, "ForceStops": True, "AlwaysAllowUploads": False, "TurnAssist": True,
+  "LaneMapEnabled": True, "LaneMapUpload": True,
   "SubaruAvhStartup": False,
   "SubaruStopStartOff": False,
   "SubaruSNG": False,
@@ -905,7 +909,11 @@ class FeatureSettingsOwner:
     if page == "data":
       title = "Data Uploads"
       rows = [self._bool_row("AlwaysAllowUploads", "Always Allow Uploads", self.authority("preferences"),
-                             "Allow queued full logs and videos on metered networks. Uses mobile data.")]
+                             "Allow queued full logs and videos on metered networks. Uses mobile data."),
+              self._bool_row("LaneMapEnabled", "Lane Map Plotting", self.authority("preferences"),
+                             "Plot lane lines from finished drives while parked, for the Lane Map page."),
+              self._bool_row("LaneMapUpload", "Upload Lane Maps", self.authority("preferences"),
+                             "Upload lane-map extracts (a few MB per hour of driving) to build the shared map. Wi-Fi only unless Always Allow Uploads is on.")]
     elif page == FeaturePage.HUB:
       rows = [FeatureRow("", "Curve Speed Controller", "Adjust how speed is reduced for curves ahead", page=FeaturePage.CURVE, available=True),
               FeatureRow("", "Speed Limit Controller", "Choose speed-limit sources, offsets, and confirmation behavior", page=FeaturePage.SLC, available=True),
@@ -1423,7 +1431,7 @@ class FeatureSettingsOwner:
                                    default_value=str(round(max(low, min(high, default_curve[index])), 4))))
     fingerprint = self.vehicle_fingerprint()
     rows = [replace(row, vehicle_fingerprint=None if row.key in GLOBAL_BOOL_PREFERENCES or
-                    row.key in (PLANNER_SELECTION_KEY, "ShowSpeedLimits", "AlwaysAllowUploads") or
+                    row.key in (PLANNER_SELECTION_KEY, *DEVICE_PREFERENCE_KEYS) or
                     row.key.startswith('conditional:') and not row.key.startswith(BUTTON_PREFIX) else fingerprint)
             for row in rows]
     subtitle = (
@@ -1613,7 +1621,7 @@ class FeatureSettingsOwner:
       source_key = key
       long_key = (key in ("CustomPersonalities", "ForceStops", "ForceStopDistanceOffset") or "Personality" in key or
                   key.endswith(("Follow", "FollowHigh")) or "Jerk" in key)
-      if key in ("ShowSpeedLimits", "AlwaysAllowUploads", *SOURCE_PRIORITY_KEYS) or (key == "ForceStops" and request.value == "Off"):
+      if key in (*DEVICE_PREFERENCE_KEYS, *SOURCE_PRIORITY_KEYS) or (key == "ForceStops" and request.value == "Off"):
         group = "preferences"
       elif key in LANE_LIVE_KEYS and not self.authority("lane"):
         group = "lane_live"
@@ -1623,7 +1631,7 @@ class FeatureSettingsOwner:
       return False
     try:
       profile_master_source = self._raw("CustomPersonalities") if source_key == PERSONALITY_PROFILES_PARAM else None
-      if ((request.vehicle_fingerprint is not None if key in ("ShowSpeedLimits", "AlwaysAllowUploads") else
+      if ((request.vehicle_fingerprint is not None if key in DEVICE_PREFERENCE_KEYS else
            not request.vehicle_fingerprint or self.vehicle_fingerprint() != request.vehicle_fingerprint) or
           not self.authority(group) or self._raw(source_key) != request.expected or
           not self._readable(source_key)):
@@ -1794,7 +1802,7 @@ class FeatureSettingsOwner:
         from openpilot.starpilot.lateral.lane_runtime import runtime_supported
         if not runtime_supported(self.vehicle_params()):
           return False
-      if ((request.vehicle_fingerprint is not None if key in ("ShowSpeedLimits", "AlwaysAllowUploads") else
+      if ((request.vehicle_fingerprint is not None if key in DEVICE_PREFERENCE_KEYS else
            self.vehicle_fingerprint() != request.vehicle_fingerprint) or
           not self.authority(group) or self._raw(source_key) != request.expected or
           key == "reset_profiles" and not self.authority("parked_preferences") or

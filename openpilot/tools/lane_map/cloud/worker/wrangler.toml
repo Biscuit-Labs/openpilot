@@ -1,0 +1,15 @@
+# Lane-map host. Deploy: see ../README.md.
+name = "lane-map"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "lane-map"
+
+[vars]
+# Comma-separated dongle IDs allowed to register, or "*" for any device running this fork.
+ALLOW_DONGLES = "*"
+MAX_UPLOAD_BYTES = "8388608"
+
+# ADMIN_TOKEN is a secret: wrangler secret put ADMIN_TOKEN

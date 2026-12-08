@@ -272,6 +272,16 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         server.drive_physical_source = physical
       return drive_control
 
+  lane_map_lock = threading.Lock()
+  lane_map_holder = []
+
+  def lane_map_owner():
+    with lane_map_lock:
+      if not lane_map_holder:
+        from openpilot.starpilot.galaxy.lane_map_source import LaneMapSource
+        lane_map_holder.append(LaneMapSource())
+      return lane_map_holder[0]
+
   def navigation_owner():
     nonlocal navigation_source
     with navigation_lock:
@@ -1033,6 +1043,45 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           if self.require_session():
             # Map imagery is not private data; let the browser keep it while panning back and forth.
             self.respond(200, tile, 'image/png', cache_control='private, max-age=900')
+      elif path == '/api/lane-map/status':
+        if not self.require_session():
+          return
+        from openpilot.starpilot.galaxy.lane_map_source import LaneMapUnavailable
+        try:
+          result = lane_map_owner().status()
+        except (LaneMapUnavailable, OSError, ValueError):
+          self.json(503, {'error': 'Lane map is unavailable'})
+        else:
+          if self.require_session():
+            self.json(200, result)
+      elif path.startswith('/api/lane-map/segment/'):
+        if not self.require_session():
+          return
+        try:
+          result = lane_map_owner().segment(unquote(path.removeprefix('/api/lane-map/segment/')))
+        except ValueError:
+          self.json(400, {'error': 'Invalid segment'})
+        except OSError:
+          self.json(404, {'error': 'Segment is not plotted'})
+        else:
+          if self.require_session():
+            self.json(200, result)
+      elif path.startswith('/api/lane-map/aligned/'):
+        if not self.require_session():
+          return
+        match = re.fullmatch(r'/api/lane-map/aligned/(-?[0-9]{1,4}_-?[0-9]{1,4})\.json', path)
+        if match is None:
+          self.json(400, {'error': 'Invalid tile'})
+          return
+        try:
+          body = lane_map_owner().aligned_tile(match.group(1))
+        except ValueError:
+          self.json(400, {'error': 'Invalid tile'})
+        except OSError:
+          self.json(404, {'error': 'Tile is not downloaded'})
+        else:
+          if self.require_session():
+            self.respond(200, body, 'application/json', cache_control='private, max-age=300')
       elif path == '/api/navigation/offline':
         if not self.require_session():
           return
@@ -1674,7 +1723,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                       '/api/starport/pairing/response', '/api/starport/pairing/cancel', '/api/starport/pairing/select',
                       '/api/spotify/enable', '/api/spotify/key', '/api/spotify/preferences', '/api/spotify/control', '/api/spotify/maintenance',
                       '/api/ui/layout', '/api/ui/layout/preview', '/api/favorites/slots',
-                      '/api/maps/start', '/api/maps/cancel',
+                      '/api/maps/start', '/api/maps/cancel', '/api/lane-map/host',
                         '/api/bluetooth/action', '/api/controllers/action',
                       '/api/models/active', '/api/models/preferences', '/api/models/download', '/api/models/download_all',
                       '/api/models/cancel', '/api/models/delete', '/api/models/refresh_manifest', '/api/models/jetlink',
@@ -1689,7 +1738,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                            '/api/bluetooth/',
                            '/api/starport/', '/api/spotify/', '/api/controllers/', '/api/vehicle-selection/', '/api/toyota-tools/',
                            '/api/models/', '/api/ui/', '/api/favorites/', '/api/sounds/', '/api/software/',
-                           '/api/drives/', '/api/navigation/', '/api/drive-state/', '/api/sentry/', '/api/crash-reports/')) and
+                           '/api/drives/', '/api/navigation/', '/api/drive-state/', '/api/sentry/', '/api/crash-reports/',
+                           '/api/lane-map/')) and
           not self.require_session()):
         return
       if self.headers.get('Transfer-Encoding') is not None or \
@@ -2339,6 +2389,30 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           if identity is not None and starport_registry_source is not None:
             starport_registry_source.revoke(identity)
         self.respond(200, b'{"authenticated":false}', cookie='galaxy_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
+        return
+      if path == '/api/lane-map/host':
+        identity = self.settings_session()
+        if identity is None:
+          self.json(401, {'error': 'Sign in to Galaxy'})
+          return
+        if type(payload) is not dict or set(payload) != {'host'} or type(payload['host']) is not str:
+          self.json(400, {'error': 'Expected {"host": "https://..."}'})
+          return
+        try:
+          with effect_lock:
+            if self.settings_session() != identity:
+              self.json(401, {'error': 'Sign in to Galaxy'})
+              return
+            result = lane_map_owner().set_host(payload['host'])
+        except ValueError as error:
+          self.json(400, {'error': str(error)})
+        except OSError:
+          self.json(503, {'error': 'The lane-map host could not be saved'})
+        else:
+          if self.settings_session() == identity:
+            self.json(200, result)
+          else:
+            self.json(401, {'error': 'Sign in to Galaxy'})
         return
       if path.startswith('/api/spotify/'):
         identity = self.settings_session()

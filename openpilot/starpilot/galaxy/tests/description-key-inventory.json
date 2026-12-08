@@ -59,6 +59,8 @@
   "LaneCenteringE2EAuthority",
   "LaneCenteringPauseOnSignal",
   "LaneCenteringStrength",
+  "LaneMapEnabled",
+  "LaneMapUpload",
   "LateralControllerSelection",
   "LateralResumeDelay",
   "LeadApproachBuffer",

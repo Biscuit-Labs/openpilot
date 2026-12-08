@@ -124,6 +124,10 @@ def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
 
+def lane_map(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return not started and (params.get_bool("LaneMapEnabled") or params.get_bool("LaneMapUpload"))
+
+
 def sentry_motion(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started and sentry_enabled(params)
 
@@ -208,6 +212,7 @@ procs = [
   PythonProcess("soundd", "openpilot.selfdrive.ui.soundd", driverview, restart_on_exit=True),
   PythonProcess("locationd", "openpilot.selfdrive.locationd.locationd", only_onroad),
   MapdShadowProcess(),
+  PythonProcess("lane_mapd", "openpilot.starpilot.lane_map.daemon", lane_map, enabled=platform.system() == "Linux"),
   PythonProcess("map_snapshot_operations", "openpilot.starpilot.maps.operation_owner", only_offroad, enabled=platform.system() == "Linux"),
   NativeProcess("_pandad", "openpilot/selfdrive/pandad", ["./pandad"], always_run, enabled=False),
   PythonProcess("calibrationd", "openpilot.selfdrive.locationd.calibrationd", only_onroad),

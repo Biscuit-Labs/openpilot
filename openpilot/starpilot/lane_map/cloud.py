@@ -1,0 +1,194 @@
+"""Client for the lane-map host (tools/lane_map/cloud/worker): register, upload extracts, download the aligned map.
+
+The host is a Cloudflare Worker over an R2 bucket. A device authenticates with the key pair it already has for its
+cloud provider (/persist/comma/id_rsa or the konik pair): on first contact it registers its public key under its
+dongle ID (trust on first use), and every upload carries a short JWT signed with the private key, which the Worker
+checks against the registered key. No shared secret is stored on the device or in the repository.
+
+  POST {host}/v1/register                      {"dongle_id", "alg", "public_key" (SPKI PEM)}
+  PUT  {host}/v1/segments/{dongle}/{segment}   packed extract (.npz), Authorization: JWT <token>
+  GET  {host}/v1/map/index.json                {"version", "tile_deg", "tiles": {"<lat>_<lon>": {"bytes"}}}
+  GET  {host}/v1/map/tiles/{key}.json          {"features": [...]} (geometry.py format)
+"""
+import json
+import os
+import re
+import time
+
+import requests
+
+from openpilot.starpilot.lane_map import store
+from openpilot.starpilot.lane_map.extract import FORMAT
+
+# Set this to the deployed Worker's URL (wrangler deploy prints it). LaneMapUploadUrl overrides it per device.
+DEFAULT_HOST = ''
+TIMEOUT = 30
+MAX_TILES = 256
+MAX_TILE_BYTES = 8 * 1024 * 1024
+MAX_INDEX_BYTES = 4 * 1024 * 1024
+
+
+class HostError(Exception):
+  pass
+
+
+HOST_RE = re.compile(r'^https://[A-Za-z0-9.-]{1,253}(?::\d{1,5})?$|^http://127\.0\.0\.1(?::\d{1,5})?$')
+
+
+def normalize_host(value: str) -> str:
+  """The host as stored: scheme and authority only, no trailing slash. '' means the built-in default.
+  Raises ValueError for anything else."""
+  value = value.strip().rstrip('/')
+  if value.endswith('/v1'):
+    value = value[:-3].rstrip('/')
+  if value and not HOST_RE.match(value):
+    raise ValueError('Enter an https:// address with no path, like https://lane-map.example.workers.dev')
+  return value
+
+
+def host(params) -> str:
+  value = (params.get('LaneMapUploadUrl') or '')
+  if isinstance(value, bytes):
+    value = value.decode(errors='ignore')
+  try:
+    return normalize_host(value) or DEFAULT_HOST
+  except ValueError:
+    return DEFAULT_HOST
+
+
+def check_host(base: str, session=None) -> str | None:
+  """None when base answers as a lane-map host, else why not."""
+  try:
+    r = (session or requests).get(f'{base}/v1', timeout=8, headers={'User-Agent': 'lane_mapd'})
+    if r.status_code == 200 and r.json().get('service') == 'lane-map':
+      return None
+    return f'{base} answered HTTP {r.status_code}, not as a lane-map host'
+  except (requests.RequestException, ValueError, AttributeError) as e:
+    return f'{base} could not be reached ({type(e).__name__})'
+
+
+def _public_key_pem(private_pem: str) -> str:
+  from cryptography.hazmat.primitives import serialization
+  key = serialization.load_pem_private_key(private_pem.encode(), password=None)
+  return key.public_key().public_bytes(serialization.Encoding.PEM,
+                                       serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+
+
+def key_pair() -> tuple[str, str]:
+  """(JWT algorithm, private key PEM): the active cloud provider's pair, else the device's own key in /persist/comma,
+  so that lane-map uploads work with the cloud provider set to offline."""
+  from openpilot.common.api import KEYS, get_key_pair
+  from openpilot.common.hardware.hw import Paths
+  try:
+    alg, private, _ = get_key_pair()
+  except Exception:
+    alg, private = None, None
+  if private is not None:
+    return alg, private
+  for name, alg in KEYS.items():
+    p = os.path.join(Paths.persist_root(), 'comma', name)
+    if os.path.isfile(p):
+      with open(p) as f:
+        return alg, f.read()
+  raise HostError('this device has no key pair')
+
+
+class Client:
+  def __init__(self, base: str, dongle_id: str, session=None):
+    self.base = base
+    self.dongle_id = dongle_id
+    self.alg, self.private = key_pair()
+    self.public_pem = _public_key_pem(self.private)
+    self.session = session or requests.Session()
+    self.session.headers['User-Agent'] = 'lane_mapd'
+
+  def _registered_marker(self) -> str:
+    return store.path('host', 'registered')
+
+  def ensure_registered(self):
+    marker = self._registered_marker()
+    try:
+      with open(marker) as f:
+        if f.read() == self.base:
+          return
+    except OSError:
+      pass
+    r = self.session.post(f'{self.base}/v1/register', timeout=TIMEOUT,
+                          json={'dongle_id': self.dongle_id, 'alg': self.alg, 'public_key': self.public_pem})
+    if r.status_code not in (200, 201):
+      raise HostError(f'register: HTTP {r.status_code} {r.text[:200]}')
+    store.write_atomic(marker, self.base.encode())
+
+  def token(self) -> str:
+    import jwt
+    now = int(time.time())  # noqa: TID251  JWT times are wall-clock seconds
+    return jwt.encode({'identity': self.dongle_id, 'aud': 'lane-map', 'iat': now, 'nbf': now, 'exp': now + 3600},
+                      self.private, algorithm=self.alg)
+
+  def upload(self, segment: str, filename: str) -> None:
+    self.ensure_registered()
+    with open(filename, 'rb') as f:
+      body = f.read()
+    token = self.token()
+    r = self.session.put(f'{self.base}/v1/segments/{self.dongle_id}/{segment}', data=body, timeout=TIMEOUT,
+                         headers={'Authorization': 'JWT ' + token, 'Content-Type': 'application/octet-stream',
+                                  'X-Lane-Map-Format': str(FORMAT)})
+    if r.status_code == 401:
+      # the host lost or replaced our key: register again next time
+      try:
+        os.unlink(self._registered_marker())
+      except OSError:
+        pass
+    if r.status_code not in (200, 201, 204):
+      raise HostError(f'upload {segment}: HTTP {r.status_code} {r.text[:200]}')
+
+  def _get(self, url: str, limit: int) -> bytes:
+    r = self.session.get(url, timeout=TIMEOUT, stream=True)
+    if r.status_code == 404:
+      raise FileNotFoundError(url)
+    if r.status_code != 200:
+      raise HostError(f'GET {url}: HTTP {r.status_code}')
+    data = r.raw.read(limit + 1, decode_content=True)
+    if len(data) > limit:
+      raise HostError(f'GET {url}: larger than {limit} bytes')
+    return data
+
+  def sync_map(self, area: list[float] | None) -> int:
+    """Download the aligned map's tiles that touch area [lat0, lon0, lat1, lon1]. Returns the tile count kept."""
+    try:
+      raw = self._get(f'{self.base}/v1/map/index.json', MAX_INDEX_BYTES)
+    except FileNotFoundError:
+      return 0
+    index = json.loads(raw)
+    deg = float(index.get('tile_deg', 0.05))
+    version = str(index.get('version', ''))
+    tiles = index.get('tiles', {})
+    if area is None or not (0.001 <= deg <= 1.0):
+      return 0
+    want = []
+    for key in tiles:
+      if not store.TILE_RE.match(key):
+        continue
+      i, j = (int(v) for v in key.split('_'))
+      lat0, lon0 = i * deg, j * deg
+      if lat0 <= area[2] and lat0 + deg >= area[0] and lon0 <= area[3] and lon0 + deg >= area[1]:
+        want.append(key)
+    want = want[:MAX_TILES]
+    local = store.path('map')
+    try:
+      with open(os.path.join(local, 'index.json')) as f:
+        have = json.load(f)
+    except (OSError, ValueError):
+      have = {}
+    have_version = have.get('version') if isinstance(have, dict) else None
+    for key in want:
+      dest = os.path.join(local, 'tiles', key + '.json')
+      if have_version == version and os.path.exists(dest):
+        continue
+      store.write_atomic(dest, self._get(f'{self.base}/v1/map/tiles/{key}.json', MAX_TILE_BYTES))
+    for name in os.listdir(os.path.join(local, 'tiles')) if os.path.isdir(os.path.join(local, 'tiles')) else []:
+      if name.endswith('.json') and name[:-5] not in want:
+        os.unlink(os.path.join(local, 'tiles', name))
+    store.write_atomic(os.path.join(local, 'index.json'),
+                       json.dumps({'version': version, 'tile_deg': deg, 'tiles': sorted(want)}).encode())
+    return len(want)

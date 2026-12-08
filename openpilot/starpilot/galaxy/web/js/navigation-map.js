@@ -49,6 +49,7 @@ export class RasterMap {
     this.follow = true
     // Circles drawn over the map ({ latitude, longitude, radiusKm, stroke, fill }) and a tap callback (latitude, longitude).
     this.overlays = [];
+    this.afterTiles = null
     this.onTap = null
     this.pointers = new Map()
     this.observer = new ResizeObserver(() => this.draw());
@@ -309,6 +310,8 @@ export class RasterMap {
       ctx.fillStyle = circle.fill; ctx.fill()
       ctx.setLineDash(circle.dash || []); ctx.strokeStyle = circle.stroke; ctx.lineWidth = circle.width || 2; ctx.stroke(); ctx.setLineDash([])
     }
+    // Pages that draw their own layers over the imagery (the Lane Map) set this.
+    this.afterTiles?.(ctx, pixel, width, height)
     const line = (points, casing, color, size) => {
       ctx.beginPath();
       points.forEach((point, index) => { const xy = pixel(point); index ? ctx.lineTo(...xy) : ctx.moveTo(...xy) })

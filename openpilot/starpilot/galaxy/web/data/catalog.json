@@ -46,6 +46,13 @@
       "availability": "local-only"
     },
     {
+      "name": "Lane Map",
+      "path": "/lane_map",
+      "icon": "bi-signpost-split",
+      "description": "Lane lines plotted from your drives, uploads, and the shared aligned map",
+      "availability": "local-only"
+    },
+    {
       "name": "Logs & Diagnostics",
       "path": "/logs",
       "icon": "bi-exclamation-triangle",

@@ -80,6 +80,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ReverseCruise", {PERSISTENT, BOOL, "0"}},
     {"ForceStops", {PERSISTENT, BOOL, "0"}},
     {"AlwaysAllowUploads", {PERSISTENT, BOOL, "0"}},
+    {"LaneMapEnabled", {PERSISTENT, BOOL, "1"}},  // lane_mapd: build lane-map extracts from finished drives while parked
+    {"LaneMapUpload", {PERSISTENT, BOOL, "1"}},  // lane_mapd: upload those extracts to the lane-map host
+    {"LaneMapUploadUrl", {PERSISTENT, STRING}},  // lane-map host override; empty uses the built-in one
+    {"LaneMapStatus", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},  // lane_mapd progress for Galaxy
     {"UsageStatsState", {PERSISTENT | DONT_LOG, JSON}},
     {"UsageStatsStatus", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"TeslaCoopSteering", {PERSISTENT, BOOL, "0"}},

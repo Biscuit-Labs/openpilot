@@ -1259,11 +1259,26 @@ class SettingsGatewayTest(unittest.TestCase):
       self.assertIsNone(self.params.get("RecordFront"))
       self.assertIsNone(self.params.get("RecordFrontLock"))
 
-  def test_data_page_has_only_upload_preference(self):
+  def test_data_page_has_upload_and_lane_map_preferences(self):
     self.context.value = AuthorityContext(False, None, None)
     page = self.page("data")
-    self.assertEqual([row["label"] for row in page["rows"]], ["Always Allow Uploads"])
-    self.assertTrue(page["rows"][0]["available"])
+    self.assertEqual([row["label"] for row in page["rows"]], ["Always Allow Uploads", "Lane Map Plotting", "Upload Lane Maps"])
+    self.assertTrue(all(row["available"] for row in page["rows"]))
+
+  def test_lane_map_preferences_default_on_and_save_without_a_vehicle(self):
+    self.context.value = AuthorityContext(False, None, None)
+    for index, key in ((1, "LaneMapEnabled"), (2, "LaneMapUpload")):
+      self.params.remove(key)
+      page = self.page("data")
+      row = page["rows"][index]
+      self.assertEqual((row["label"], row["value"], row["defaultValue"]), (("Lane Map Plotting", "Upload Lane Maps")[index - 1], "On", "On"))
+      intent = self.gateway.preview(page["view"], index, 0, self.session, self.generation, value="Off")
+      self.assertTrue(self.gateway.confirm(intent["intent"], self.session, self.generation))
+      self.assertFalse(self.params.get_bool(key))
+      page = self.page("data")
+      intent = self.gateway.preview(page["view"], index, 0, self.session, self.generation, value="On")
+      self.assertTrue(self.gateway.confirm(intent["intent"], self.session, self.generation))
+      self.assertTrue(self.params.get_bool(key))
 
   def test_force_stop_off_onroad_with_master_off_and_session_vehicle_guards(self):
     cp = self.context.value.cp

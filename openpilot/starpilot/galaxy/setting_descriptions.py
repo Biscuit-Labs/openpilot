@@ -103,6 +103,10 @@ DESCRIPTIONS = {
   'reset_calibration': 'Clears saved camera and steering calibration. The device recalibrates on the next drive.',
   'reset_driver_monitoring': 'Clear saved wheel-side detection. Automatic detection restarts on the next drive.',
   'AlwaysAllowUploads': 'Allows queued full logs and videos to upload over metered networks. This uses mobile data.',
+  'LaneMapEnabled': ('Plots lane lines and road edges from finished drives while parked. ' +
+                     'The Lane Map page shows them; turning this off stops new plotting and keeps what exists.'),
+  'LaneMapUpload': ('Uploads compact lane-map extracts from plotted drives so drives can be aligned into one shared map. ' +
+                    'About 3 to 5 MB per hour of driving, on Wi-Fi unless Always Allow Uploads is on.'),
   'UseVOACC': ('Use vision-only adaptive cruise control instead of radar-assisted lead detection. ' +
                'Requires StarPilot longitudinal control. Applies next drive; radar faults and safety checks remain active.'),
   'ToyotaAutoHold': ('Holds the brakes after you press the brake for over one second at a complete stop ' +

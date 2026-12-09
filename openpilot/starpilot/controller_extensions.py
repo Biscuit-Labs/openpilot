@@ -121,13 +121,10 @@ def configure_controller(CI, params):
       cloudlog.exception('Optional Volt resume input transport unavailable')
   if controller is not None and toyota_cruise_capability(cp) is not None:
     controller.reverse_cruise_input = ToyotaCruisePreference(cp, params)
-  if controller is not None and cp.brand == "honda" and getattr(controller, "modified_eps_steering", None) is not None:
-    # one settings source for the modified-EPS steering stage and the car state's steering-pressed threshold
+  if controller is not None and cp.brand == "honda" and getattr(controller, "angle_sender", None) is not None:
+    # the angle-mode settings source (Min Steer Speed, Steering Angle Rate Limit)
     from openpilot.starpilot.car.honda.modified_eps import ModifiedEpsPreferences
-    preferences = ModifiedEpsPreferences(params)
-    controller.modified_eps_settings = preferences
-    if getattr(CI, "CS", None) is not None:
-      CI.CS.modified_eps_settings = preferences
+    controller.modified_eps_settings = ModifiedEpsPreferences(params)
 
   if controller is not None and cp.brand == "honda" and getattr(controller, "bcan_blinker", None) is not None:
     # one settings source for the B-CAN turn signal toggle (opendbc/car/honda/bcan_blinker.py)
@@ -140,8 +137,10 @@ def configure_controller(CI, params):
     controller.interceptor_learning_params = BoschLearningParams(params, controller.nidec_interceptor)
 
   if controller is not None and cp.brand == "honda" and getattr(controller, "bosch_longitudinal", None) is not None:
-    from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams
+    from openpilot.starpilot.car.honda.longitudinal import BoschLaunchTunePreference, BoschLearningParams
     controller.bosch_learning_params = BoschLearningParams(params, controller.bosch_longitudinal)
+    # one settings source for the launch-tune toggle (opendbc/car/honda/bosch_longitudinal.py); read once, next start applies
+    controller.bosch_launch_tune = BoschLaunchTunePreference(params, controller.bosch_longitudinal)
 
   from opendbc.car.hyundai.g90_lead import eligible as g90_lead_eligible
   if controller is not None and g90_lead_eligible(cp):

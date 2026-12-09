@@ -129,12 +129,15 @@ class LongitudinalPlanner:
     self.dt = dt
     self.clock_ns = clock_ns
     self.allow_throttle = True
-    # lead gate on Bosch-A Hondas, radar on or vision-only (owner 2026-11-13: later braking without it)
-    self.accel_boost = AccelBoost(lead_gate=vehicle_supported(CP))
+    self.accel_boost = AccelBoost()  # upstream per-personality boost (commaai 7e5662a4db, 8ca7fef60d); Experimental Mode e2e target only
+    # lead gate on Bosch-A Hondas, radar on or vision-only (owner 2026-11-13); gates only the Set Speed Assist lift
+    self.boost_lead_gate = vehicle_supported(CP)
+    self.accel_boost_added = 0.0  # what the boost added to the e2e target this frame; published as accelBoost
     self.set_speed_assist = SetSpeedAssistController(dt=dt)
     self.set_speed_assist_active = False  # SetSpeedAssist owns the e2e candidate this frame; Accel Boost is off
     self.encouragement = Encouragement()
     self.plan_drive_id = 0
+    self.planner_cruise_speed, self.planner_cruise_speed_valid = 0.0, False  # final v_cruise of the last update()
     self.throttle_gate = ModelThrottleGate()
     self.ioniq6_throttle_gate_enabled = ioniq6_long_eligible(CP)
     self.force_stop_distance_braking = distance_braking_eligible(CP)
@@ -233,6 +236,7 @@ class LongitudinalPlanner:
       self.v_desired_filter.x = v_ego
       self.output_a_target = np.clip(sm['carState'].aEgo, ACCEL_MIN, ACCEL_MAX)
       self.a_cruise = self.output_a_target
+      self.accel_boost.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -351,6 +355,8 @@ class LongitudinalPlanner:
         v_cruise = min(v_cruise, coast_plan.speed_ceiling_mps)
     if sm['controlsState'].forceDecel or coast_plan is not None and coast_plan.force_decel:
       v_cruise = 0.0
+    self.planner_cruise_speed = float(v_cruise)  # last assignment of v_cruise: every speed controller has run
+    self.planner_cruise_speed_valid = math.isfinite(self.planner_cruise_speed)
 
     self.v_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.v_solution)
     self.a_desired_trajectory = np.interp(CONTROL_N_T_IDX, T_IDXS_MPC, self.mpc.a_solution)
@@ -453,10 +459,13 @@ class LongitudinalPlanner:
     # ease out this is exactly the Accel Boost call. is_e2e is the condition below under which the e2e candidate is
     # taken (experimentalMode); a_mpc is the MPC candidate above at the planner's action time; v_target is v_cruise
     # after every ceiling, the target of get_cruise_accel. The Experimental Speed Nudge floor still takes the max.
+    unboosted_e2e = output_a_target_e2e
     manual_model, self.set_speed_assist_active = set_speed_assist_candidate(
       self.set_speed_assist, self.accel_boost, sm, a_model=output_a_target_e2e, a_mpc=output_a_target_mpc,
       a_cruise_prev=a_cruise_prev, a_cruise=self.a_cruise, v_target=v_cruise,
-      is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state))
+      is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state),
+      lead_gate=self.boost_lead_gate, curve_offset=0.0)  # this planner has no Curve Speed offset in its e2e target
+    self.accel_boost_added = 0.0 if self.set_speed_assist_active else float(manual_model - unboosted_e2e)
     output_a_target_e2e = max(manual_model, encouraged_model)
 
     candidates = [(lead_a, self.mpc.source, output_should_stop_mpc),
@@ -579,7 +588,7 @@ class LongitudinalPlanner:
     longitudinalPlan.fcw = self.fcw
 
     longitudinalPlan.aTarget = float(self.output_a_target)
-    longitudinalPlan.accelBoost = 0.0 if self.set_speed_assist_active else float(self.accel_boost.total_boost)
+    longitudinalPlan.accelBoost = 0.0 if self.set_speed_assist_active else float(self.accel_boost_added)
     longitudinalPlan.shouldStop = bool(self.output_should_stop)
     longitudinalPlan.allowBrake = True
     longitudinalPlan.allowThrottle = bool(self.allow_throttle)
@@ -596,6 +605,8 @@ class LongitudinalPlanner:
     hold.forceStopBraking = bool(self.force_stop_distance_braking and self.force_stop_plan.forcing and
                                 self.force_stop_plan.should_stop)
     hold.forceStopEpisodeMonoTime = self.force_stop_plan.episode_ns
+    hold.plannerCruiseSpeed = self.planner_cruise_speed
+    hold.plannerCruiseSpeedValid = self.planner_cruise_speed_valid
     pm.send('longitudinalPlan', plan_send)
     pm.send('starpilotLongitudinalPlan', companion)
 

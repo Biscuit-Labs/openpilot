@@ -21,6 +21,7 @@ DESCRIPTIONS = {
     "ADB (Android Debug Bridge) allows connecting to your device over USB or over the network. " +
     "See https://docs.comma.ai/how-to/connect-to-comma for more info."
   ),
+  'ssh_key_action': tr_noop("Adds the public SSH keys of your GitHub account so you can log in to this device over SSH."),
   'ssh_key': tr_noop(
     "Warning: This grants SSH access to all public keys in your GitHub settings. Never enter a GitHub username " +
     "other than your own. A comma employee will NEVER ask you to add their GitHub username."
@@ -32,6 +33,10 @@ DESCRIPTIONS = {
     "Enabling Experimental mode is recommended when enabling openpilot longitudinal control alpha. " +
     "Changing this setting will restart openpilot if the car is powered on."
   ),
+  'joystick_debug': tr_noop("Lets joystick input steer and drive the car for testing. It replaces the normal controls while on."),
+  'long_maneuver': tr_noop("Replaces the speed planner with a scripted series of acceleration and braking test maneuvers. For tuning tests only."),
+  'lat_maneuver': tr_noop("Runs a scripted series of steering test maneuvers once speed and road are steady. For tuning tests only."),
+  'ui_debug': tr_noop("Shows touch positions and the UI frame rate on the device screen."),
   'cellular_disabled': tr_noop(
     "Hang up cellular data and don't redial. The modem stays registered and the SIM is untouched. " +
     "Remote access over cellular data is unavailable while this is enabled."
@@ -61,11 +66,11 @@ class DeveloperLayout(Widget):
       initial_state=self._params.get_bool("SshEnabled"),
       callback=self._on_enable_ssh,
     )
-    self._ssh_keys = ssh_key_item(lambda: tr("SSH Keys"), description=lambda: tr(DESCRIPTIONS["ssh_key"]))
+    self._ssh_keys = ssh_key_item(lambda: tr("SSH Keys"), description=lambda: tr(DESCRIPTIONS["ssh_key_action"]) + " " + tr(DESCRIPTIONS["ssh_key"]))
 
     self._joystick_toggle = toggle_item(
       lambda: tr("Joystick Debug Mode"),
-      description="",
+      description=lambda: tr(DESCRIPTIONS["joystick_debug"]),
       initial_state=self._params.get_bool("JoystickDebugMode"),
       callback=self._on_joystick_debug_mode,
       enabled=ui_state.is_offroad,
@@ -73,14 +78,14 @@ class DeveloperLayout(Widget):
 
     self._long_maneuver_toggle = toggle_item(
       lambda: tr("Longitudinal Maneuver Mode"),
-      description="",
+      description=lambda: tr(DESCRIPTIONS["long_maneuver"]),
       initial_state=self._params.get_bool("LongitudinalManeuverMode"),
       callback=self._on_long_maneuver_mode,
     )
 
     self._lat_maneuver_toggle = toggle_item(
       lambda: tr("Lateral Maneuver Mode"),
-      description="",
+      description=lambda: tr(DESCRIPTIONS["lat_maneuver"]),
       initial_state=self._params.get_bool("LateralManeuverMode"),
       callback=self._on_lat_maneuver_mode,
     )
@@ -95,7 +100,7 @@ class DeveloperLayout(Widget):
 
     self._ui_debug_toggle = toggle_item(
       lambda: tr("UI Debug Mode"),
-      description="",
+      description=lambda: tr(DESCRIPTIONS["ui_debug"]),
       initial_state=self._params.get_bool("ShowDebugInfo"),
       callback=self._on_enable_ui_debug,
     )

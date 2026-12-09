@@ -335,7 +335,7 @@ def test_run_xcpd_invokes_survey_for_unknown_fw(monkeypatch, tmp_path):
       self._cp = cp_bytes
 
     def get_bool(self, key: str) -> bool:
-      return key == "AlphaHondaXcpDaemon"
+      return key == "AlphaHondaXcpRadarAssist"
 
     def get(self, key: str, *_args, **_kwargs):
       return self._cp if key == "CarParams" else None

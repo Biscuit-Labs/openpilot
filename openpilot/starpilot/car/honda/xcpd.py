@@ -20,7 +20,7 @@ from openpilot.starpilot.car.honda.xcp_radar_logger import (
 )
 from openpilot.starpilot.car.honda.xcp_tx_channel import XcpTxSender
 
-PARAM_KEY = "AlphaHondaXcpDaemon"
+PARAM_KEY = "AlphaHondaXcpRadarAssist"  # the one combined toggle; AlphaHondaXcpDaemon is deprecated/ignored
 
 
 def _drain_latest(sock, recv_fn):

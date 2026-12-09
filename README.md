@@ -14,7 +14,7 @@ A stock Honda Bosch-A radar (`36802-*`) has **two separate XCP gates**:
    - Installing openpilot **does not** modify radar NVM automatically. Writing `2E FD 07` requires UDS service access (`0x18DAB0F1`), which normal Panda driving safety blocks.
    - Until this flag is set, the radar does not reply to XCP `CONNECT` (`0x1EC00079`). You unlock it **once** over SSH while parked using [`enable_bosch_a_xcp.py`](openpilot/starpilot/car/honda/enable_bosch_a_xcp.py), which saves an immutable factory backup first.
 2. **Per-Session XCP Seed/Key (`0xF8`/`0xF7` on `0x1EC00079`) — Automatic After Step 1:**
-   - Once `DID 0xFD07` is enabled on your radar and **Honda XCP Radar Daemon** (`AlphaHondaXcpDaemon`) is turned on in the UI, `xcpd` unlocks XCP sessions automatically on every boot/drive using Panda's whitelisted read-only XCP safety carve-out.
+   - Once `DID 0xFD07` is enabled on your radar and **XCP Radar Assist (Bosch-A) (Beta)** (`AlphaHondaXcpRadarAssist`) is turned on in the UI, `xcpd` unlocks XCP sessions automatically on every boot/drive using Panda's whitelisted read-only XCP safety carve-out.
 
 ---
 
@@ -113,7 +113,7 @@ sudo reboot
 
 ### Step 5 — Enable XCP in openpilot UI
 
-1. After reboot, enable **Honda XCP Radar Daemon** (`AlphaHondaXcpDaemon`) in settings.
+1. After reboot, enable **XCP Radar Assist (Bosch-A) (Beta)** (`AlphaHondaXcpRadarAssist`) in settings.
 2. **If your FW is in the pre-mapped table:** `xcpd` immediately begins low-latency `Array B` reads on your next drive (and you can enable **Honda XCP Radar Assist** if desired).
 3. **If your FW is unmapped:** `XcpRadarLogger` fails closed (`enabled = False`) so it never reads wrong RAM offsets while driving, and `xcpd` automatically runs `XcpFwSurvey` while parked.
 
@@ -125,7 +125,7 @@ If your radar firmware is not in the table yet, share **either**:
   ```bash
   scp comma@<device-ip>:/data/xcp_fd07_backups/*_xcp_survey.json .
   ```
-- **Option B (Automatic via `rlog`):** With **Honda XCP Radar Daemon** enabled, turn ignition ON and sit in **Park** for ~30–60 seconds so `xcpd` logs the flash banner and 1–5 constructor pages into the route `rlog`, let the route upload to comma connect, and share the **route ID / connect link**.
+- **Option B (Automatic via `rlog`):** With **XCP Radar Assist (Bosch-A) (Beta)** enabled, turn ignition ON and sit in **Park** for ~30–60 seconds so `xcpd` logs the flash banner and 1–5 constructor pages into the route `rlog`, let the route upload to comma connect, and share the **route ID / connect link**.
 
 ### Step 7 — Offline Reconstruction from a Shared Route (Maintainers)
 

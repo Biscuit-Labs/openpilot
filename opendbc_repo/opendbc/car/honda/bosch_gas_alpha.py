@@ -20,8 +20,7 @@ import time
 
 ALPHA_MIN = -0.2
 ALPHA_MAX = 0.2
-SAVE_MIN_INTERVAL_S = 10.0
-SAVE_MIN_DELTA = 0.002
+SAVE_MIN_INTERVAL_S = 1.0  # MVL 0a12a896c / 9c8eb21ed: at most one write per second, unchanged values skipped, no fsync
 DEFAULT_PATH = "/data/honda_bosch_gas_alpha.json"
 PATH_ENV = "HONDA_GAS_ALPHA_PATH"
 
@@ -68,11 +67,11 @@ class GasAlphaStore:
       pass
 
   def maybe_save(self, value: float) -> bool:
-    """Start a background write if >10 s since the last one and the value moved by more than 0.002."""
+    """Start a background write if >= 1 s since the last one and the value differs from the last saved value."""
     if not valid_alpha(value):
       return False
     now = self.clock()
-    if now - self.last_save_t < SAVE_MIN_INTERVAL_S or abs(value - self.last_saved) <= SAVE_MIN_DELTA:
+    if now - self.last_save_t < SAVE_MIN_INTERVAL_S or value == self.last_saved:
       return False
     if self.thread is not None and self.thread.is_alive():
       return False

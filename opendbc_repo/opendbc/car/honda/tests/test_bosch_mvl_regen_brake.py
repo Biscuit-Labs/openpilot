@@ -197,22 +197,23 @@ def test_store_default_path_when_env_unset(monkeypatch):
   assert GasAlphaStore().path == "/data/honda_bosch_gas_alpha.json"
 
 
-def test_store_rate_limit_and_delta(alpha_file):
+def test_store_rate_limit_and_unchanged_skip(alpha_file):
   clock = FakeClock()
   s = GasAlphaStore(clock=clock)
-  assert not s.maybe_save(0.002)    # not more than 0.002 from the loaded 0.0
+  assert not s.maybe_save(0.0)      # equal to the loaded 0.0: skipped
   assert not alpha_file.exists()
   assert s.maybe_save(0.05)
   settle(s)
-  clock.t += 9.9
-  assert not s.maybe_save(0.15)     # changed, but under 10 s since the last write
+  clock.t += 0.9
+  assert not s.maybe_save(0.15)     # changed, but under 1 s since the last write
   settle(s)
   assert json.loads(alpha_file.read_text())["gas_alpha"] == 0.05
   clock.t += 0.2
-  assert not s.maybe_save(0.051)    # 10 s passed, change 0.001 <= 0.002
-  assert s.maybe_save(0.053)        # 0.003 > 0.002
+  assert not s.maybe_save(0.05)     # 1 s passed, value unchanged
+  assert s.maybe_save(0.0501)       # any change is saved
   settle(s)
-  assert json.loads(alpha_file.read_text())["gas_alpha"] == 0.053
+  assert json.loads(alpha_file.read_text())["gas_alpha"] == 0.0501
+  clock.t += 1.0
   assert not s.maybe_save(float("nan")) and not s.maybe_save(0.5)
 
 
@@ -258,7 +259,7 @@ def test_brake_pid_inactive_at_3_mps_and_above(speed):
   assert c.brake_pid.i == 0.0
 
 
-@pytest.mark.parametrize("accel,speed,kw", ((0.0, 2.0, {}), (0.4, 2.0, {}), (-0.3, 0.0, {}), (-0.3, 2.0, dict(active=False)),
+@pytest.mark.parametrize("accel,speed,kw", ((0.4, 2.0, {}), (-0.3, 0.0, {}), (-0.3, 5e-4, {}), (-0.3, 2.0, dict(active=False)),
                                            (-0.3, 2.0, dict(gas=True))))
 def test_brake_pid_inactive_outside_its_window(accel, speed, kw):
   c = owner(CAR.HONDA_CIVIC_2022)
@@ -266,6 +267,19 @@ def test_brake_pid_inactive_outside_its_window(accel, speed, kw):
   for _ in range(100):
     c.update(cc, cs, accel)
   assert c.brake_pid.i == 0.0
+
+
+def test_brake_pid_engages_at_zero_accel_but_not_at_standstill():
+  c = owner(CAR.HONDA_CIVIC_2022)
+  cc, cs = inputs(speed=2.0, measured=0.5)  # asked 0.0, car accelerating: error -0.5
+  for _ in range(10):
+    c.update(cc, cs, 0.0)
+  assert c.brake_pid.i < 0.0
+  d = owner(CAR.HONDA_CIVIC_2022)
+  cc, cs = inputs(speed=0.0, measured=0.5)
+  for _ in range(10):
+    d.update(cc, cs, 0.0)
+  assert d.brake_pid.i == 0.0
 
 
 def test_brake_pid_releases_at_point_zero_two_per_frame():

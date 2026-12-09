@@ -329,12 +329,13 @@ class BoschLongitudinal:
     return long_control_state == LongCtrlState.stopping and self.accel <= 0.0
 
   def _update_brake_pid(self, CC, CS, accel: float) -> float:
-    """MVL integral-only extra brake: active for accel < 0 and 0 < vEgo < 3; elsewhere released 0.02 per frame.
+    """MVL integral-only extra brake: active for accel < 1e-3 and vEgo < 3 except |vEgo| < 1e-3 (standstill); elsewhere
+    released 0.02 per frame.
     The error uses the accel before the PID (34ff44694). Never adds gas. Also released when long control is not
     active or the driver is on the gas (the integrator must not wind while openpilot is not commanding)."""
     pid = self.brake_pid
     v_ego = CS.out.vEgo
-    if CC.longActive and not CS.out.gasPressed and accel < 0.0 and 0.0 < v_ego < BOSCH_BRAKE_PID_V_MAX:
+    if CC.longActive and not CS.out.gasPressed and accel < 1e-3 and v_ego < BOSCH_BRAKE_PID_V_MAX and not (-1e-3 < v_ego < 1e-3):
       addon = pid.update(error=accel - CS.out.aEgo, speed=v_ego)
       return min(accel, accel + float(addon))
     if pid.i < 0.0:

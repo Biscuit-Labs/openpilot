@@ -939,6 +939,7 @@ class FeatureSettingsOwner:
               FeatureRow("", "Wheel Controls", "Assign steering-wheel buttons and cruise behavior", page=FeaturePage.WHEEL, available=True),
               FeatureRow("", "Night Star", "Modified-EPS steering and this fork's own settings", page=FeaturePage.NIGHT_STAR, available=True)]
       if (self._long_pitch_capability() is not None or self._bolt_disable_capability() is not None or
+          self._icbm_capability() is not None or
           self._auto_hold_capability() is not None or self._toyota_sng_capability() is not None or self._jeep_hold_capability() is not None or
           self._pedal_setup_capability() is not None or
           self.subaru_smoothing.capability() is not None or

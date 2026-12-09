@@ -279,7 +279,7 @@ class CarState(CarStateBase):
     # gateway car: the EPS's own angle-loop faults show in no stock frame, so watch the wheel follow the target
     if self.eps_cal_status.stock and self.eps_cal_status.update_tracking(
         ret.steeringAngleDeg, self.linear_angle.steer_ok, ret.steeringPressed,
-        cp.vl["STEER_MOTOR_TORQUE"]["MOTOR_TORQUE"]):
+        cp.vl["STEER_MOTOR_TORQUE"]["MOTOR_TORQUE"], ret.steeringRateDeg):
       ret.steerFaultTemporary = True
     # VSA yaw sensor. The DBC signal is clockwise-positive; yawRate is left-positive like steeringAngleDeg.
     if self.yaw_rate is not None:

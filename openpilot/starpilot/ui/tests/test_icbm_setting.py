@@ -53,3 +53,9 @@ def test_apply_while_driving_is_authorized_but_needs_the_capability_match(tmp_pa
   assert o._apply_icbm(req(('wrong', 1))) is False
   assert o._apply_icbm(req(None)) is False
   assert o._apply_icbm(req(cap)) is True
+
+
+def test_eligible_car_can_reach_the_vehicle_settings_page(tmp_path):
+  # The ICBM row lives on Vehicle Settings, so an ICBM-only car (no BSM, no other vehicle feature) still needs the entry.
+  state = owner(honda(), Params(str(tmp_path / 'missing'))).snapshot('hub', parked=True, system_long=False, lateral_context=False, metric=False)
+  assert any(row.label == 'Vehicle Settings' for row in state.rows)

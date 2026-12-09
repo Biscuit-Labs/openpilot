@@ -67,7 +67,7 @@ def test_braking_hysteresis_stopping_and_inactive_release():
   assert controller.update(cc, cs, -0.03)[3]
   assert not controller.update(cc, cs, -0.01)[3]
   cc.actuators.longControlState = "stopping"
-  assert controller.update(cc, cs, 0.1)[3]
+  assert controller.update(cc, cs, 0.0)[3]  # stopping needs accel <= 0 (MVL 770d31735)
   cc.longActive = False
   assert not controller.update(cc, cs, 0.0)[3]
 
@@ -156,6 +156,7 @@ def test_civic_gas_after_release_ramps_from_35_instead_of_jumping_to_the_cap():
   cc, cs = inputs(speed=3.0)
   for _ in range(100):
     controller.update(cc, cs, -0.4)
+  controller.gas_alpha = 0.0  # this fixture holds aEgo at 0, which would otherwise teach the zero-gas offset
   gases = []
   for _ in range(int(BOSCH_A_RELEASE_GAS_RAMP_S / controller.brake_edge.dt) + 20):
     _, gas, _, braking = controller.update(cc, cs, 0.3)
@@ -173,7 +174,7 @@ def test_civic_gas_after_release_ramps_from_35_instead_of_jumping_to_the_cap():
 def test_civic_brake_edge_keeps_stopping_and_long_drop_behavior():
   controller = owner(CAR.HONDA_CIVIC_BOSCH)
   cc, cs = inputs(speed=1.0, state="stopping")
-  assert controller.update(cc, cs, 0.1)[3]
+  assert controller.update(cc, cs, 0.0)[3]  # stopping needs accel <= 0 (MVL 770d31735)
   cc.longActive = False
   assert not controller.update(cc, cs, -1.0)[3]
 
@@ -350,6 +351,7 @@ def test_launch_tune_off_is_bit_identical_over_two_launches():
   controller = BoschLongitudinal(cp, params)
   ref = Before(params)
   assert not controller.launch_tune_enabled
+  controller._learn_gas_alpha = lambda *args: None  # the reference has no zero-gas offset learner
   for k in range(n):
     cc = structs.CarControl(longActive=bool(long_active[k]))
     cc.actuators.longControlState = str(state[k])

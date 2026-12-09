@@ -6,11 +6,11 @@ from opendbc.car import Bus, DT_CTRL, rate_limit, make_tester_present_msg, struc
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import hondacan
 from opendbc.car.honda.angle_profiles import angle_profile
-from opendbc.car.honda.clarity_angle_mode import AngleModeSender, angle_mode, beyond_limit, sender_follow
+from opendbc.car.honda.honda_meps_angle_mode import ENGAGE_FADE_S, RAW_PER_DEG, AngleModeSender, angle_mode
 from opendbc.car.honda.meps import protocol as meps_protocol
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
-from opendbc.car.honda.modified_eps import ModifiedEpsSteering, below_min_steer_speed, current_settings, get_eps_modified_steering_pressed, modified_eps  # noqa: F401
+from opendbc.car.honda.modified_eps import below_min_steer_speed, current_settings
 from opendbc.car.honda.nidec_interceptor import NidecInterceptor, create_command, qualified as interceptor_qualified
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal, qualified as bosch_long_qualified
 from opendbc.car.honda import pcm_acc
@@ -123,6 +123,30 @@ def process_hud_alert(hud_alert):
   return alert_fcw, alert_steer_required
 
 
+# ICBM counter sync (ICBMCounterSync, STATUS 77). Route 25b seg 3: the car stepped its set speed only
+# after two consecutive injected SCM_BUTTONS frames whose 2-bit COUNTER followed its own last frame
+# (3 of 3 clean pairs stepped, a lone in-sequence frame did not); the packer's free-running counter
+# hit that by chance. Synced presses go out right after each new car frame (25 Hz) with its
+# counter + 1: pressed for PRESS car frames, then released for the rest of the period.
+# + uses a longer period to limit overshoot above the target.
+ICBM_SYNC_PRESS_CAR_FRAMES = 2
+ICBM_SYNC_DECEL_PERIOD_CAR_FRAMES = 4
+ICBM_SYNC_ACCEL_PERIOD_CAR_FRAMES = 5
+
+
+def icbm_counter_sync_step(car_counter: int, last_car_counter: int, phase: int, decreasing: bool):
+  """One control frame of counter-synced ICBM presses.
+
+  Returns (counter to send or None, updated last_car_counter, updated phase).
+  """
+  if car_counter < 0 or car_counter == last_car_counter:
+    return None, last_car_counter, phase
+  period = ICBM_SYNC_DECEL_PERIOD_CAR_FRAMES if decreasing else ICBM_SYNC_ACCEL_PERIOD_CAR_FRAMES
+  phase %= period
+  counter = (car_counter + 1) % 4 if phase < ICBM_SYNC_PRESS_CAR_FRAMES else None
+  return counter, car_counter, (phase + 1) % period
+
+
 class CarController(CarControllerBase):
   def __init__(self, dbc_names, CP):
     super().__init__(dbc_names, CP)
@@ -138,17 +162,15 @@ class CarController(CarControllerBase):
     # lane change and cancels it after. The toggle is attached from openpilot (bcan_blinker_settings)
     self.bcan_blinker = BcanBlinker() if CP.flags & HondaFlags.HAS_BSM else None
     self.bcan_blinker_settings = None
+    self.last_button_frame = 0
+    self.icbm_last_car_counter = -1
+    self.icbm_sync_phase = 0
     self.tja_control = bool(CP.flags & HondaFlags.BOSCH_TJA_CONTROL)
-    # every modified-EPS Honda steers through ModifiedEpsSteering (override detector and fade, minimum steer
-    # speed, opt-in rate limit). It replaces 7.0's Civic Bosch-only ModifiedCivicSteering, whose torque low-pass here
-    # read as safety limiting in controlsd and froze the lateral integrator. openpilot attaches modified_eps_settings.
-    self.modified_eps_steering = ModifiedEpsSteering() if modified_eps(CP) else None
-    # angle mode (protocol v3, build 0x0E on, meps/protocol.py): a profile car (angle_profiles.py) is linear from the
+    # angle mode (protocol v3, build 0x15, meps/protocol.py): a profile car (angle_profiles.py) is linear from the
     # start, with the sender's limits from panda's row for it
     self.angle_sender = AngleModeSender(angle_profile(CP)) if angle_mode(CP) else None
     self.apply_angle_raw = 0
-    self.angle_yield = False  # the driver overrides this frame (YIELD, target follows the wheel)
-    self.modified_eps_settings = None
+    self.modified_eps_settings = None   # openpilot attaches the angle-mode settings (Min Steer Speed, rate limit)
     # Clarity with an interceptor: the PCM stays in ACC while openpilot is engaged (honda/pcm_acc.py)
     self.keep_pcm_acc = pcm_acc.qualified(CP)
     self.standstill_hold = pcm_acc.StandstillHold()
@@ -200,6 +222,11 @@ class CarController(CarControllerBase):
       _projection.begin(CC.actuators.torque, self.frame)
     actuators = CC.actuators
     hud_control = CC.hudControl
+
+    # for premature standstill workaround
+    CS.long_active = bool(CC.longActive)
+    CS.plan_accel = float(actuators.accel)
+
     hud_v_cruise = hud_control.setSpeed / CS.v_cruise_factor if hud_control.speedVisible else 255
     if hud_control.speedVisible and not CS.dynamic_v_cruise_units and not CS.is_metric:
       # Imperial cluster reads whole kph on Honda's 1.6 kph-per-mph grid. Exact 50 mph
@@ -232,20 +259,14 @@ class CarController(CarControllerBase):
       # Accord angle-loop EPS: the angle setpoint takes the place of the torque command in the 0xE4 STEER_TORQUE field
       apply_angle, apply_torque = self._update_angle(CC, CS)
       limited_torque, lkas_active = 0.0, CC.latActive
-    elif self.modified_eps_steering is not None:
-      limited_torque, lkas_active, meps_pressed = self.modified_eps_steering.update(CC, CS, current_settings(self.modified_eps_settings))
-      if self.angle_sender is not None:
-        # Angle mode keeps steering through an override: while the driver presses the frames say YIELD (the EPS drops the
-        # loop's authority to 0 at once, the stock arm-2 abort) and the sent target follows the wheel; on the release DRIVE
-        # comes back at once and the target walks from the wheel to the plan over Override Fade Up. Override Fade Down,
-        # Torque During Override and Assist During Override are torque-mode settings and do not apply here.
-        mset = current_settings(self.modified_eps_settings)
-        self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
-        pressed = bool(meps_pressed or CS.out.steeringPressed)
-        # a release with the wheel past panda's 3.6 m/s^2 angle keeps yielding until the wheel is back inside
-        held = self.angle_yield and self.angle_sender.sent_active and beyond_limit(self.angle_sender, CS.out.steeringAngleDeg, CS.out.vEgo)
-        self.angle_yield = pressed or held
-        lkas_active = bool(CC.latActive and not below_min_steer_speed(CS.out.vEgo, mset.min_steer_speed_mph))
+    elif self.angle_sender is not None:
+      # Build 0x15 owns the whole override law (authority law and backstop inside the EPS): a driver press changes nothing
+      # here, the frames stay DRIVE with the plan as the target and the EPS lets go of the wheel by itself. Angle Mode off or
+      # no angle build announced has no angle sender: that is the stock torque path below.
+      limited_torque = 0.0
+      mset = current_settings(self.modified_eps_settings)
+      self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
+      lkas_active = bool(CC.latActive and not below_min_steer_speed(CS.out.vEgo, mset.min_steer_speed_mph))
     else:
       limited_torque = rate_limit(torque_cmd, self.last_torque, -self.params.STEER_DELTA_DOWN * DT_CTRL,
                                   self.params.STEER_DELTA_UP * DT_CTRL)
@@ -285,24 +306,19 @@ class CarController(CarControllerBase):
     # Send steering command.
     v3_byte2 = None
     if self.angle_sender is not None:
-      # protocol v3 (meps/protocol.py, build 0x0E on): angle frames carry the marker in byte 2 (bits 3:2 = 3, request 0)
-      # with DRIVE / YIELD in bit 6; byte 3 stays 0; STANDBY (0x0D, target 0) while not steering. Authority is binary:
-      # YIELD = 0 at once in the EPS, DRIVE = the EPS's own slew; the resume is shaped by the target (effort fade).
-      # Targets go out only while 0x6A4 reports a v3 build ready (angle_ready); any other firmware ignores these frames
+      # protocol v3 (meps/protocol.py, build 0x15): angle frames carry the marker in byte 2 (0x4C DRIVE: bits 3:2 = 3, request
+      # 0, bit 6); byte 3 stays 0; STANDBY (0x0D, target 0) while not steering. Never a YIELD frame: the EPS owns the override
+      # law. Targets go out only while 0x6A4 reports the v3 build ready (angle_ready); any other firmware ignores these frames
       # (request 0) and eps_cal_status faults it, so nothing steers.
       settings = current_settings(self.modified_eps_settings)
       self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
-      if lkas_active and angle_ready and self.angle_yield and self.angle_sender.sent_active:
-        self.apply_angle_raw, sent = sender_follow(self.angle_sender, CS.out.steeringAngleDeg, CS.out.steeringRateDeg,
-                                                   CS.out.vEgo), True
-      else:
-        self.apply_angle_raw, sent = self.angle_sender.update(
-          lkas_active, actuators.steeringAngleDeg, CS.out.steeringAngleDeg, CS.out.vEgo, angle_ready,
-          CS.out.steeringRateDeg, settings.fade_up_s, rate_limit_deg_s=settings.angle_rate_limit_deg_s)
-      v3_byte2 = meps_protocol.v3_byte2(not self.angle_yield) if sent else meps_protocol.V3_STANDBY
+      self.apply_angle_raw, sent = self.angle_sender.update(
+        lkas_active, actuators.steeringAngleDeg, CS.out.steeringAngleDeg, CS.out.vEgo, angle_ready,
+        CS.out.steeringRateDeg, ENGAGE_FADE_S, rate_limit_deg_s=settings.angle_rate_limit_deg_s)
+      v3_byte2 = meps_protocol.V3_DRIVE if sent else meps_protocol.V3_STANDBY
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent
-      CS.eps_cal_status.note_angle_request(sent)
+      CS.eps_cal_status.note_angle_request(sent, self.apply_angle_raw / RAW_PER_DEG)
     can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, lkas_active, self.tja_control,
                                                       angle_arm=self.params.ANGLE_ARM if self.angle_mode else None,
                                                       v3_byte2=v3_byte2))
@@ -348,6 +364,23 @@ class CarController(CarControllerBase):
         can_sends.append(hondacan.spam_buttons_command(self.packer, self.CAN, CruiseButtons.CANCEL, self.CP))
       elif CC.cruiseControl.resume:
         can_sends.append(hondacan.spam_buttons_command(self.packer, self.CAN, CruiseButtons.RES_ACCEL, self.CP))
+      else:
+        # ICBM: stock ACC keeps the radar and does the following; openpilot only walks its set speed with
+        # button presses. icbm_caller decides the direction; 0 means hold. Never in a cancel/resume frame.
+        icbm_button = {1: CruiseButtons.RES_ACCEL, 2: CruiseButtons.DECEL_SET}.get(getattr(CS, "icbm_send_button", 0))
+        if icbm_button is None:
+          # Idle: the first press of the next run goes out on the next car frame.
+          self.icbm_sync_phase = 0
+        elif getattr(CS, "icbm_counter_sync", False):
+          counter, self.icbm_last_car_counter, self.icbm_sync_phase = icbm_counter_sync_step(
+            int(getattr(CS, "scm_buttons_counter", -1)), self.icbm_last_car_counter, self.icbm_sync_phase,
+            icbm_button == CruiseButtons.DECEL_SET)
+          if counter is not None:
+            can_sends.append(hondacan.spam_buttons_command(self.packer, self.CAN, icbm_button, self.CP, counter=counter))
+            self.last_button_frame = self.frame
+        elif (self.frame - self.last_button_frame) * DT_CTRL > 0.05:
+          can_sends.append(hondacan.spam_buttons_command(self.packer, self.CAN, icbm_button, self.CP))
+          self.last_button_frame = self.frame
 
     else:
       # Send gas and brake commands.

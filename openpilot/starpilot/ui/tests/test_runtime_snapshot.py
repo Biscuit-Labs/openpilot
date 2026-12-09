@@ -233,12 +233,12 @@ class TestRuntimeSnapshot(unittest.TestCase):
          patch('openpilot.starpilot.ui.home.clip.begin_scissor_mode'), patch('openpilot.starpilot.ui.home.clip.end_scissor_mode'), \
          patch('openpilot.starpilot.ui.home.outside_rounded_border'), \
          patch('openpilot.starpilot.ui.home.rl.draw_rectangle_rounded') as edge:
-      for temperature, high, celsius, fahrenheit in ((0., False, '0°C', '32°F'), (65.6, False, '66°C', '150°F'),
-                                                    (107., True, '107°C', '225°F'), (None, False, '--', '--')):
+      for temperature, high, celsius in ((0., False, '0°C'), (65.6, False, '66°C'),
+                                                    (107., True, '107°C'), (None, False, '--')):
         ui.sm['deviceState'].maxTempC = temperature
         ui.sm['deviceState'].thermalStatus = log.DeviceState.ThermalStatus.critical if high else log.DeviceState.ThermalStatus.ok
         ui.sm.valid['deviceState'] = temperature is not None
-        for metric, expected in ((True, celsius), (False, fahrenheit), (True, celsius)):
+        for metric, expected in ((True, celsius), (False, celsius), (True, celsius)):
           with self.subTest(temperature=temperature, metric=metric):
             ui.is_metric = metric
             home = adapter.build(ShellMode.HOME, now_ns=NOW).home

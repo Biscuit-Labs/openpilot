@@ -1,5 +1,5 @@
 """Steering Prediction Time (NrdrClarityAngleLookaheadMs, port of nrdr 25f309ef). Exercises modeld's actual frame-input
-block (extracted from main() by AST) without a GPU or a vehicle: with the setting off, on any other car, in torque
+block (extracted from main() by AST) without a GPU or a vehicle: with the setting off, on any other brand, in torque
 mode, or on a plan-only model, every model input must equal what the runner built before the port (the block with its
 original lat_action_t line restored)."""
 import ast
@@ -29,19 +29,21 @@ class MissingKeyParams(Params):
     raise KeyError(key)   # a params library built before the key: UnknownKeyName
 
 
-CLARITY_ANGLE = NS(brand="honda", carFingerprint="HONDA_CLARITY", steerControlType="angle")
+MEPS_ANGLE = NS(brand="honda", carFingerprint="HONDA_CLARITY", steerControlType="angle")
 
 
 @pytest.mark.parametrize("ms", [0, None, -5, 1, 7, True, 405, 5, 225, 400, 5.0, "225"])
 def test_horizon_only_for_a_valid_setting_on_an_angle_clarity(ms):
   params = Params({KEY: ms})
-  assert clarity_manual_lookahead(params, CLARITY_ANGLE) == (ms / 1000 if type(ms) is int and ms in (5, 225, 400) else None)
-  for field, value in (("brand", "toyota"), ("carFingerprint", "HONDA_CIVIC"), ("steerControlType", "torque")):
-    assert clarity_manual_lookahead(params, NS(**(vars(CLARITY_ANGLE) | {field: value}))) is None
+  assert clarity_manual_lookahead(params, MEPS_ANGLE) == (ms / 1000 if type(ms) is int and ms in (5, 225, 400) else None)
+  civic = NS(**(vars(MEPS_ANGLE) | {"carFingerprint": "HONDA_CIVIC_BOSCH"}))   # any angle-mode Honda, the Clarity like the fleet
+  assert clarity_manual_lookahead(params, civic) == (ms / 1000 if type(ms) is int and ms in (5, 225, 400) else None)
+  for field, value in (("brand", "toyota"), ("steerControlType", "torque")):
+    assert clarity_manual_lookahead(params, NS(**(vars(MEPS_ANGLE) | {field: value}))) is None
 
 
 def test_unknown_key_is_off():
-  assert clarity_manual_lookahead(MissingKeyParams(), CLARITY_ANGLE) is None
+  assert clarity_manual_lookahead(MissingKeyParams(), MEPS_ANGLE) is None
 
 
 def test_timed_action_head():
@@ -74,7 +76,8 @@ def _run(block, model, manual, cls_catalog, jetlink):
   ctx = {"np": np, "DT_MDL": 0.05, "CatalogModelState": cls_catalog, "jetlink_model": jetlink, "model": model, "sm": sm,
          "prev_action": prev_action, "lat_delay": 0.15, "long_delay": 0.5, "v_ego": 12.0, "vec_desire": np.zeros(8),
          "traffic_convention": np.array([1., 0.]), "frame_drop_ratio": 0.0, "manual_lookahead": manual,
-         "lateral_model_times": lateral_model_times, "timed_action_head": timed_action_head}
+         "lateral_model_times": lateral_model_times, "timed_action_head": timed_action_head,
+         "LaboratoryPair": type("LaboratoryPair", (), {})}   # modeld's frame block now tests isinstance(model, LaboratoryPair)
   exec(block, ctx)
   return ctx
 

@@ -85,6 +85,10 @@ else:
 
 
 class CameraView(Widget):
+  # Defaults for views built without __init__ (tests); __init__ sets the real values.
+  _software_renderer = False
+  _use_egl = False
+
   FRAGMENT_SHADER = FRAME_FRAGMENT_SHADER
 
   def __init__(self, name: str, stream_type: VisionStreamType):

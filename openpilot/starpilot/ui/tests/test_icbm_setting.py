@@ -62,7 +62,7 @@ def test_eligible_car_can_reach_the_vehicle_settings_page(tmp_path):
 
 
 def test_row_is_enabled_with_the_real_galaxy_authority(tmp_path):
-  # The galaxy "vehicle" group means Toyota Auto Hold; gating ICBM on it greyed the row out on every Honda.
+  # The galaxy "vehicle" group means Toyota Auto Hold; gating ICBM on it grayed the row out on every Honda.
   from openpilot.starpilot.galaxy.settings import AuthorityContext, _qualified
   cp = honda()
   o = owner(cp, Params(str(tmp_path / 'ICBM')), lambda g: _qualified(AuthorityContext(False, cp, None), g))

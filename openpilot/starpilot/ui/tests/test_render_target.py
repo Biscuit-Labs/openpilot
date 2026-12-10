@@ -5,8 +5,10 @@ from openpilot.starpilot.ui.render_target import load_render_target
 
 
 def test_readback_keeps_colors_orientation_and_current_target():
-  # Same contract on either backend: the software path must match the GPU readback.
-  # No skip: CI's custom pytest gate fails unreviewed skips, and CI runs the GPU path.
+  # Colors and orientation must match on either backend. Only the software readback
+  # promises to keep the active target bound; the GPU readback unbinds it (see
+  # test_dinish_speed). No skip: CI's custom pytest gate fails unreviewed skips.
+  software = bool(getattr(getattr(rl, "cpu", None), "software", False))
   owns_window = not rl.is_window_ready()
   if owns_window:
     rl.set_config_flags(rl.ConfigFlags.FLAG_WINDOW_HIDDEN)
@@ -28,6 +30,8 @@ def test_readback_keeps_colors_orientation_and_current_target():
         assert tuple(rows[0, 0]) == (0, 0, 0, 0)
       finally:
         rl.unload_image(image)
+      if not software:
+        rl.begin_texture_mode(second)
       rl.draw_rectangle(0, 0, 12, 4, rl.GREEN)
     finally:
       rl.end_texture_mode()

@@ -206,7 +206,10 @@ class CarInterface(CarInterfaceBase):
     elif candidate == CAR.HONDA_CLARITY:
       # angle mode, if chosen, is applied after this by card's startup hook (honda_meps_angle_mode.py)
       ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.8], [0.24]]
-      ret.stopAccel = 0.0
+      # upstream's stopAccel -2.0 (nrdr's Clarity runs it too): the stopping brake keeps building from the last request
+      # instead of holding it flat, which was only the ~33 creep term when a stop began with a faded request
+      # (00000150--9a29173277--20). StarPilot's snapshot had 0.0 here.
+      ret.stopAccel = -2.0
 
     elif candidate == CAR.ACURA_RDX:
       ret.lateralTuning.pid.kpV, ret.lateralTuning.pid.kiV = [[0.8], [0.24]]

@@ -59,11 +59,12 @@ A stock Honda Bosch-A radar (`36802-*`) has **two separate XCP gates**:
   ```bash
   ssh comma@<device-ip>
   cd /data/openpilot
+  git remote set-branches origin Honda-ATM-Angle-v3only-xcp-radar
   git fetch origin Honda-ATM-Angle-v3only-xcp-radar
-  git checkout Honda-ATM-Angle-v3only-xcp-radar
-  git pull --ff-only
+  git checkout -B Honda-ATM-Angle-v3only-xcp-radar origin/Honda-ATM-Angle-v3only-xcp-radar
   sudo reboot
   ```
+  The installer clones a single branch, so a plain `git fetch origin <branch>` only fills `FETCH_HEAD` and `git checkout <branch>` fails with `pathspec ... did not match`. `set-branches` points `origin` at this branch (and drops the old one, so a later `git pull` doesn't fail on a branch this fork doesn't have).
 
 ### Step 2 — SSH In and Stop `openpilot` / `pandad`
 
@@ -114,7 +115,11 @@ sudo reboot
 
 ### Step 5 — Enable XCP in openpilot UI
 
-1. After reboot, enable **XCP Radar Assist (Bosch-A) (Beta)** (`AlphaHondaXcpRadarAssist`) in **Galaxy**, then switch the car off and on again.
+1. After reboot, enable **XCP Radar Assist (Bosch-A) (Beta)** (`AlphaHondaXcpRadarAssist`) in **Galaxy**. It is in two places (same toggle):
+   - **Vehicle Settings → XCP Radar Assist (Bosch-A) (Beta)**
+   - **Long Planner → XCP Radar Assist (Bosch-A) (Beta)**
+
+   The toggle appears only in Galaxy, and only after the device has recognized your car (start the car once on this branch). The setting is read once when the car starts, so after changing it, switch the car off and on again. It is hidden on release branches and on Hondas outside the supported Bosch-A list (radarless and CAN FD Hondas included).
 2. **If your FW is in the pre-mapped table:** `xcpd` immediately begins low-latency `Array B` reads on your next drive.
 3. **If your FW is unmapped:** `XcpRadarLogger` fails closed (`enabled = False`) so it never reads wrong RAM offsets while driving, and `xcpd` automatically runs `XcpFwSurvey` while parked.
 
@@ -126,7 +131,7 @@ If your radar firmware is not in the table yet, share **either**:
   ```bash
   scp comma@<device-ip>:/data/xcp_fd07_backups/*_xcp_survey.json .
   ```
-- **Option B (Automatic via `rlog`):** With **XCP Radar Assist (Bosch-A) (Beta)** enabled, turn ignition ON and sit in **Park** for ~30–60 seconds so `xcpd` logs the flash banner and 1–5 constructor pages into the route `rlog`, let the route upload to comma connect, and share the **route ID / connect link**.
+- **Option B (Automatic via `rlog`):** With **XCP Radar Assist (Bosch-A) (Beta)** enabled, turn ignition ON and sit in **Park** for ~30–60 seconds so `xcpd` logs the flash banner and 1–5 constructor pages into the route `rlog`, let the route upload to **Konik Stable** ([stable.konik.ai](https://stable.konik.ai)), and share the **route ID / Konik link**. This fork uploads to Konik only, not comma connect. The survey is in the full `rlog`, which is not uploaded automatically: open the route on Konik Stable and request the full logs (rlogs) for it.
 
 ### Step 7 — Offline Reconstruction from a Shared Route (Maintainers)
 
@@ -140,15 +145,21 @@ Add the printed `_ArrayBLayout(...)` entry to `_ARRAY_B_LAYOUT_BY_FW` in [`openp
 
 ### Step 8 — Revert Back to Stock Anytime (Parked Only)
 
-You can restore the exact original `DID 0xFD07` bytes from the factory backup (or set the enable byte back to `0x00` with `--disable --parked`):
+If you no longer want XCP access, do all four of these. The restore command only changes the radar's stored flag; the openpilot toggle and the radar's running state are separate.
 
-```bash
-ssh comma@<device-ip>
-tmux kill-server && sleep 2
-python3 /data/openpilot/openpilot/starpilot/car/honda/enable_bosch_a_xcp.py \
-  --restore /data/xcp_fd07_backups/<FW>_fd07_factory_original.json --parked
-sudo reboot
-```
+1. **Turn off the toggle first.** Disable **XCP Radar Assist (Bosch-A) (Beta)** (`AlphaHondaXcpRadarAssist`) in settings, so `xcpd` stops trying to open XCP sessions.
+2. **Restore the radar's original `DID 0xFD07` bytes** from the factory backup (or set the enable byte back to `0x00` with `--disable --parked`):
+
+   ```bash
+   ssh comma@<device-ip>
+   tmux kill-server && sleep 2
+   python3 /data/openpilot/openpilot/starpilot/car/honda/enable_bosch_a_xcp.py \
+     --restore /data/xcp_fd07_backups/<FW>_fd07_factory_original.json --parked
+   ```
+
+   The factory backup is the bytes the tool read before its **first** write on this radar. If the radar was already unlocked by another tool before that first write, the backup holds the unlocked value and `--restore` prints `already 0x01; skipping NVM write`. In that case use `--disable --parked` instead.
+3. **Cycle the ignition, not just the comma.** `sudo reboot` does not power-cycle the radar, and some radars only re-read NVM at startup. Turn the car fully OFF for at least 5 seconds, then back ON.
+4. **Verify** with `--status` (no writes): `DID 0xFD07` should show the enable byte as `0x00`, and XCP `CONNECT` should get no reply.
 
 ---
 

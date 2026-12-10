@@ -11,7 +11,7 @@ from openpilot.starpilot.ui.raylib import rl
 
 from openpilot.common.hardware import COMMA_HARDWARE
 from openpilot.starpilot.ui.camera_availability import CameraAvailability
-from openpilot.starpilot.ui.pip_shaders import PIP_CURVED_FRAGMENT_SHADER, PIP_FRAGMENT_SHADER, PIP_VERTEX_SHADER
+from openpilot.starpilot.ui.pip_shaders import COMPACT_CORNER_FRACTION, PIP_CURVED_FRAGMENT_SHADER, PIP_FRAGMENT_SHADER, PIP_VERTEX_SHADER
 from openpilot.starpilot.ui.pip_sidecam import Mask, PiPStream, Rect, Signals, bubble_rect, selected_sides
 from openpilot.system.ui.lib.egl import EGLImage, bind_egl_image_to_texture, create_egl_image, destroy_egl_image, init_egl
 

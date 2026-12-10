@@ -670,7 +670,7 @@ def test_browser_poll_follows_fresh_state_before_any_render():
   tree = ast.parse(path.read_text())
   tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'update_frame']
   events = []
-  namespace = {
+  namespace: dict = {
     'gui_app': NS(measure_frame_phase=lambda _, callback: callback()),
     'ui_state': NS(update=lambda: events.append('state')),
     'refresh_local_timezone': Mock(),

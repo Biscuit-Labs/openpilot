@@ -96,11 +96,11 @@ def test_chronos_like_cases_engage_and_rise_without_a_step(on, d0, slope, vision
   assert last['vRel'] == pytest.approx(last['vLead'] - V_EGO, abs=1e-6)
   # nothing else moves: compare to the flag-off run of the same sequence
   off = Rig(d0=d0, slope=slope, vision_v=vision_v, track_id=tid)
-  radar_mod.NEAR_NEWBORN_BOUND = False
+  setattr(radar_mod, 'NEAR_NEWBORN_BOUND', False)
   try:
     ref = off.run(36)
   finally:
-    radar_mod.NEAR_NEWBORN_BOUND = True
+    setattr(radar_mod, 'NEAR_NEWBORN_BOUND', True)
   for a, b in zip(outs, ref, strict=True):
     for key in ('dRel', 'yRel', 'aLeadK', 'radarTrackId', 'present', 'radar'):
       assert a[key] == b[key]
@@ -133,11 +133,11 @@ def test_never_lowers_a_published_vlead(on):
   rig = Rig(d0=20.0, slope=-3.0, vision_v=6.0, v_rel=-1.0)
   outs = rig.run(36)
   off = Rig(d0=20.0, slope=-3.0, vision_v=6.0, v_rel=-1.0)
-  radar_mod.NEAR_NEWBORN_BOUND = False
+  setattr(radar_mod, 'NEAR_NEWBORN_BOUND', False)
   try:
     ref = off.run(36)
   finally:
-    radar_mod.NEAR_NEWBORN_BOUND = True
+    setattr(radar_mod, 'NEAR_NEWBORN_BOUND', True)
   for a, b in zip(outs, ref, strict=True):
     assert a['vLead'] >= b['vLead'] - 1e-9
     assert a['vLead'] == pytest.approx(b['vLead'])

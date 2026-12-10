@@ -3,7 +3,7 @@ import math
 from collections import defaultdict
 
 from opendbc.can import CANDefine, CANParser
-from opendbc.car import Bus, create_button_events, structs
+from opendbc.car import DT_CTRL, Bus, create_button_events, structs
 from opendbc.car.carlog import carlog
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import pcm_acc
@@ -12,7 +12,7 @@ from opendbc.car.honda.angle_profiles import angle_profile
 from opendbc.car.honda.eps_cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
 from opendbc.car.honda.hondacan import CanBus
-from opendbc.car.honda.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, SteeringPressedHysteresis, \
+from opendbc.car.honda.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, OverrideLockoutHold, SteeringPressedHysteresis, \
   angle_mode_threshold, modified_eps, steering_pressed_threshold
 from opendbc.car.honda.yaw_rate import get_yaw_rate_calibration
 from opendbc.car.honda.values import CAR, DBC, STEER_THRESHOLD, HondaFlags, CruiseButtons, CruiseSettings, \
@@ -32,6 +32,10 @@ SETTINGS_BUTTONS_DICT = {CruiseSettings.DISTANCE: ButtonType.gapAdjustCruise, Cr
 class CarState(CarStateBase):
   def __init__(self, CP):
     super().__init__(CP)
+    # for premature standstill workaround (set each frame by CarController)
+    self.long_active = False
+    self.plan_accel = 0.0
+    self.v_ego_prev = 0.0
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
     self.eps_cal_status = EpsCalStatus(CP)
     # angle mode on a switch-capable EPS; a profile car (angle_profiles.py) is linear from the start
@@ -59,6 +63,7 @@ class CarState(CarStateBase):
     # which is confirmed on the modified-EPS fleet but not on every stock car of the same models.
     self.modified_eps = modified_eps(CP)
     self.steering_pressed_hysteresis = SteeringPressedHysteresis()
+    self.override_lockout_hold = OverrideLockoutHold()
     self.yaw_rate = get_yaw_rate_calibration(CP.carFingerprint) if self.modified_eps else None
 
     self.brake_switch_prev = False
@@ -137,8 +142,16 @@ class CarState(CarStateBase):
     v_weight = float(np.interp(v_wheel, v_weight_bp, v_weight_v))
     lowspeed_source = cp.vl["CAR_SPEED"]["CAR_SPEED"] if self.CP.carFingerprint == CAR.ACURA_INTEGRA else cp.vl["ENGINE_DATA"]["XMISSION_SPEED"]
     ret.vEgoRaw = (1. - v_weight) * lowspeed_source * CV.KPH_TO_MS * self.CP.wheelSpeedFactor + v_weight * v_wheel
-    ret.vEgo, ret.aEgo = self.update_speed_kf(ret.vEgoRaw)
-    ret.standstill = lowspeed_source < 1e-5
+
+    # workaround Honda snap to zero-speed, by presuming it follows plan accel
+    # (mvl-boston/opendbc b74dc067bf)
+    if ret.vEgoRaw < 1e-5 and self.plan_accel < 1e-3 and self.long_active:
+      self.v_ego_prev = max(self.v_ego_prev + self.plan_accel * DT_CTRL, 0.0)
+    else:
+      self.v_ego_prev = ret.vEgoRaw
+
+    ret.vEgo, ret.aEgo = self.update_speed_kf(self.v_ego_prev)
+    ret.standstill = self.v_ego_prev < 1e-5
 
     # doorOpen is true if we can find any door open, but signal locations vary, and we may only see the driver's door
     # TODO: Test the eight Nidec cars without SCM signals for driver's door state, may be able to consolidate further
@@ -257,13 +270,16 @@ class CarState(CarStateBase):
       press_start = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_START_TORQUE), self.published_angle_deg)
       press_end = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_END_TORQUE), self.published_angle_deg)
       ret.steeringPressed = self.steering_pressed_hysteresis.update(ret.steeringTorque, press_start, press_end)
+      # do not re-arm the angle loop inside a hard press (the EPS's NO_TORQUE_ALERT_2 latch)
+      if self.override_lockout_hold.update(steer_status, ret.steeringPressed):
+        ret.steerFaultTemporary = True
     else:
       steer_threshold = STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)
       ret.steeringPressed = abs(ret.steeringTorque) > steer_threshold
     # gateway car: the EPS's own angle-loop faults show in no stock frame, so watch the wheel follow the target
     if self.eps_cal_status.stock and self.eps_cal_status.update_tracking(
         ret.steeringAngleDeg, self.linear_angle.steer_ok, ret.steeringPressed,
-        cp.vl["STEER_MOTOR_TORQUE"]["MOTOR_TORQUE"]):
+        cp.vl["STEER_MOTOR_TORQUE"]["MOTOR_TORQUE"], ret.steeringRateDeg):
       ret.steerFaultTemporary = True
     # VSA yaw sensor. The DBC signal is clockwise-positive; yawRate is left-positive like steeringAngleDeg.
     if self.yaw_rate is not None:

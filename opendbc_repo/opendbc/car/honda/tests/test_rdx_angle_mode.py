@@ -19,6 +19,7 @@ from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.meps import carry_18f, protocol as meps_protocol
 from opendbc.car.honda.meps.linear_angle import SEND_FRAMES, STALE_FRAMES
+from opendbc.car.honda.modified_eps import OVERRIDE_LOCKOUT_RELEASE_S, RELEASE_HOLD_S
 from opendbc.car.honda.tests.test_eps_cal_status import honda_checksum, v4
 from opendbc.car.honda.tests.test_modified_eps import eps, params
 from opendbc.car.honda.values import CAR, DBC, HondaFlags, HondaSafetyFlags
@@ -123,6 +124,7 @@ class CarryCar(Car):
     self.rng = np.random.default_rng(7)
     self.theta_raw = 0
     self.torque = 0.0
+    self.status = 0   # 0x18F STEER_STATUS as the EPS reports it
     super().__init__(*args, **kwargs)
 
   def step(self, lat, desired, pressed=False, torque=0.0):
@@ -136,7 +138,7 @@ class CarryCar(Car):
     carry = self.send_lin and self.ref_latched
     p = self.theta_raw & 0xFF if carry else 0
     s18f = self.packer.make_can_msg("STEER_STATUS", self.bus.pt, {
-      "STEER_TORQUE_SENSOR": self.torque, "ANGLE_CARRY": int(carry), "CARRY_P7": p >> 7, "CARRY_P6_3": (p >> 3) & 0xF, "CARRY_P2_0": p & 7})
+      "STEER_TORQUE_SENSOR": self.torque, "STEER_STATUS": self.status, "ANGLE_CARRY": int(carry), "CARRY_P7": p >> 7, "CARRY_P6_3": (p >> 3) & 0xF, "CARRY_P2_0": p & 7})
     return [(s156[0], s156[1], s156[2]), (s18f[0], s18f[1], s18f[2])]
 
 
@@ -400,3 +402,43 @@ def test_torque_mode_frames_unchanged_on_the_torque_ptm():
   dat = [bytes(d) for a, d, b in sends if a == 0xE4][0]
   assert dat[2] & 0x20 == 0 and dat[3] == 0
   assert np.int16(int.from_bytes(dat[0:2], "big", signed=True)) != 0
+
+
+def run_status(car, seq):
+  """seq: (frames, EPS status, pressed) -> carState.steerFaultTemporary per frame"""
+  out = []
+  for n, status, pressed in seq:
+    car.status = status
+    for _ in range(n):
+      cs, _, _, _ = car.step(False, 0.0, pressed=pressed, torque=3000.0)
+      out.append(cs.steerFaultTemporary)
+  return out
+
+
+# the RDX 12-07 drive: a hard press, EPS status 2 for 5 frames then 4 (its hard-press latch). Upstream ignores 4, so the
+# fault cleared, openpilot re-armed the angle loop inside the press and the EPS shut its power stage down
+PRESS_1207 = [(50, 0, False), (5, 2, True), (5, 4, True), (20, 0, True), (60, 0, False)]
+
+
+def test_hard_press_latch_holds_the_fault_until_release():
+  car = CarryCar(rdx(), v=4.0)
+  f = run_status(car, PRESS_1207)
+  assert not any(f[5:50])                  # (the first frames: the carry angle is not latched yet)
+  assert all(f[50:80])                      # status 2, status 4, and status 0 with the wheel still held
+  hold = OVERRIDE_LOCKOUT_RELEASE_S + RELEASE_HOLD_S
+  n = int(round(hold / 0.01))
+  assert all(f[80:80 + n - 2]) and not any(f[80 + n + 2:])   # released: the press detector's hold, then 0.3 s
+
+
+def test_status_2_alone_does_not_hold():
+  # the light-press blips (12-07 at 240 s: status 2 <-> 0 under a press, no fault): unchanged, the fault follows the status
+  car = CarryCar(rdx(), v=4.0)
+  f = run_status(car, [(50, 0, False), (5, 2, True), (20, 0, True)])
+  assert all(f[50:55]) and not any(f[56:])
+
+
+def test_torque_mode_ignores_the_latch():
+  # Angle Mode off: stock handling, NO_TORQUE_ALERT_2 is not a fault and nothing is held
+  car = CarryCar(rdx(TORQUE_FW, angle=False), v=4.0)
+  f = run_status(car, PRESS_1207)
+  assert all(f[50:55]) and not any(f[55:])

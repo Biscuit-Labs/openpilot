@@ -74,18 +74,22 @@ class Car(_ProfileCar):
   """The Accord's EPS side as the gateway lets it through, at 100 Hz: 0x14A STEERING_SENSORS and 0x18F STEER_STATUS every frame,
   0x1AB STEER_MOTOR_TORQUE every other. send_lin = 0x14A present; ref_latched = STEER_SENSOR_STATUS 7 (else 5, the firmware's
   value before the EEPROM neutral is restored, with its false 0 angle); ctrl_lag = frames from the first DRIVE to
-  STEER_CONTROL_ACTIVE (-1: never); motor = 0x1AB MOTOR_TORQUE (None: follows the request); out_disabled = OUTPUT_DISABLED."""
+  STEER_CONTROL_ACTIVE (-1: never); motor = 0x1AB MOTOR_TORQUE (None: follows the request); out_disabled = OUTPUT_DISABLED.
+  STEER_ANGLE_RATE is the wheel's own rate (deg/s, from its change since the last frame, as the EPS reports it)."""
   def __init__(self, ci, *args, **kwargs):
     super().__init__(ci, *args, **kwargs)
     self.ctrl_lag, self.drive_frames, self.motor, self.out_disabled, self.torque = 0, 0, None, 0, 0.0
+    self.prev_wheel = None
 
   def frames(self):
     out = []
     if self.send_lin:
       wire = wire_of_linear(self.wheel) if self.ref_latched else 0
       st = 1 if self.ref_latched else 0
-      out.append(self.pack("STEERING_SENSORS", {"STEER_ANGLE": wire / -10., "STEER_SENSOR_STATUS_1": 1, "STEER_SENSOR_STATUS_2": st,
-                                                "STEER_SENSOR_STATUS_3": 1, "COUNTER": self.k % 4}))
+      rate = 0. if self.prev_wheel is None else round((self.wheel - self.prev_wheel) * 100.)
+      self.prev_wheel = self.wheel
+      out.append(self.pack("STEERING_SENSORS", {"STEER_ANGLE": wire / -10., "STEER_ANGLE_RATE": rate, "STEER_SENSOR_STATUS_1": 1,
+                                                "STEER_SENSOR_STATUS_2": st, "STEER_SENSOR_STATUS_3": 1, "COUNTER": self.k % 4}))
     ctrl = self.ctrl_lag >= 0 and self.drive_frames > self.ctrl_lag
     out.append(self.pack("STEER_STATUS", {"STEER_CONTROL_ACTIVE": int(ctrl), "STEER_TORQUE_SENSOR": -self.torque, "COUNTER": self.k % 4}))
     if self.k % 2 == 0:

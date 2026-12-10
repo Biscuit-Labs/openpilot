@@ -222,6 +222,11 @@ class CarController(CarControllerBase):
       _projection.begin(CC.actuators.torque, self.frame)
     actuators = CC.actuators
     hud_control = CC.hudControl
+
+    # for premature standstill workaround
+    CS.long_active = bool(CC.longActive)
+    CS.plan_accel = float(actuators.accel)
+
     hud_v_cruise = hud_control.setSpeed / CS.v_cruise_factor if hud_control.speedVisible else 255
     if hud_control.speedVisible and not CS.dynamic_v_cruise_units and not CS.is_metric:
       # Imperial cluster reads whole kph on Honda's 1.6 kph-per-mph grid. Exact 50 mph
@@ -391,6 +396,8 @@ class CarController(CarControllerBase):
             self.gas = float(np.interp(accel, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
 
           stopping = actuators.longControlState == LongCtrlState.stopping
+          if self.bosch_longitudinal is not None:
+            stopping = self.bosch_longitudinal.stopping_flag(actuators.longControlState)  # MVL 770d31735: accel <= 0
           self.stopping_counter = self.stopping_counter + 1 if stopping else 0
           can_sends.extend(hondacan.create_acc_commands(self.packer, self.CAN, CC.enabled, CC.longActive, self.accel, self.gas,
                                                         self.stopping_counter, self.CP, gas_force=gas_force, braking=braking))

@@ -125,6 +125,9 @@ DESCRIPTIONS = {
   'HondaMinSteerSpeed': 'Sends no steering below this speed. 0 steers down to a stop.',
   'HondaBcanTurnSignals': 'Lets openpilot hold the turn signal for a whole lane change and cancel it after. ' +
                           'Needs a body harness with B-CAN gateway; 10th-gen Accord tested.',
+  'HondaAngleUndersteerCorrection': 'Uses the steering-angle table from the EPS firmware in place of the measured map on an angle-loop Accord. ' +
+                                    'Only needed if the car turns less than openpilot asks above about 300° of wheel angle; ' +
+                                    'racks differ and most cars do not need it.',
   'HondaBoschLaunchTune': 'Stops the gas from building up while the brakes are still letting go at a launch from a stop, then uses a ' +
                           'fixed gain for the first second of motion. Launches spend less time at full gas and follow the requested ' +
                           'acceleration more closely. Takes effect the next time the car is started.',

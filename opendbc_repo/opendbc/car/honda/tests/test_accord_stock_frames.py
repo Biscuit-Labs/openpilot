@@ -203,6 +203,38 @@ def test_tracking_ignores_an_override_hold():
     car.wheel += 0.3 * (target - car.wheel)
 
 
+def test_tracking_ignores_a_moving_wheel_that_lags():
+  # 12-06 road test: the wheel trails a fast target swing by more than the bound for 1.6 s while it moves at ~11 deg/s and
+  # 0x1AB MOTOR_TORQUE reads 0 (the car reports <= 10 on most steering frames): the loop is working, never "not following"
+  car = _engaged(v=7.5)
+  car.motor = 0
+  target = 0.
+  for i in range(stock_status.TRACK_FRAMES + 150):
+    target = max(target - 0.25, -60.)          # 25 deg/s target swing
+    cs, dat, ok, _ = car.step(True, target)
+    assert ok, i
+    car.wheel -= 0.11                         # the wheel follows at 11 deg/s, falling further behind
+    assert not cs.steerFaultTemporary, i
+  assert request(dat)
+
+
+def test_tracking_trips_once_a_lagging_wheel_stops():
+  # the same lag with the wheel stopped (the EPS's loop has faulted): trips within TRACK_FRAMES + a few frames of stopping
+  car = _engaged(v=7.5)
+  car.motor = 0
+  for _ in range(60):
+    car.step(True, -20.)
+    car.wheel -= 0.11
+  tripped_at = None
+  for i in range(stock_status.TRACK_FRAMES + 40):
+    cs, dat, ok, _ = car.step(True, -20.)       # wheel held still now
+    assert ok, i
+    if cs.steerFaultTemporary and tripped_at is None:
+      tripped_at = i
+  assert tripped_at is not None and tripped_at <= stock_status.TRACK_FRAMES + 5
+  assert car.ci.CS.eps_cal_status.fault == "not_following"
+
+
 def test_tracking_disarmed_while_pressed():
   # a press (above the press threshold) is the driver steering: never "not following"
   car = _engaged()

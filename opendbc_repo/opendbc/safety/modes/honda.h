@@ -200,6 +200,10 @@ static int honda_angle_carry_s156 = 0;            // its STEER_ANGLE raw (0.1 de
 static uint32_t honda_angle_carry_s156_ts = 0U;
 static bool honda_angle_carry_prev_ok = false;    // the previous 0x18F gave a sample
 static int honda_angle_carry_prev = 0;
+// the EPS reports its hard-press latch (0x18F STEER_STATUS 4, NO_TORQUE_ALERT_2): no steering frame while it holds. The
+// AOL policies withdraw lateral at status 2 but treat 4 as a normal state (it is one on a torque car); an angle target
+// re-armed inside the latch lands on a wheel the driver is forcing (rwd-xray RDX_A_ROUTE2_20261204/route13).
+static bool honda_angle_eps_latch = false;
 
 static void honda_angle_reset(bool enabled) {
   honda_angle_mode = enabled;
@@ -214,6 +218,7 @@ static void honda_angle_reset(bool enabled) {
   honda_angle_carry_s156_ts = 0U;
   honda_angle_carry_prev_ok = false;
   honda_angle_carry_prev = 0;
+  honda_angle_eps_latch = false;
 }
 
 static float honda_angle_interp(const float *xs, const float *ys, int n, float x) {
@@ -463,11 +468,24 @@ static void honda_angle_carry_sample(const CANPacket_t *msg) {
   }
 }
 
+// 0x18F STEER_STATUS on the powertrain bus -> the hard-press latch. 0x18F is an RX check only with the stock AOL EPS check
+// or the carry profile, so it arrives through the RX hook there and through the optional ingress hook otherwise; the
+// checksum is verified here for both. Status: byte 4 high nibble in the 7-byte frame, low nibble in the 6-byte frame
+// (as honda_stock_aol reads it).
+static void honda_angle_eps_status(const CANPacket_t *msg) {
+  if ((msg->addr == 0x18FU) && ((GET_LEN(msg) == 7U) || (GET_LEN(msg) == 6U)) &&
+      (honda_compute_checksum(msg) == honda_get_checksum(msg))) {
+    const uint8_t status = (GET_LEN(msg) == 7U) ? ((msg->data[4] >> 4U) & 0xFU) : (msg->data[4] & 0xFU);
+    honda_angle_eps_latch = status == 4U;
+  }
+}
+
 static void honda_angle_rx(const CANPacket_t *msg, unsigned int pt_bus) {
   if (honda_angle_mode && (msg->bus == pt_bus)) {
     if (msg->addr == 0x158U) {
       UPDATE_VEHICLE_SPEED(((msg->data[0] << 8) | msg->data[1]) * 0.01 / 3.6);  // XMISSION_SPEED, 0.01 kph
     }
+    honda_angle_eps_status(msg);
     if ((msg->addr == 0x156U) && (honda_angle_profile == HONDA_ANGLE_PROFILE_CARRY)) {  // the carry's high bits: an RX check here
       honda_angle_carry_s156 = to_signed((msg->data[0] << 8) | msg->data[1], 16);
       honda_angle_carry_s156_ts = microsecond_timer_get();
@@ -495,6 +513,7 @@ static void honda_angle_rx(const CANPacket_t *msg, unsigned int pt_bus) {
 // hook; it can only latch linear mode and feed the measured angle, never satisfy a required check.
 static void honda_angle_optional_rx(const CANPacket_t *msg) {
   if (honda_angle_mode && (msg->bus == honda_get_pt_bus())) {
+    honda_angle_eps_status(msg);
     if ((msg->addr == 0x6A2U) && (honda_angle_profile != HONDA_ANGLE_PROFILE_CARRY) && (GET_LEN(msg) == 8U) &&
         (honda_compute_checksum(msg) == honda_get_checksum(msg))) {
       const int counter = (int)honda_get_counter(msg);
@@ -556,6 +575,7 @@ static bool honda_angle_tx_violation(const CANPacket_t *msg) {
     const int hi = honda_angle_from_wheel ? SAFETY_CLAMP(angle_meas.max, -angle_max, angle_max) : honda_angle_last;
     const int lo = honda_angle_from_wheel ? SAFETY_CLAMP(angle_meas.min, -angle_max, angle_max) : honda_angle_last;
     violation |= !meas_fresh;
+    violation |= honda_angle_eps_latch;   // the EPS hard-press latch: no steering frame until it clears
     violation |= (honda_angle_profile != 0U) && !honda_angle_vm_valid();
     violation |= safety_max_limit_check(target, hi + step_can, lo - step_can);
     violation |= safety_max_limit_check(target, lim_can, -lim_can);
@@ -1173,10 +1193,19 @@ static bool honda_mvl_stock_fwd_hook(int bus_num, int addr) {
          (bus_num == 0) && (addr == 0x296);
 }
 
+// Bosch: every angle source is an RX check, so the optional ingress hook only carries 0x18F STEER_STATUS (the hard-press
+// latch) on the cars where 0x18F is not one. It never feeds a measured angle.
+static void honda_bosch_angle_optional_rx(const CANPacket_t *msg) {
+  if (honda_angle_mode && (msg->bus == honda_get_pt_bus())) {
+    honda_angle_eps_status(msg);
+  }
+}
+
 const safety_hooks honda_bosch_hooks = {
   .fwd = honda_mvl_stock_fwd_hook,
   .init = honda_bosch_init,
   .rx = honda_rx_hook,
+  .optional_rx = honda_bosch_angle_optional_rx,
   .tx = honda_tx_hook,
   .get_counter = honda_get_counter,
   .get_checksum = honda_get_checksum,

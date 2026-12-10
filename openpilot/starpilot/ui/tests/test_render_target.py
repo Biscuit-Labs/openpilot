@@ -7,7 +7,7 @@ from openpilot.starpilot.ui.render_target import load_render_target
 
 def test_software_readback_keeps_colors_orientation_and_current_target():
   if not getattr(getattr(rl, "cpu", None), "software", False):
-    pytest.skip("software renderer unavailable")
+    raise pytest.skip.Exception("software renderer unavailable")
   owns_window = not rl.is_window_ready()
   if owns_window:
     rl.set_config_flags(rl.ConfigFlags.FLAG_WINDOW_HIDDEN)

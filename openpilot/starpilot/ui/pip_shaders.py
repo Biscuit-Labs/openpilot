@@ -82,6 +82,8 @@ void main() {
 }
 """
 
+COMPACT_CORNER_FRACTION = 36.53333333333333 / 240
+
 PIP_CURVED_FRAGMENT_SHADER = PIP_SHADER_VERSION + """
 in vec2 fragTexCoord;
 uniform sampler2D texture0;

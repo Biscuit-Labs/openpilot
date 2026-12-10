@@ -139,15 +139,21 @@ Add the printed `_ArrayBLayout(...)` entry to `_ARRAY_B_LAYOUT_BY_FW` in [`openp
 
 ### Step 8 — Revert Back to Stock Anytime (Parked Only)
 
-You can restore the exact original `DID 0xFD07` bytes from the factory backup (or set the enable byte back to `0x00` with `--disable --parked`):
+If you no longer want XCP access, do all four of these. The restore command only changes the radar's stored flag; the openpilot toggle and the radar's running state are separate.
 
-```bash
-ssh comma@<device-ip>
-tmux kill-server && sleep 2
-python3 /data/openpilot/openpilot/starpilot/car/honda/enable_bosch_a_xcp.py \
-  --restore /data/xcp_fd07_backups/<FW>_fd07_factory_original.json --parked
-sudo reboot
-```
+1. **Turn off the toggle first.** Disable **XCP Radar Assist (Bosch-A) (Beta)** (`AlphaHondaXcpRadarAssist`) in settings, so `xcpd` stops trying to open XCP sessions.
+2. **Restore the radar's original `DID 0xFD07` bytes** from the factory backup (or set the enable byte back to `0x00` with `--disable --parked`):
+
+   ```bash
+   ssh comma@<device-ip>
+   tmux kill-server && sleep 2
+   python3 /data/openpilot/openpilot/starpilot/car/honda/enable_bosch_a_xcp.py \
+     --restore /data/xcp_fd07_backups/<FW>_fd07_factory_original.json --parked
+   ```
+
+   The factory backup is the bytes the tool read before its **first** write on this radar. If the radar was already unlocked by another tool before that first write, the backup holds the unlocked value and `--restore` prints `already 0x01; skipping NVM write`. In that case use `--disable --parked` instead.
+3. **Cycle the ignition, not just the comma.** `sudo reboot` does not power-cycle the radar, and some radars only re-read NVM at startup. Turn the car fully OFF for at least 5 seconds, then back ON.
+4. **Verify** with `--status` (no writes): `DID 0xFD07` should show the enable byte as `0x00`, and XCP `CONNECT` should get no reply.
 
 ---
 

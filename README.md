@@ -58,11 +58,12 @@ A stock Honda Bosch-A radar (`36802-*`) has **two separate XCP gates**:
   ```bash
   ssh comma@<device-ip>
   cd /data/openpilot
+  git remote set-branches origin Honda-ATM-Angle-v3only-xcp-radar
   git fetch origin Honda-ATM-Angle-v3only-xcp-radar
-  git checkout Honda-ATM-Angle-v3only-xcp-radar
-  git pull --ff-only
+  git checkout -B Honda-ATM-Angle-v3only-xcp-radar origin/Honda-ATM-Angle-v3only-xcp-radar
   sudo reboot
   ```
+  The installer clones a single branch, so a plain `git fetch origin <branch>` only fills `FETCH_HEAD` and `git checkout <branch>` fails with `pathspec ... did not match`. `set-branches` points `origin` at this branch (and drops the old one, so a later `git pull` doesn't fail on a branch this fork doesn't have).
 
 ### Step 2 — SSH In and Stop `openpilot` / `pandad`
 

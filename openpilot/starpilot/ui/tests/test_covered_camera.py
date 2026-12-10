@@ -68,7 +68,8 @@ def test_camera_keeps_receive_disconnect_and_latest_frame_while_covered(monkeypa
   camera._calc_frame_matrix = Mock(return_value=np.eye(3))
   camera._stream_type = cameraview.VisionStreamType.VISION_STREAM_NARROW_ROAD
   camera._render_egl, camera._render_textures = Mock(), Mock()
-  monkeypatch.setattr(cameraview, 'COMMA_HARDWARE', hardware)
+  camera._software_renderer = False
+  camera._use_egl = hardware
   rect = rl.Rectangle(0, 0, 476, 240)
   camera._render(rect, paint=False)
   assert camera.frame is frames[0] and camera._texture_needs_update

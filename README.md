@@ -130,7 +130,7 @@ If your radar firmware is not in the table yet, share **either**:
   ```bash
   scp comma@<device-ip>:/data/xcp_fd07_backups/*_xcp_survey.json .
   ```
-- **Option B (Automatic via `rlog`):** With **XCP Radar Assist (Bosch-A) (Beta)** enabled, turn ignition ON and sit in **Park** for ~30–60 seconds so `xcpd` logs the flash banner and 1–5 constructor pages into the route `rlog`, let the route upload to comma connect, and share the **route ID / connect link**.
+- **Option B (Automatic via `rlog`):** With **XCP Radar Assist (Bosch-A) (Beta)** enabled, turn ignition ON and sit in **Park** for ~30–60 seconds so `xcpd` logs the flash banner and 1–5 constructor pages into the route `rlog`, let the route upload to **Konik Stable** ([stable.konik.ai](https://stable.konik.ai)), and share the **route ID / Konik link**. This fork uploads to Konik only, not comma connect. The survey is in the full `rlog`, which is not uploaded automatically: open the route on Konik Stable and request the full logs (rlogs) for it.
 
 ### Step 7 — Offline Reconstruction from a Shared Route (Maintainers)
 

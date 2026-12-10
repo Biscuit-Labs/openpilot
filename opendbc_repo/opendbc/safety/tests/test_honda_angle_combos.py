@@ -1,6 +1,7 @@
 """Angle-profile cars in their option combinations (owner 11-23): a Nidec angle car with a pedal interceptor, and a Bosch
-angle car with openpilot longitudinal. The angle rule (0x6A2 the measured angle, the row's 3.6 m/s^2 limit, the jerk
-step) must hold unchanged, and the option's own messages must stay bounded exactly as without angle mode."""
+angle car with openpilot longitudinal. The angle rule (0x6A2 the measured angle, 0x14A inverted on the Accord, or the RDX 0x156 + 0x18F carry; the row's
+3.6 m/s^2 limit, the jerk step) must hold unchanged, and the option's own messages must stay bounded exactly as without angle
+mode."""
 import unittest
 
 import numpy as np
@@ -13,8 +14,12 @@ from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.nidec_interceptor import create_command
 from opendbc.car.honda.values import CAR, DBC, HondaFlags, HondaSafetyFlags
 from opendbc.safety.tests.libsafety import libsafety_py
+from opendbc.safety.tests import test_honda
+from opendbc.safety.tests.test_honda import tva_wire_for
 
 SafetyModel = structs.CarParams.SafetyModel
+ANGLE_PROFILE_TVA = 8   # safety honda.h HONDA_ANGLE_PROFILE_TVA
+ANGLE_PROFILE_CARRY = 10   # safety honda.h HONDA_ANGLE_PROFILE_CARRY
 JUMP = ([0., 5., 8., 10., 12., 15., 20., 25., 30.], [40, 40, 31, 25, 19, 10, 10, 10, 10])
 
 
@@ -39,6 +44,8 @@ class AngleComboBase(unittest.TestCase):
     self.safety.set_timer(1_000_000)
     self.packer = CANPacker(DBC[car][Bus.pt])
     self.ctr = 0
+    self.c18 = 0
+    self.last_raw = 0
 
   def tx(self, msg):
     return self.safety.safety_tx_hook(libsafety_py.make_CANPacket(msg[0], msg[2], msg[1]))
@@ -48,10 +55,63 @@ class AngleComboBase(unittest.TestCase):
 
   def lin(self, raw):
     self.ctr = (self.ctr + 1) & 3
+    if CAR_ROWS[self.car] == ANGLE_PROFILE_TVA:
+      # the gateway car (the Accord): the measured angle is the inverse of the EPS's stock 0x14A, 0x6A2 never reaches panda
+      msg = self.packer.make_can_msg("STEERING_SENSORS", self.PT_BUS, {"STEER_ANGLE": tva_wire_for(raw) / -10., "COUNTER": self.ctr,
+                                     "STEER_SENSOR_STATUS_1": 1, "STEER_SENSOR_STATUS_2": 1, "STEER_SENSOR_STATUS_3": 1})
+      return self.rx_raw(msg[0], msg[2], msg[1])
+    if CAR_ROWS[self.car] == ANGLE_PROFILE_CARRY:
+      # the RDX (carry build): 0x6A2 never reaches panda; 0x156 gives the high bits, 0x18F carries the low byte. A real
+      # wheel moves <= 12.8 deg per frame (the slip filter), so walk there in 10 deg steps
+      while abs(raw - self.last_raw) > 100:
+        self.last_raw += 100 if raw > self.last_raw else -100
+        self.carry(self.last_raw)
+      self.last_raw = raw
+      return self.carry(raw)
     w = raw & 0xFFFF
     dat = bytearray([w >> 8, w & 0xFF, w >> 8, w & 0xFF, 0, 0, 0x03, self.ctr << 4])
     dat[7] |= honda_checksum(0x6A2, None, dat)
     return self.rx_raw(0x6A2, self.PT_BUS, dat)
+
+  def carry(self, raw):
+    msg = self.packer.make_can_msg("STEERING_SENSORS", self.PT_BUS,
+                                   {"STEER_ANGLE": test_honda.TestHondaBoschRdxCarryAngleSafety._inv156(raw) * -0.1})
+    self.rx_raw(msg[0], msg[2], msg[1])
+    p = raw & 0xFF
+    self.c18 = (self.c18 + 1) & 3
+    dat = bytearray([0, 0, 0, 0, p & 7, ((p >> 3) & 0xF) << 4, 0x80 | (((p >> 7) & 1) << 6) | (self.c18 << 4)])
+    dat[6] |= honda_checksum(0x18F, None, dat)
+    return self.rx_raw(0x18F, self.PT_BUS, dat)
+
+  def eps_status(self, status, length=7):
+    # one 0x18F STEER_STATUS: 7 bytes (status = byte 4 high nibble; the carry car keeps its marker and low byte) or the
+    # 6-byte frame (status = byte 4 low nibble)
+    self.c18 = (self.c18 + 1) & 3
+    if length == 6:
+      dat = bytearray([0, 0, 0, 0, status, self.c18 << 4])
+    else:
+      p = (self.last_raw & 0xFF) if CAR_ROWS[self.car] == ANGLE_PROFILE_CARRY else 0
+      marker = (0x80 | (((p >> 7) & 1) << 6)) if CAR_ROWS[self.car] == ANGLE_PROFILE_CARRY else 0
+      dat = bytearray([0, 0, 0, 0, (status << 4) | (p & 7), ((p >> 3) & 0xF) << 4, marker | (self.c18 << 4)])
+    dat[-1] |= honda_checksum(0x18F, None, dat)
+    return self.rx_raw(0x18F, self.PT_BUS, dat)
+
+  def check_hard_press_latch(self, length=7, v_ms=10.):
+    self.start(v_ms)
+    self.assertTrue(self.angle(0))
+    self.eps_status(4, length)
+    self.assertFalse(self.angle(0))                      # the EPS hard-press latch: no steering frame
+    self.assertTrue(self.angle(0, False, False))         # STANDBY passes
+    self.eps_status(4, length)
+    self.assertFalse(self.angle(0))                      # still latched
+    self.eps_status(0, length)
+    self.assertTrue(self.angle(0))                       # cleared: steering again, from the wheel
+    self.assertFalse(self.angle(3 * self.step(v_ms)))
+    if CAR_ROWS[self.car] != ANGLE_PROFILE_CARRY:        # (on the carry car 0x18F is an RX check: a bad frame drops controls)
+      bad = bytearray([0, 0, 0, 0, 4 << 4, 0, 0]) if length == 7 else bytearray([0, 0, 0, 0, 4, 0])
+      self.rx_raw(0x18F, self.PT_BUS, bad)               # a bad checksum never latches
+      self.assertTrue(self.angle(0, False, False))
+      self.assertTrue(self.angle(0))
 
   def speed(self, v_ms):
     msg = self.packer.make_can_msg("ENGINE_DATA", self.PT_BUS, {"XMISSION_SPEED": v_ms * 3.6})
@@ -109,6 +169,12 @@ class TestNidecAngleWithPedal(AngleComboBase):
           self.check_angle_rule()
   
 
+  def test_hard_press_latch_blocks_steering(self):
+    for car in NIDEC_CARS:
+      with self.subTest(car=car):
+          self.setup_pedal(car)
+          self.check_hard_press_latch(length=6)
+
   def engage_physically(self, car):
     # the pedal only accepts gas after a physical set (honda_interceptor); the angle word also needs 0x6A2 fresh to engage
     from opendbc.safety.tests.test_honda_interceptor import TestHondaInterceptor
@@ -119,7 +185,7 @@ class TestNidecAngleWithPedal(AngleComboBase):
     # the helper picks the NIDEC_ALT message set from the bare words 4/36; with the angle bits set, pick it from the bit
     h.alt = bool(word & HondaSafetyFlags.NIDEC_ALT)
     h.packer = CANPacker("acura_ilx_2016_can_generated" if h.alt else "honda_civic_touring_2016_can_generated")
-    self.safety, self.packer, self.profile, self.ctr = h.safety, h.packer, ANGLE_PROFILES[car], 0
+    self.car, self.safety, self.packer, self.profile, self.ctr = car, h.safety, h.packer, ANGLE_PROFILES[car], 0
     for tick in range(20):
       h.feed(tick)
       self.lin(0)
@@ -189,6 +255,12 @@ class TestBoschAngleWithLongitudinal(AngleComboBase):
           self.check_angle_rule()
   
 
+  def test_hard_press_latch_blocks_steering(self):
+    for car in BOSCH_CARS:
+      with self.subTest(car=car):
+          self.setup_long(car)
+          self.check_hard_press_latch()
+
   def test_longitudinal_stays_bounded(self):
     for car in BOSCH_CARS:
       with self.subTest(car=car):
@@ -208,9 +280,12 @@ class TestEveryProfileCarDecodes(unittest.TestCase):
     for car in CAR_ROWS:
       with self.subTest(car=car):
           _, model, base = base_config(car)
+          self.assertEqual(base & 0xE000, 0)   # bits 15:13 are free in every base word
+          if CAR_ROWS[car] >= 8:
+            self.assertEqual(base & 256, 0)   # bit 8 is profile bit 3 with the angle bit: a row 8..15 car's word leaves it free
           word = base | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(ANGLE_PROFILES[car])
           self.assertEqual(libsafety_py.libsafety.set_safety_hooks(model, word), 0)
-          self.assertEqual((word >> 13) & 7, CAR_ROWS[car])
+          self.assertEqual(((word >> 13) & 7) | (8 if word & 256 else 0), CAR_ROWS[car])   # bits 15:13 + bit 8
   
 
 

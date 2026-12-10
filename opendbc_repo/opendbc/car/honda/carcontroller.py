@@ -6,7 +6,7 @@ from opendbc.car import Bus, DT_CTRL, rate_limit, make_tester_present_msg, struc
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import hondacan
 from opendbc.car.honda.angle_profiles import angle_profile
-from opendbc.car.honda.honda_meps_angle_mode import ENGAGE_FADE_S, AngleModeSender, angle_mode
+from opendbc.car.honda.honda_meps_angle_mode import ENGAGE_FADE_S, RAW_PER_DEG, AngleModeSender, angle_mode
 from opendbc.car.honda.meps import protocol as meps_protocol
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
@@ -123,6 +123,30 @@ def process_hud_alert(hud_alert):
   return alert_fcw, alert_steer_required
 
 
+# ICBM counter sync (ICBMCounterSync, STATUS 77). Route 25b seg 3: the car stepped its set speed only
+# after two consecutive injected SCM_BUTTONS frames whose 2-bit COUNTER followed its own last frame
+# (3 of 3 clean pairs stepped, a lone in-sequence frame did not); the packer's free-running counter
+# hit that by chance. Synced presses go out right after each new car frame (25 Hz) with its
+# counter + 1: pressed for PRESS car frames, then released for the rest of the period.
+# + uses a longer period to limit overshoot above the target.
+ICBM_SYNC_PRESS_CAR_FRAMES = 2
+ICBM_SYNC_DECEL_PERIOD_CAR_FRAMES = 4
+ICBM_SYNC_ACCEL_PERIOD_CAR_FRAMES = 5
+
+
+def icbm_counter_sync_step(car_counter: int, last_car_counter: int, phase: int, decreasing: bool):
+  """One control frame of counter-synced ICBM presses.
+
+  Returns (counter to send or None, updated last_car_counter, updated phase).
+  """
+  if car_counter < 0 or car_counter == last_car_counter:
+    return None, last_car_counter, phase
+  period = ICBM_SYNC_DECEL_PERIOD_CAR_FRAMES if decreasing else ICBM_SYNC_ACCEL_PERIOD_CAR_FRAMES
+  phase %= period
+  counter = (car_counter + 1) % 4 if phase < ICBM_SYNC_PRESS_CAR_FRAMES else None
+  return counter, car_counter, (phase + 1) % period
+
+
 class CarController(CarControllerBase):
   def __init__(self, dbc_names, CP):
     super().__init__(dbc_names, CP)
@@ -138,6 +162,9 @@ class CarController(CarControllerBase):
     # lane change and cancels it after. The toggle is attached from openpilot (bcan_blinker_settings)
     self.bcan_blinker = BcanBlinker() if CP.flags & HondaFlags.HAS_BSM else None
     self.bcan_blinker_settings = None
+    self.last_button_frame = 0
+    self.icbm_last_car_counter = -1
+    self.icbm_sync_phase = 0
     self.tja_control = bool(CP.flags & HondaFlags.BOSCH_TJA_CONTROL)
     # angle mode (protocol v3, build 0x15, meps/protocol.py): a profile car (angle_profiles.py) is linear from the
     # start, with the sender's limits from panda's row for it
@@ -195,6 +222,11 @@ class CarController(CarControllerBase):
       _projection.begin(CC.actuators.torque, self.frame)
     actuators = CC.actuators
     hud_control = CC.hudControl
+
+    # for premature standstill workaround
+    CS.long_active = bool(CC.longActive)
+    CS.plan_accel = float(actuators.accel)
+
     hud_v_cruise = hud_control.setSpeed / CS.v_cruise_factor if hud_control.speedVisible else 255
     if hud_control.speedVisible and not CS.dynamic_v_cruise_units and not CS.is_metric:
       # Imperial cluster reads whole kph on Honda's 1.6 kph-per-mph grid. Exact 50 mph
@@ -288,7 +320,7 @@ class CarController(CarControllerBase):
       v3_byte2 = meps_protocol.V3_DRIVE if sent else meps_protocol.V3_STANDBY
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent
-      CS.eps_cal_status.note_angle_request(sent)
+      CS.eps_cal_status.note_angle_request(sent, self.apply_angle_raw / RAW_PER_DEG)
     can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, lkas_active, self.tja_control,
                                                       angle_arm=self.params.ANGLE_ARM if self.angle_mode else None,
                                                       v3_byte2=v3_byte2))
@@ -334,6 +366,23 @@ class CarController(CarControllerBase):
         can_sends.append(hondacan.spam_buttons_command(self.packer, self.CAN, CruiseButtons.CANCEL, self.CP))
       elif CC.cruiseControl.resume:
         can_sends.append(hondacan.spam_buttons_command(self.packer, self.CAN, CruiseButtons.RES_ACCEL, self.CP))
+      else:
+        # ICBM: stock ACC keeps the radar and does the following; openpilot only walks its set speed with
+        # button presses. icbm_caller decides the direction; 0 means hold. Never in a cancel/resume frame.
+        icbm_button = {1: CruiseButtons.RES_ACCEL, 2: CruiseButtons.DECEL_SET}.get(getattr(CS, "icbm_send_button", 0))
+        if icbm_button is None:
+          # Idle: the first press of the next run goes out on the next car frame.
+          self.icbm_sync_phase = 0
+        elif getattr(CS, "icbm_counter_sync", False):
+          counter, self.icbm_last_car_counter, self.icbm_sync_phase = icbm_counter_sync_step(
+            int(getattr(CS, "scm_buttons_counter", -1)), self.icbm_last_car_counter, self.icbm_sync_phase,
+            icbm_button == CruiseButtons.DECEL_SET)
+          if counter is not None:
+            can_sends.append(hondacan.spam_buttons_command(self.packer, self.CAN, icbm_button, self.CP, counter=counter))
+            self.last_button_frame = self.frame
+        elif (self.frame - self.last_button_frame) * DT_CTRL > 0.05:
+          can_sends.append(hondacan.spam_buttons_command(self.packer, self.CAN, icbm_button, self.CP))
+          self.last_button_frame = self.frame
 
     else:
       # Send gas and brake commands.
@@ -349,6 +398,8 @@ class CarController(CarControllerBase):
             self.gas = float(np.interp(accel, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
 
           stopping = actuators.longControlState == LongCtrlState.stopping
+          if self.bosch_longitudinal is not None:
+            stopping = self.bosch_longitudinal.stopping_flag(actuators.longControlState)  # MVL 770d31735: accel <= 0
           self.stopping_counter = self.stopping_counter + 1 if stopping else 0
           can_sends.extend(hondacan.create_acc_commands(self.packer, self.CAN, CC.enabled, CC.longActive, self.accel, self.gas,
                                                         self.stopping_counter, self.CP, gas_force=gas_force, braking=braking))

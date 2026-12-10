@@ -105,7 +105,7 @@ HELD_VREL_MARGIN = 1.0
 # published vRel/vLead/vLeadK may be raised (never lowered) toward min(range-slope speed, vision speed) - NEWBORN_MARGIN, slewed
 # in and out (D-042: no step). dRel, aLeadK, yRel and the point are untouched (D-041: publish a bound, never delete). It runs last,
 # on the published lead, so it can only remove braking that the earlier stages left, never past the vision lead's read.
-#   NEAR_NEWBORN_BOUND: master switch, default False (output is then byte-identical; no Params key, so no artifact rebuild).
+#   NEAR_NEWBORN_BOUND: master switch, default True (False gives output byte-identical to before C-016; no Params key, so no artifact rebuild).
 #   NEWBORN_T: the track must be at most this old (s), counted in radard cycles since its first point; the three events were
 #     young tracks that had just taken over lead0. Older tracks are left to the existing stages.
 #   NEWBORN_MAX_D: dRel below this (m); at and above it C-010 / C-013 own the case (their far bound is 50 m).
@@ -124,7 +124,7 @@ HELD_VREL_MARGIN = 1.0
 #     the last NEWBORN_DECEL_WINDOW_S (s); a slowing lead is never raised. Replay 2026-12-09 on routes 14c/14e found three raises
 #     on decelerating leads (one a car stopping at 9.7 m) with the guard absent. Without that much slope history the bound waits.
 #   NEWBORN_T was 2.0 s; the Chronos 0000014c track 47 event (~970 s) was 2.2 s old when it braked, so it is 2.5 s.
-NEAR_NEWBORN_BOUND = False
+NEAR_NEWBORN_BOUND = True
 NEWBORN_T = 2.5
 NEWBORN_MAX_D = 50.0
 NEWBORN_RANGE_FRAC = 0.30

@@ -43,6 +43,7 @@ DESCRIPTIONS = {
   'LaneCenteringStrength': 'Sets the strength of lane-centering correction. 100% is normal; higher values strengthen it.',
   'Blendful': ('Adds a gentle nudge toward lane center on top of the driving model steering, stronger when lane lines are clear. ' +
                'Yields around obstacles. Not available with the Default model, and turns Lane Centering off.'),
+  'BlendfulMinSpeed': 'Sets the speed at which Blendful starts nudging toward lane center, in m/s with the matching mph shown. Default 5.0 m/s (11.2 mph).',
   'PauseLateralSpeed': 'Pauses steering assistance below this speed. Zero disables the speed-based pause.',
   'PauseLateralOnSignal': 'Limits the low-speed steering pause to times when a turn signal is on.',
   'LateralResumeDelay': 'Waits before resuming steering after signaling ends, if speed fell below half the steering-pause threshold.',

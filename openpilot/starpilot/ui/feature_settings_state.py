@@ -266,7 +266,27 @@ def value_reason(row: FeatureRow) -> str:
   return row.reason
 
 
+MPS_TO_MPH = 2.2369362920544
+
+
+def speed_text(row: FeatureRow) -> str | None:
+  """An m/s setting shown with the mph speed it corresponds to, e.g. "5.0 m/s (11.2 mph)"."""
+  if row.unit != "m/s":
+    return None
+  try:
+    speed = float(row.value)
+  except ValueError:
+    return None
+  return f"{speed:.1f} m/s ({speed * MPS_TO_MPH:.1f} mph)" if math.isfinite(speed) else None
+
+
+FORMATTED_VALUE_KEYS = frozenset(("LaneCenteringStrength", "BlendfulMinSpeed"))
+
+
 def value_text(row: FeatureRow) -> str:
+  speed = speed_text(row)
+  if speed is not None:
+    return speed
   level = lane_strength_level(row)
   if level is not None:
     return f"{level:g}"

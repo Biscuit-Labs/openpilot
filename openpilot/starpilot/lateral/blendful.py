@@ -4,6 +4,8 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See LICENSE.blendful.md in this directory for the full license.
 """
+import math
+
 import numpy as np
 
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -14,11 +16,31 @@ LANE_WIDTH_DEFAULT = 3.6  # m
 LANE_WIDTH_CLIP = (2.8, 4.5)  # m
 LOOKAHEAD_TIME = 1.5  # s
 MIN_LOOKAHEAD = 10.0  # m
-MIN_SPEED = 5.0  # m/s
+MIN_SPEED = 5.0  # m/s, default engage speed (~11.2 mph)
+MIN_SPEED_RANGE = (0.1, 10.0)  # m/s, the BlendfulMinSpeed setting's bounds
+MIN_SPEED_PARAM = 'BlendfulMinSpeed'
 LINE_STD = (0.2, 0.6)
 POINT_STD = 0.1
 YIELD = (0.2, 0.45)
 X_IDXS = np.array(ModelConstants.X_IDXS)
+
+
+def clamp_min_speed(value) -> float:
+  """A saved BlendfulMinSpeed (m/s) within its bounds, or the default for anything unusable."""
+  try:
+    speed = float(value)
+  except (TypeError, ValueError):
+    return MIN_SPEED
+  return float(np.clip(speed, *MIN_SPEED_RANGE)) if math.isfinite(speed) else MIN_SPEED
+
+
+def read_min_speed(params) -> float:
+  """The BlendfulMinSpeed setting (m/s); the default when it is unset, unreadable or unknown to this build."""
+  try:
+    raw = params.get(MIN_SPEED_PARAM)
+  except Exception:
+    return MIN_SPEED
+  return MIN_SPEED if raw is None else clamp_min_speed(raw.decode() if isinstance(raw, bytes) else raw)
 
 
 class Blendful:
@@ -39,14 +61,15 @@ class Blendful:
     self.smooth = 0.0 # smooths the correction target below .53 lat accel
     self.curvature = 0.0
 
-  def update(self, model_output: dict[str, np.ndarray], v_ego: float, active: bool, model_curvature: float, enabled: bool = True) -> float:
+  def update(self, model_output: dict[str, np.ndarray], v_ego: float, active: bool, model_curvature: float, enabled: bool = True,
+             min_speed: float = MIN_SPEED) -> float:
     self.l_prob = self.r_prob = 0.0
     self.model_curvature = model_curvature
     if not enabled:
       if self.curvature or self.trust:
         self.__init__()
       return 0.0
-    fading = not active or v_ego < MIN_SPEED
+    fading = not active or v_ego < min_speed
     if fading:
       self.trust = self.line_trust = 0.0
       self.usual_offset.initialized = False

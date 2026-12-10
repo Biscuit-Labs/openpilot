@@ -33,6 +33,15 @@ def row(owner: FeatureSettingsOwner, allowed: bool) -> FeatureRow:
                   "Default model."))
 
 
+def min_speed_row(owner: FeatureSettingsOwner, allowed: bool) -> FeatureRow:
+  """The speed (m/s, shown with its mph equivalent) at which Blendful starts nudging; editable while Blendful is on."""
+  enabled, _, _ = owner._value("Blendful")
+  base = owner._number_row("BlendfulMinSpeed", "Blendful engage speed", allowed and model_selected(owner) and enabled == "1")
+  if not base.available and base.reason != "Invalid saved value":
+    return replace(base, reason="Turn on Blendful to set its engage speed")
+  return replace(base, reason="Blendful nudges only above this speed. Default 5.0 m/s (11.2 mph)")
+
+
 def _flip_off(owner: FeatureSettingsOwner, key: str, expected: bytes, group: str) -> bool:
   def authorized() -> bool:
     return owner.authority(group) and owner._readable(key) and owner._raw(key) == expected

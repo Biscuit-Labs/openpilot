@@ -123,6 +123,7 @@ FLOAT_SPECS = {
   "LaneCenterOffset": (-0.3, 0.3, 0.01, "m"),
   "LaneCenteringE2EAuthority": (0.0, 1.0, 0.05, "fraction"),
   "LaneCenteringStrength": (0.5, STRENGTH_MAX, 0.015, "fraction"),
+  "BlendfulMinSpeed": (0.1, 10.0, 0.1, "m/s"),
   **{f"{name}{suffix}": (0.5, 3.0, 0.05, "s")
      for name in ("Aggressive", "Standard", "Relaxed") for suffix in ("Follow", "FollowHigh")},
   **{f"{name}{suffix}": (25.0, 200.0, 5.0, "%")
@@ -143,7 +144,8 @@ AOL_THRESHOLD = "AolBrakePauseSpeedMps"
 AOL_LEGACY_THRESHOLD = "PauseAOLOnBrake"
 TORQUE_NUMBERS = LEGACY_KEYS
 LANE_LIVE_KEYS = frozenset(("LaneCentering", "LaneCenteringPauseOnSignal", "LaneCenterOffset",
-                            "LaneCenteringE2EAuthority", "LaneCenteringStrength", "Blendful"))
+                            "LaneCenteringE2EAuthority", "LaneCenteringStrength", "Blendful",
+                            "BlendfulMinSpeed"))
 CURVE_KEYS = frozenset((CURVE_MASTER_KEY, CURVE_NO_LEAD_KEY))
 CURVE_PAGE_KEYS = CURVE_KEYS | {"ShowCSCStatus"}
 CRUISE_KEYS = frozenset(("CustomCruise", "CustomCruiseLong"))
@@ -1304,6 +1306,7 @@ class FeatureSettingsOwner:
                           reason="100% is normal; lower values reduce centering and higher values strengthen it" if strength_supported else
                           "Not available with this vehicle configuration"))
       rows.append(blendful_settings.row(self, allowed))
+      rows.append(blendful_settings.min_speed_row(self, allowed))
     elif page == FeaturePage.LANE_CHANGE:
       title = "Lane Changes"
       rows.extend(self.lane_changes.rows(parked))
@@ -1659,7 +1662,7 @@ class FeatureSettingsOwner:
       elif key in LANE_LIVE_KEYS and not self.authority("lane"):
         group = "lane_live"
       else:
-        group = "lane" if key.startswith("LaneCenter") else "long" if long_key else "slc"
+        group = "lane" if key.startswith(("LaneCenter", "Blendful")) else "long" if long_key else "slc"
     else:
       return False
     try:

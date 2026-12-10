@@ -135,6 +135,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LaneCenteringE2EAuthority", {PERSISTENT, FLOAT, "0.5"}},
     {"LaneCenteringStrength", {PERSISTENT, FLOAT, "1.5"}},
     {"Blendful", {PERSISTENT, BOOL, "0"}},
+    {"BlendfulMinSpeed", {PERSISTENT, FLOAT, "5.0"}},
     {"StarPortEnabled", {PERSISTENT | DONT_LOG, BOOL, "0"}},
     {"AdvancedLateralTune", {PERSISTENT, BOOL}},
     {"LateralControllerSelection", {PERSISTENT | DONT_LOG, JSON}},

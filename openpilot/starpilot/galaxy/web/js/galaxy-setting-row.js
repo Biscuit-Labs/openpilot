@@ -49,6 +49,14 @@ export function laneStrengthSaved(value, row) {
   return Math.round(display <= 5 ? min + (display - 1) * (100 - min) / 4 : 100 + (display - 5) * (max - 100) / 5)
 }
 
+export const MPS_TO_MPH = 2.2369362920544
+
+// An m/s setting reads with the mph speed it corresponds to, e.g. "5.0 m/s (11.2 mph)".
+export function speedDisplay(value) {
+  const speed = Number(value)
+  return value === "" || !Number.isFinite(speed) ? null : `${speed.toFixed(1)} m/s (${(speed * MPS_TO_MPH).toFixed(1)} mph)`
+}
+
 export function presentedSetting(row) {
   if (row.displayScale !== "lane-strength") return row
   return { ...row, value: laneStrengthDisplay(row.value, row),
@@ -91,6 +99,7 @@ export const GalaxySettingRow = {
     currentValue() { return this.preview !== undefined ? this.preview : this.presentedRow.value },
     sliderValue() { return this.currentValue === "Auto" && this.bounds?.auto ? this.bounds.max : this.currentValue },
     displayValue() {
+      if (this.presentedRow.displayScale === "mps-mph" && speedDisplay(this.currentValue) !== null) return speedDisplay(this.currentValue)
       return this.currentValue === "Auto" || (this.bounds?.auto && Number(this.currentValue) === this.bounds.max)
         ? "Auto" : `${this.compact && this.currentValue !== "" && Number.isFinite(Number(this.currentValue)) ? Number(this.currentValue) : this.currentValue}${this.presentedRow.unit ? (this.compact && this.presentedRow.unit === "%" ? "%" : " " + this.presentedRow.unit) : ""}`
     },

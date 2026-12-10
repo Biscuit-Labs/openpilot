@@ -45,7 +45,7 @@ from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePo
 from openpilot.starpilot.lateral.auto_lane_change import (
   ClockEpochGuard, auto_evidence, auto_trigger_engaged, paired_clocks_ns, session_policy, steering_capable,
 )
-from openpilot.starpilot.lateral.blendful import Blendful
+from openpilot.starpilot.lateral.blendful import MIN_SPEED as BLENDFUL_MIN_SPEED, Blendful, read_min_speed as blendful_min_speed
 from openpilot.starpilot.lateral.blendful_feedback import feedback_message
 from openpilot.starpilot.lateral.lane_change_status_wire import (
   Direction as StatusDirection, LaneChangeStatus, Phase as StatusPhase, encode_optional as encode_lane_status,
@@ -543,6 +543,7 @@ def main(demo=False):
   # opposite state, so the two never apply at the same time.
   blendful = Blendful()
   blendful_enabled = False
+  blendful_engage_speed = BLENDFUL_MIN_SPEED
   params_ticks = 0
 
   while True:
@@ -592,6 +593,7 @@ def main(demo=False):
       model_id = getattr(model, "model_id", None)
       custom_model = isinstance(model_id, str) and model_id not in (DEFAULT_SMALL, BUNDLED_CURRENT)
       blendful_enabled = params.get_bool("Blendful") and not params.get_bool("LaneCentering") and custom_model
+      blendful_engage_speed = blendful_min_speed(params)
     params_ticks += 1
     lateral_delay = sm["lateralDelay"].lateralDelay
     subaru_tau = subaru_smooth_seconds(v_ego, subaru_smoothing)
@@ -696,7 +698,7 @@ def main(demo=False):
       else:
         action = model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
                                              blendful=partial(blendful.update, model_output, v_ego, blendful_active,
-                                                              enabled=blendful_enabled))
+                                                              enabled=blendful_enabled, min_speed=blendful_engage_speed))
       filter_action(action, prev_action, v_ego, subaru_tau)
       prev_action = action
       fill_model_msg(modelv2_send, model_output, action,

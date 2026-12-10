@@ -112,6 +112,20 @@ class TestBlendful(OpenpilotTestCase):
     assert abs(out[-1]) < 1e-6
 
 
+  def test_min_speed_setting_moves_the_engage_speed(self):
+    for _ in range(100):
+      self.bf.update(frame(center=0.5), 4.0, True, 0.0, min_speed=2.0)
+    assert self.bf.trust > 0.0  # 4 m/s is above a 2 m/s engage speed
+    for _ in range(100):
+      self.bf.update(frame(center=0.5), 4.0, True, 0.0, min_speed=8.0)
+    assert self.bf.trust == 0.0  # and below an 8 m/s one
+
+  def test_min_speed_setting_is_clamped(self):
+    from openpilot.starpilot.lateral.blendful import MIN_SPEED, clamp_min_speed
+    assert clamp_min_speed("3.5") == 3.5
+    assert clamp_min_speed(0.0) == 0.1 and clamp_min_speed(99) == 10.0
+    assert clamp_min_speed("nan") == MIN_SPEED and clamp_min_speed("junk") == MIN_SPEED
+
 class TestBlendfulExclusion(OpenpilotTestCase):
   """Blendful and starpilot Lane Centering are mutually exclusive at the host level."""
 

@@ -11,6 +11,7 @@
   "AlwaysOnLateral",
   "AolBrakePauseSpeedMps",
   "Blendful",
+  "BlendfulMinSpeed",
   "BlindSpotMetrics",
   "CameraView",
   "CurveSpeedController",

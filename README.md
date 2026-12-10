@@ -114,7 +114,11 @@ sudo reboot
 
 ### Step 5 — Enable XCP in openpilot UI
 
-1. After reboot, enable **XCP Radar Assist (Bosch-A) (Beta)** (`AlphaHondaXcpRadarAssist`) in settings.
+1. After reboot, enable **XCP Radar Assist (Bosch-A) (Beta)** (`AlphaHondaXcpRadarAssist`) in **Galaxy**. It is in two places (same toggle):
+   - **Vehicle Settings → XCP Radar Assist (Bosch-A) (Beta)**
+   - **Long Planner → XCP Radar Assist (Bosch-A) (Beta)**
+
+   The toggle appears only in Galaxy, and only after the device has recognized your car (start the car once on this branch). It is hidden on release branches and on Hondas outside the supported Bosch-A list (radarless and CAN FD Hondas included).
 2. **If your FW is in the pre-mapped table:** `xcpd` immediately begins low-latency `Array B` reads on your next drive (and you can enable **Honda XCP Radar Assist** if desired).
 3. **If your FW is unmapped:** `XcpRadarLogger` fails closed (`enabled = False`) so it never reads wrong RAM offsets while driving, and `xcpd` automatically runs `XcpFwSurvey` while parked.
 

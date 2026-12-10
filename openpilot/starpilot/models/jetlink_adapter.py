@@ -123,7 +123,7 @@ def _adapter_class():
         if view.readonly or view.nbytes != buffer.nbytes:
           raise ValueError("Small model history mapping is not writable or complete")
         views.append(np.frombuffer(view, dtype=np.uint8))
-      devices = tuple(Device[name] for name in dict.fromkeys(q.device for q in queues))
+      devices = tuple(Device[name] for name in dict.fromkeys(buffer.device for buffer in buffers))  # Buffer.device is a str
       arrays = tuple(small.npy.values())
 
       def reset():

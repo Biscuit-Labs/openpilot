@@ -14,7 +14,7 @@ A stock Honda Bosch-A radar (`36802-*`) has **two separate XCP gates**:
    - Installing openpilot **does not** modify radar NVM automatically. Writing `2E FD 07` requires UDS service access (`0x18DAB0F1`), which normal Panda driving safety blocks.
    - Until this flag is set, the radar does not reply to XCP `CONNECT` (`0x1EC00079`). You unlock it **once** over SSH while parked using [`enable_bosch_a_xcp.py`](openpilot/starpilot/car/honda/enable_bosch_a_xcp.py), which saves an immutable factory backup first.
 2. **Per-Session XCP Seed/Key (`0xF8`/`0xF7` on `0x1EC00079`) — Automatic After Step 1:**
-   - Once `DID 0xFD07` is enabled on your radar and **XCP Radar Assist (Bosch-A) (Beta)** (`AlphaHondaXcpRadarAssist`) is turned on in the UI, `xcpd` unlocks XCP sessions automatically on every boot/drive using Panda's whitelisted read-only XCP safety carve-out.
+   - Once `DID 0xFD07` is enabled on your radar and **XCP Radar Assist (Bosch-A) (Beta)** (`AlphaHondaXcpRadarAssist`) is turned on in **Galaxy** (it is not in the on-device settings), `xcpd` unlocks XCP sessions automatically on every boot/drive using Panda's whitelisted read-only XCP safety carve-out. The setting is read once when the car starts, so after changing it, switch the car off and on again.
 
 ---
 
@@ -33,7 +33,7 @@ A stock Honda Bosch-A radar (`36802-*`) has **two separate XCP gates**:
 | `36802-TGG-G060` | 8 B header | 47 B (`byte[6]`) | `0x40034C48` | `0x40034C50` | `+18` / `+24` | Active on drive |
 | `36802-TJB-A050` | 8 B header | 48 B (`byte[7]`) | `0x400350B4` | `0x400350BC` | `+18` / `+24` | Active on drive |
 | `36802-TXM-A080` | 8 B header | 48 B (`byte[7]`) | `0x40036094` | `0x4003609C` | `+18` / `+24` | Active on drive |
-| `36802-TNY-A030` | 16 B header | 48 B (`byte[7]`) | `0x400360FC` | `0x4003610C` | `+16` / `+22` | Active on drive |
+| `36802-TNY-A030` | 16 B header | 48 B (`byte[7]`) | `0x400360FC` | `0x4003610C` | `+16` / `+22` | Active on drive (layout seen parked only; not yet checked on a drive) |
 | Any other `36802-*` | Unmapped | `47` or `48` B auto-detected | Reconstructed from flash | `base + hdr` | Reconstructed | Logger **fail-closed**; runs parked-only `rlog` flash survey |
 
 ---
@@ -114,8 +114,8 @@ sudo reboot
 
 ### Step 5 — Enable XCP in openpilot UI
 
-1. After reboot, enable **XCP Radar Assist (Bosch-A) (Beta)** (`AlphaHondaXcpRadarAssist`) in settings.
-2. **If your FW is in the pre-mapped table:** `xcpd` immediately begins low-latency `Array B` reads on your next drive (and you can enable **Honda XCP Radar Assist** if desired).
+1. After reboot, enable **XCP Radar Assist (Bosch-A) (Beta)** (`AlphaHondaXcpRadarAssist`) in **Galaxy**, then switch the car off and on again.
+2. **If your FW is in the pre-mapped table:** `xcpd` immediately begins low-latency `Array B` reads on your next drive.
 3. **If your FW is unmapped:** `XcpRadarLogger` fails closed (`enabled = False`) so it never reads wrong RAM offsets while driving, and `xcpd` automatically runs `XcpFwSurvey` while parked.
 
 ### Step 6 — Sharing Data for Unmapped Radars

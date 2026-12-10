@@ -217,6 +217,12 @@ _ARRAY_B_LAYOUT_BY_FW: dict[str, _ArrayBLayout] = {
     0x4003695C, 0x4003696C, 16, 22, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
   ),
   "36802-TLA-A070": _CRV_TLA_LAYOUT,
+  # CR-V 5G A080 (dealer recall update over A070). Base from a 2026-12-10 parked XCP flash survey:
+  # anchor li r4,5456 at 0xa77a2 clears the struct whose pointer 0xa764c/0xa76da build as 0x400333E8.
+  # Static only; not yet read live on a drive. Way B values are defaults (probe disabled). FD07 47 B, byte[6].
+  "36802-TLA-A080": _ArrayBLayout(
+    0x400333E8, 0x400333F0, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
+  ),
   "36802-TVA-A170": _ArrayBLayout(
     0x40034F94, 0x40034F9C, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
   ),

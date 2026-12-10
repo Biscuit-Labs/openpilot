@@ -136,9 +136,11 @@ class _SurveyResponder:
 
 
 def test_fw_layout_resolution_and_fail_closed_gate():
-  assert len(_ARRAY_B_LAYOUT_BY_FW) == 12
+  assert len(_ARRAY_B_LAYOUT_BY_FW) == 13
   tny = _ARRAY_B_LAYOUT_BY_FW["36802-TNY-A030"]
   assert (tny.array_b_base, tny.rec0, tny.kin_offset, tny.lat_offset) == (0x400360FC, 0x4003610C, 16, 22)
+  a080 = _ARRAY_B_LAYOUT_BY_FW["36802-TLA-A080"]
+  assert (a080.array_b_base, a080.rec0, a080.kin_offset, a080.lat_offset) == (0x400333E8, 0x400333F0, 18, 24)
   for fw_name, expected in _ARRAY_B_LAYOUT_BY_FW.items():
     with car.CarParams.from_bytes(_make_cp_bytes(radar_fw=fw_name)) as cp:
       assert _extract_fwd_radar_fw(cp) == fw_name

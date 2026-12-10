@@ -102,7 +102,7 @@
       "guard_source_blob": "6890e34c1e01be80495c1dc1089529c362de68f3",
       "guard_source_path": "openpilot/starpilot/system/starport/tests/test_gpu_nv12.py",
       "reason": "Skipped: STARPILOT_AUTO_GL_TEST=1 enables tests requiring a real graphics context",
-      "source_blob": "df1f777daf295f4997e0659ad0dec4e4efcf38ee"
+      "source_blob": "5c133ad1979b1bfdce1bc0aa7edbcc2e220eaeee"
     },
     "openpilot/starpilot/ui/tests/test_onroad_map.py::test_overlay_opacity_fades_map_background": {
       "basis": "Existing map fixture alias gl=test_gpu_nv12.gpu; both consumer and shared guard definition pinned; unavailable remains SKIPPED, never passed",
@@ -110,7 +110,7 @@
       "guard_source_blob": "6890e34c1e01be80495c1dc1089529c362de68f3",
       "guard_source_path": "openpilot/starpilot/system/starport/tests/test_gpu_nv12.py",
       "reason": "Skipped: STARPILOT_AUTO_GL_TEST=1 enables tests requiring a real graphics context",
-      "source_blob": "df1f777daf295f4997e0659ad0dec4e4efcf38ee"
+      "source_blob": "5c133ad1979b1bfdce1bc0aa7edbcc2e220eaeee"
     },
     "openpilot/starpilot/ui/tests/test_onroad_map.py::test_overlay_without_gps_waits_without_drawing_roads": {
       "basis": "Existing map fixture alias gl=test_gpu_nv12.gpu; both consumer and shared guard definition pinned; unavailable remains SKIPPED, never passed",
@@ -118,7 +118,7 @@
       "guard_source_blob": "6890e34c1e01be80495c1dc1089529c362de68f3",
       "guard_source_path": "openpilot/starpilot/system/starport/tests/test_gpu_nv12.py",
       "reason": "Skipped: STARPILOT_AUTO_GL_TEST=1 enables tests requiring a real graphics context",
-      "source_blob": "df1f777daf295f4997e0659ad0dec4e4efcf38ee"
+      "source_blob": "5c133ad1979b1bfdce1bc0aa7edbcc2e220eaeee"
     },
     "openpilot/starpilot/ui/tests/test_onroad_map.py::test_route_stays_bright_at_minimum_map_opacity": {
       "basis": "Existing map fixture alias gl=test_gpu_nv12.gpu; both consumer and shared guard definition pinned; unavailable remains SKIPPED, never passed",
@@ -126,7 +126,7 @@
       "guard_source_blob": "6890e34c1e01be80495c1dc1089529c362de68f3",
       "guard_source_path": "openpilot/starpilot/system/starport/tests/test_gpu_nv12.py",
       "reason": "Skipped: STARPILOT_AUTO_GL_TEST=1 enables tests requiring a real graphics context",
-      "source_blob": "df1f777daf295f4997e0659ad0dec4e4efcf38ee"
+      "source_blob": "5c133ad1979b1bfdce1bc0aa7edbcc2e220eaeee"
     },
     "openpilot/starpilot/ui/tests/test_onroad_map.py::test_google_tiles_line_up_with_the_car_and_heading": {
       "basis": "Existing map fixture alias gl=test_gpu_nv12.gpu; both consumer and shared guard definition pinned; unavailable remains SKIPPED, never passed",
@@ -134,7 +134,7 @@
       "guard_source_blob": "6890e34c1e01be80495c1dc1089529c362de68f3",
       "guard_source_path": "openpilot/starpilot/system/starport/tests/test_gpu_nv12.py",
       "reason": "Skipped: STARPILOT_AUTO_GL_TEST=1 enables tests requiring a real graphics context",
-      "source_blob": "df1f777daf295f4997e0659ad0dec4e4efcf38ee"
+      "source_blob": "5c133ad1979b1bfdce1bc0aa7edbcc2e220eaeee"
     }
   },
   "independent_functions": {

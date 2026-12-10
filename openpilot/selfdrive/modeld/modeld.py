@@ -382,9 +382,11 @@ def main(demo=False):
   cloudlog.info("modeld got CarParams: %s", CP.brand)
   # The Honda angle mode keeps vfn's 0.1 s curvature smoothing; every runner's action (bundled, catalog, Jetlink) reads this
   # module's LAT_SMOOTH_SECONDS, and the manager runs modeld by its module name, so they all see it
-  from openpilot.selfdrive.controls.lib.honda_angle_timing import lateral_smooth_seconds
+  from openpilot.selfdrive.controls.lib.honda_angle_timing import lateral_delay_schedule, lateral_smooth_seconds, scheduled_lateral_delay
   global LAT_SMOOTH_SECONDS
   LAT_SMOOTH_SECONDS = lateral_smooth_seconds(CP, LAT_SMOOTH_SECONDS)  # ty: ignore[invalid-assignment]
+  # an angle-mode Honda with a measured delay by speed uses it in place of lagd's, as controlsd does
+  lat_delay_schedule = lateral_delay_schedule(CP)
   # Steering Prediction Time (Clarity angle mode, default off): an absolute lateral horizon for a timed action head
   manual_lookahead = clarity_manual_lookahead(params, CP)
   from openpilot.starpilot.car.subaru.smoothing import read_frozen, seconds as subaru_smooth_seconds, filter_action
@@ -595,7 +597,7 @@ def main(demo=False):
       blendful_enabled = params.get_bool("Blendful") and not params.get_bool("LaneCentering") and custom_model
       blendful_engage_speed = blendful_min_speed(params)
     params_ticks += 1
-    lateral_delay = sm["lateralDelay"].lateralDelay
+    lateral_delay = scheduled_lateral_delay(lat_delay_schedule, v_ego, sm["lateralDelay"].lateralDelay)
     subaru_tau = subaru_smooth_seconds(v_ego, subaru_smoothing)
     lat_delay = lateral_delay + LAT_SMOOTH_SECONDS + subaru_tau
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:

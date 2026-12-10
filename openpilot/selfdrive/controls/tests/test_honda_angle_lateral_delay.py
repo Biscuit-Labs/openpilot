@@ -19,3 +19,30 @@ def test_torque_mode_takes_the_default_smoothing():
 
 def test_angle_mode_keeps_the_vfn_smoothing():
   assert lateral_smooth_seconds(clarity(True), 0.0) == LAT_SMOOTH_SECONDS == 0.1
+
+
+# --- the measured delay by speed (honda_angle_timing.ANGLE_DELAY_SCHEDULES) ---
+from types import SimpleNamespace  # noqa: E402
+
+from opendbc.car.honda.values import HondaFlags  # noqa: E402
+from openpilot.selfdrive.controls.lib.honda_angle_timing import lateral_delay_schedule, scheduled_lateral_delay  # noqa: E402
+
+
+def car(fingerprint, angle, brand="honda"):
+  return SimpleNamespace(brand=brand, carFingerprint=fingerprint, flags=int(HondaFlags.MEPS_ANGLE_MODE) if angle else 0)
+
+
+def test_rdx_angle_mode_uses_the_measured_schedule():
+  schedule = lateral_delay_schedule(car("ACURA_RDX_3G", True))
+  assert schedule is not None
+  assert scheduled_lateral_delay(schedule, 5.0, 0.2) == 0.39   # town: held below the first band
+  assert scheduled_lateral_delay(schedule, 20.0, 0.2) == 0.38
+  assert scheduled_lateral_delay(schedule, 35.0, 0.3) == 0.22  # highway: held above the last band
+  assert 0.22 < scheduled_lateral_delay(schedule, 25.0, 0.2) < 0.38
+
+
+def test_lagd_is_kept_without_a_schedule():
+  for cp in (car("ACURA_RDX_3G", False), car("HONDA_CLARITY", True), car("ACURA_RDX_3G", True, brand="toyota")):
+    schedule = lateral_delay_schedule(cp)
+    assert schedule is None
+    assert scheduled_lateral_delay(schedule, 20.0, 0.31) == 0.31

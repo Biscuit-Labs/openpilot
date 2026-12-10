@@ -23,7 +23,7 @@ from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.lateral_controller_factory import create_lateral_controller
-from openpilot.selfdrive.controls.lib.honda_angle_timing import lateral_smooth_seconds
+from openpilot.selfdrive.controls.lib.honda_angle_timing import lateral_delay_schedule, lateral_smooth_seconds, scheduled_lateral_delay
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 from openpilot.selfdrive.modeld.constants import LAT_SMOOTH_SECONDS
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
@@ -196,6 +196,8 @@ class Controls:
     self.vgr_inverse = self.LaC.vgr_inverse if isinstance(self.LaC, LatControlAngle) else None
     # the Honda angle mode keeps vfn's 0.1 s model-curvature smoothing: its delay is added here
     self.lat_smooth_seconds = lateral_smooth_seconds(self.CP, LAT_SMOOTH_SECONDS)
+    # an angle-mode Honda with a measured delay by speed uses it in place of lagd's (honda_angle_timing)
+    self.lat_delay_schedule = lateral_delay_schedule(self.CP)
 
     from openpilot.starpilot.lateral.controller_selection import model_turn_assist_supported
 
@@ -587,7 +589,7 @@ class Controls:
         curvature_limited = True
       self.lane_centering_applied = self.desired_curvature - baseline_curvature
     from openpilot.starpilot.car.subaru.smoothing import seconds as subaru_smooth_seconds, control_maximum
-    lateral_delay = self.sm["lateralDelay"].lateralDelay
+    lateral_delay = scheduled_lateral_delay(getattr(self, 'lat_delay_schedule', None), CS.vEgo, self.sm["lateralDelay"].lateralDelay)
     lat_delay = (lateral_delay + getattr(self, 'lat_smooth_seconds', LAT_SMOOTH_SECONDS) +
                  subaru_smooth_seconds(CS.vEgo, control_maximum(self)))
 

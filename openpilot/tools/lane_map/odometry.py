@@ -20,7 +20,8 @@ from dataclasses import dataclass
 
 import numpy as np
 import scipy.sparse as sp
-from scipy.sparse.linalg import spsolve, splu
+from scipy.linalg import solveh_banded
+from scipy.sparse.linalg import spsolve
 from pyproj import Transformer
 
 DT = 0.1                 # s, node spacing
@@ -90,8 +91,34 @@ def solve_weighted(rows: list, n: int, banded: bool = False) -> np.ndarray:
   b = np.concatenate([w * bb for _, bb, w in rows])
   N = (A.T @ A).tocsc()
   if banded:
-    return splu(N, permc_spec='NATURAL').solve(A.T @ b)
+    return solve_bordered_banded(N, A.T @ b, border=BANDED_BORDER)
   return spsolve(N, A.T @ b)
+
+
+BANDED_BORDER = 1  # trailing unknowns outside the band (solve_position: the speed scale)
+
+
+def solve_bordered_banded(N, rhs: np.ndarray, border: int) -> np.ndarray:
+  """Solve the symmetric positive definite N x = rhs where N is banded except its last `border` rows and columns.
+
+  Banded Cholesky on the band and a Schur complement for the border. SuperLU in its natural order did this before,
+  and segfaulted on a 43-minute drive (77k unknowns) while COLAMD ran for minutes without finishing."""
+  n = N.shape[0] - border
+  N = N.tocsr()
+  B = N[:n, :n].tocoo()
+  C = N[:n, n:].toarray()
+  D = N[n:, n:].toarray()
+  upper = B.row <= B.col
+  u = int((B.col - B.row)[upper].max(initial=0))
+  ab = np.zeros((u + 1, n))
+  ab[u + B.row[upper] - B.col[upper], B.col[upper]] = B.data[upper]
+  try:
+    Z = solveh_banded(ab, np.c_[rhs[:n], C], check_finite=False)
+  except np.linalg.LinAlgError:  # not positive definite (e.g. an unconstrained stretch): plain LU
+    return spsolve(N.tocsc(), rhs)
+  z1, Z2 = Z[:, 0], Z[:, 1:]
+  xb = np.linalg.solve(D - C.T @ Z2, rhs[n:] - C.T @ z1)
+  return np.r_[z1 - Z2 @ xb, xb]
 
 
 def wrap(a):

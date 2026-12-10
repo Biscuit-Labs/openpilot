@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Export aligned drives' lane lines and road edges as map tiles for the device and Galaxy.
 
-  export.py <drive dir> [...] -o <out dir> [--version V]
+  export.py <drive dir> [...] -o <out dir> [--version V] [--per-drive]
 
 Each dir needs lane_map_inputs.npz, trajectory.npz and, once aligned, alignment.npz (align.py); without it the drive
 is exported as its odometry placed it. Writes <out>/index.json and <out>/tiles/<lat>_<lon>.json, where a tile covers
 TILE_DEG degrees and its key is floor(lat / TILE_DEG)_floor(lon / TILE_DEG). The feature format is the device
 preview's (starpilot/lane_map/geometry.py), so Galaxy draws both the same way.
 
-For now every drive's lines are exported side by side, corrected by the alignment: on a road driven N times there are
-N copies, drawn over each other. Fusing them into one reference line per lane is the README's next step.
+Drives are merged (merge.py): one line per lane line and road edge per road and direction, from every drive's samples,
+each carrying 'n', the number of drives behind it. With --per-drive, every drive's own lines are exported side by side
+instead, each carrying 'd', its drive: on a road driven N times there are N copies.
 """
 import argparse
 import json
@@ -42,7 +43,28 @@ def drive_features(path: str) -> list[dict]:
     return lat, lon
 
   moving = np.interp(o.t, tr.t, tr.v) > 3.0
-  return polylines(xy, o.psi, o.s, moving, o.lines, o.line_probs, o.edges, o.edge_stds, to_latlon)
+  return polylines(xy, o.psi, o.s, moving, d['mv_x'], d['mv_lanes'], d['mv_lane_probs'], d['mv_lane_stds'],
+                   d['mv_edges'], d['mv_edge_stds'], to_latlon)
+
+
+def merged_features(drives: list[str]) -> list[dict]:
+  from openpilot.tools.lane_map import merge
+  loaded = []
+  for path in drives:
+    try:
+      loaded.append(merge.load(path))
+    except Exception as e:  # one bad drive must not stop the map
+      print(f'  {os.path.basename(os.path.normpath(path))}: not merged ({type(e).__name__}: {e})')
+  out = []
+  for epsg in sorted({d.epsg for d in loaded}):  # drives in other UTM zones are merged among themselves
+    inv = Transformer.from_crs(f'EPSG:{epsg}', 'EPSG:4326', always_xy=True)
+
+    def to_latlon(e, n, inv=inv):
+      lon, lat = inv.transform(e, n)
+      return lat, lon
+
+    out += merge.merged_features([d for d in loaded if d.epsg == epsg], to_latlon)
+  return out
 
 
 def tile_key(lat: float, lon: float) -> str:
@@ -65,9 +87,12 @@ def split_by_tile(features: list[dict]) -> dict[str, list[dict]]:
   return tiles
 
 
-def export(drives: list[str], out: str, version: str | None = None) -> dict:
+def export(drives: list[str], out: str, version: str | None = None, per_drive: bool = False) -> dict:
   tiles: dict[str, list[dict]] = {}
-  for path in drives:
+  if not per_drive:
+    for key, fs in split_by_tile(merged_features(drives)).items():
+      tiles.setdefault(key, []).extend(fs)
+  for path in drives if per_drive else []:
     name = os.path.basename(os.path.normpath(path))
     try:
       feats = drive_features(path)
@@ -80,7 +105,8 @@ def export(drives: list[str], out: str, version: str | None = None) -> dict:
   for old in os.listdir(os.path.join(out, 'tiles')):
     if old.endswith('.json') and old[:-5] not in tiles:
       os.unlink(os.path.join(out, 'tiles', old))
-  index = {'version': version or time.strftime('%Y%m%d-%H%M%S', time.gmtime()), 'tile_deg': TILE_DEG, 'tiles': {}}
+  index = {'version': version or time.strftime('%Y%m%d-%H%M%S', time.gmtime()), 'tile_deg': TILE_DEG,
+           'merged': not per_drive, 'tiles': {}}
   for key, fs in tiles.items():
     body = json.dumps({'features': fs}, separators=(',', ':')).encode()
     with open(os.path.join(out, 'tiles', key + '.json'), 'wb') as f:
@@ -96,8 +122,9 @@ def main():
   p.add_argument('drives', nargs='+')
   p.add_argument('-o', '--out', required=True)
   p.add_argument('--version')
+  p.add_argument('--per-drive', action='store_true', help="every drive's own lines, not merged")
   args = p.parse_args()
-  index = export(args.drives, args.out, args.version)
+  index = export(args.drives, args.out, args.version, args.per_drive)
   total = sum(t['bytes'] for t in index['tiles'].values())
   print(f'{args.out}: version {index["version"]}, {len(index["tiles"])} tiles, {total / 1e6:.1f} MB')
 

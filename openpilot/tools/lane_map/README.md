@@ -19,7 +19,7 @@ Run with the repo root and `opendbc_repo` on `PYTHONPATH`; the tools need numpy,
 zstandard and pyproj.
 
 ```
-export.py   ~/lane_map_data/<route> ... -o <out>               # aligned drives -> map tiles (index.json, tiles/*.json)
+export.py   ~/lane_map_data/<route> ... -o <out> [--per-drive]  # aligned drives merged -> map tiles (index.json, tiles/*.json)
 cloud/build.py                                                # uploads from devices -> aligned map, published
 ```
 
@@ -36,6 +36,18 @@ settings page, both on by default: **Lane Map Plotting** (`LaneMapEnabled`) and 
 lanes were plotted, the lane lines and road edges from zoom 15, and the shared aligned map downloaded from the host.
 Hosting, deployment and the map build are in [cloud/README.md](cloud/README.md).
 
+Lines and edges are drawn the same way in the preview and in `export.py` (`geometry.polylines`). Every frame's
+samples at 0, 10, 20 and 40 m ahead are projected onto the car's own path as (station, sideways offset). Per 4 m of path
+they are clustered by offset, so a line is known by where it is on the road and not by the model's index, which shifts
+at every lane change. They are linked bin to bin and averaged, weighted 1 / (std² + (0.01 x)² + 0.05²), then smoothed
+over 6 m. The earlier drawing took each frame's x=0 offset alone. On the eight aligned drives, lines and edges of
+different drives of the same road agree as before: lines 0.19 (p90 0.49) m vs 0.18 (0.44) m, edges 0.37 (1.10) m vs
+0.40 (1.10) m, and 0.21 vs 0.20 m for lines on the stretches both methods draw. Jitter, the sideways second difference
+at 4 m, fell from 0.10 to 0.04 m on lines and from 0.43 to 0.06 m on edges. Lines cover 11 % more road (440 vs
+397 km) in half as many pieces (1.7 vs 3.5 per km). Far samples mostly fill gaps. On curves they disagree with the
+x=0 ones by up to 0.25 m at 40 m. The sign of that differs between drives, so a single camera-to-pose lag does not
+explain it.
+
 ## Pieces
 
 - `odometry.py`: 10 Hz trajectory per drive. Heading from the calibrated VSA yaw rate held to GPS bearing; position
@@ -44,7 +56,9 @@ Hosting, deployment and the map build are in [cloud/README.md](cloud/README.md).
   position solve also carries a correction to the heading (same process noise and bearings), so GPS positions steer
   the heading too. Without it, heading came from bearings alone: right after a 1 s logging gap a 1 deg error put `0f`
   17-29 m off its own GPS for over a kilometre, and the alignment had to repair it. The unknowns are interleaved per
-  node so the system is banded: about a minute per drive.
+  node so the system is banded: one to three minutes per drive. It is solved by banded Cholesky, with the speed scale
+  handled as a Schur complement. SuperLU in natural order segfaulted on `12` (43 min, 77k unknowns), and COLAMD did
+  not finish within minutes. On `0f` the new solve matches the old trajectory to within 1.5 cm.
 - `lanes.py`: per camera frame, the ego lane center and width, adjacent lines, road edges, the lane's direction, and
   the ego lane relative to the first lane of its group. Line probabilities collapse for a few seconds while a lane
   change crosses a line, so lane changes are found by relating the tracked runs before and after each gap in the
@@ -161,10 +175,38 @@ Open:
 - `--onto` still compares the new drive with every map drive that overlaps it. Past tens of drives, compare it with
   the map itself (below).
 
+## Merged map (`merge.py`)
+
+`export.py` merges the aligned drives into one line per lane line and road edge. Each road and direction gets a
+reference path: drives are taken longest first, and any stretch no earlier drive covered (within 12 m, same direction)
+becomes a new reference. Every drive's lookahead samples go to the nearest reference facing their way and are fused
+there exactly as one drive's are. Samples are also weighted by the metres their frame covers, so a slow drive does not
+dominate. Each line carries `n`, the drives behind it, and Galaxy draws one-drive lines fainter. `--per-drive` exports
+the old side-by-side copies.
+
+On nine drives (the eight above plus `12`, aligned `--onto` them; 48 references, 4.1 s):
+
+| | per-drive copies | merged |
+|---|---|---|
+| line points with a same-direction copy within 0.6 m | 22 % | 0 % |
+| line km / pieces | 540 / 909 | 339 / 705 |
+| a held-out drive's lines vs the map merged without it, median (p90) | 0.178 (0.333) m vs one other drive | 0.170 (0.288) m |
+| same, edges | 0.299 (1.007) m | 0.288 (0.983) m |
+
+With eight drives the held-out lines were 0.193 (0.479) m against one other drive and 0.170 (0.295) m against the
+merge. `12` agrees closely with the others (lane residuals 0.02-0.03 m, p90 0.06-0.16 m), which tightens the pairwise
+baseline more than the merge. 56 % of merged line length rests on one drive, 32 % on two and 12 % on three or more.
+Each drive's own lines are within 1 m of a merged line for 99 % of their length, except `14` and `7b` (96 %) and `7c`
+(92 %). Where `7c` is not, it sits 0.7-1.5 m from the four other drives over a kilometre (its km 7.4-8.4). That is an
+alignment disagreement, not a lane: the merge follows the four, and `7c`'s line there is either averaged in or
+dropped. A shared center line on an
+undivided road is drawn once per direction, because opposite directions are not tied laterally (above).
+
 ## Next
 
-1. Map: per road and direction, a 1 m reference line with heading, curvature, grade, lane count, lane widths and
-   edges, and how many drives support each point, built from the aligned drives.
+1. Map: the merged lines exist (above). Still missing per reference: heading, curvature, grade, lane count and lane
+   widths at each station. The merge should also reject a drive whose line is 0.5-1 m off the others rather than
+   average it in (a weighted median per cluster, or a gate against the consensus).
 2. Align new drives against that map rather than against its drives.
 3. Planner: on the device, match the live drive to the map the same way, and publish the map ahead with a validity
    that the planner must check before using it.

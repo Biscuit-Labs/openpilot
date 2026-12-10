@@ -5,7 +5,7 @@ Shared by the device preview (GPS-anchored dead reckoning, preview.py) and the o
 
 Polylines are JSON-ready: {'k': kind, 'i': index, 'p': [[lat, lon], ...]} with kind
   'path'  the car's own path
-  'line'  a lane line, i = 0..3 (left-left, left, right, right-right)
+  'line'  a lane line, i = 0..3 (left-left, left, right, right-right), the index the model gave it most
   'edge'  a road edge, i = 0..1 (left, right)
 """
 import math
@@ -20,6 +20,16 @@ SPACING = 4.0           # m of travel between plotted points
 MAX_STEP = 15.0         # m between consecutive points of one polyline; more is a break
 MIN_POINTS = 3
 DECIMALS = 6            # ~0.1 m
+# fusing lookahead samples (polylines)
+FUSE_SPACING = 4.0      # m, station bin along the path; one output point per bin
+LOOKAHEAD_STD = 0.01    # m per m ahead, added to the model's std: pose heading and the model's far-field error
+FLOOR_STD = 0.05        # m, so a near-zero model std cannot outweigh everything else
+CLUSTER_GAP = 1.0       # m, laterals further apart than this in one bin are different lines
+LINK_STEP = 0.5         # m per bin, the most a line may move sideways from bin to bin (a lane change is ~0.15)
+MAX_BIN_GAP = 1         # empty bins a track may skip
+MIN_OBS = 3             # samples for a bin's cluster to count
+MIN_TRACK_BINS = 4      # shorter tracks are dropped (16 m)
+SMOOTH_BINS = 1.5       # Gaussian sigma along the path, in bins (6 m)
 
 
 def enu_to_latlon(e, n, ref_lat: float, ref_lon: float):
@@ -61,27 +71,189 @@ def split_runs(xy: np.ndarray, max_step: float = MAX_STEP) -> list[np.ndarray]:
   return out
 
 
-def polylines(xy: np.ndarray, psi: np.ndarray, s: np.ndarray, moving: np.ndarray, lines: np.ndarray,
-              line_probs: np.ndarray, edges: np.ndarray, edge_stds: np.ndarray, to_latlon) -> list[dict]:
-  """xy (n, 2) metres east/north, psi (n,) ENU heading, s (n,) travelled metres, all per model frame;
-  lines (n, 4) and edges (n, 2) model offsets at x=0, right-positive. to_latlon(e, n) -> (lat, lon)."""
+class StationPath:
+  """The car's own path as a function of travelled distance: position and (unwrapped) heading at any station."""
+  def __init__(self, xy: np.ndarray, psi: np.ndarray, s: np.ndarray, ok: np.ndarray):
+    idx = np.flatnonzero(ok)
+    self.s, keep = np.unique(s[idx], return_index=True)
+    self.x, self.y = xy[idx][keep].T
+    self.psi = np.unwrap(psi[idx][keep])
+    # stations where the path jumps (a data gap): an observation must not be carried across one
+    jump = np.hypot(np.diff(self.x), np.diff(self.y)) > MAX_STEP
+    self.gaps = self.s[1:][jump]
+
+  def at(self, st):
+    return np.interp(st, self.s, self.x), np.interp(st, self.s, self.y), np.interp(st, self.s, self.psi)
+
+  def stretch(self, st):
+    """Index of the gap-free stretch each station is on."""
+    return np.searchsorted(self.gaps, st, side='right')
+
+
+def sample_weights(mv_x, off, std, valid) -> np.ndarray:
+  """(n, m, nx) weight of each lookahead sample: 1 / (std^2 + (LOOKAHEAD_STD * x)^2 + FLOOR_STD^2), 0 where unusable."""
+  std = np.nan_to_num(np.asarray(std, dtype=np.float64), nan=10.0)
+  var = std[:, :, None] ** 2 + (LOOKAHEAD_STD * np.asarray(mv_x, dtype=np.float64)[None, None, :]) ** 2 + FLOOR_STD ** 2
+  return np.where(np.asarray(valid)[:, :, None] & np.isfinite(off), 1.0 / var, 0.0)
+
+
+def kinds(lines, line_probs, line_stds, edges, edge_stds):
+  """(kind, offsets, stds, valid) for lane lines and road edges."""
+  return (('line', np.asarray(lines, dtype=np.float64), line_stds, np.asarray(line_probs) > MIN_LINE_PROB),
+          ('edge', np.asarray(edges, dtype=np.float64), edge_stds, np.asarray(edge_stds) < MAX_EDGE_STD))
+
+
+def samples(xy, psi, s, frames, mv_x, offsets, weights) -> dict[str, np.ndarray]:
+  """Every usable lookahead sample of the given frames as a world point: the frame's pose plus x forward and the
+  offset to the right. offsets and weights are (n, m, nx): m lines or edges, sampled at mv_x metres ahead.
+  Returns flat arrays px, py (world point), w, j (line index), s_from, psi_from (the frame's station, heading), x."""
+  n_f = len(frames)
+  m, nx = offsets.shape[1:]
+  X = np.broadcast_to(np.asarray(mv_x, dtype=np.float64)[None, None, :], (n_f, m, nx))
+  J = np.broadcast_to(np.arange(m)[None, :, None], (n_f, m, nx))
+  Y, W = np.nan_to_num(offsets[frames]), weights[frames]
+  c, sn = np.cos(psi[frames])[:, None, None], np.sin(psi[frames])[:, None, None]
+  px = xy[frames, 0][:, None, None] + X * c + Y * sn
+  py = xy[frames, 1][:, None, None] + X * sn - Y * c
+  s_from = np.broadcast_to(s[frames][:, None, None], (n_f, m, nx))
+  psi_from = np.broadcast_to(psi[frames][:, None, None], (n_f, m, nx))
+  good = np.isfinite(px) & np.isfinite(py) & (W > 0)
+  return {'px': px[good], 'py': py[good], 'w': W[good], 'j': J[good], 's_from': s_from[good],
+          'psi_from': psi_from[good], 'x': X[good]}
+
+
+def project(path: StationPath, px, py, st):
+  """Station and lateral (right-positive) of world points on the path, from a first guess of the station
+  (two Newton steps). Stations off either end of the path are returned as they are; check them."""
+  for _ in range(2):
+    qx, qy, qp = path.at(st)
+    st = st + (px - qx) * np.cos(qp) + (py - qy) * np.sin(qp)
+  qx, qy, qp = path.at(st)
+  return st, (px - qx) * np.sin(qp) - (py - qy) * np.cos(qp)
+
+
+def observe(path: StationPath, xy, psi, s, frames, mv_x, offsets, weights):
+  """Every lookahead sample of every frame as (station, lateral, weight, source index) relative to the car's own
+  path, so a line is described by its sideways distance from where the car actually drove, whichever frame saw it
+  and from how far."""
+  d = samples(xy, psi, s, frames, mv_x, offsets, weights)
+  st0 = d['s_from'] + d['x']
+  inside = (st0 >= path.s[0]) & (st0 <= path.s[-1])
+  d = {k: v[inside] for k, v in d.items()}
+  st, lat = project(path, d['px'], d['py'], st0[inside])
+  keep = (st >= path.s[0]) & (st <= path.s[-1]) & (path.stretch(st) == path.stretch(d['s_from']))
+  return st[keep], lat[keep], d['w'][keep], d['j'][keep]
+
+
+def tracks(st, lat, w, j, m: int, groups=None, spacing: float = FUSE_SPACING) -> list[tuple]:
+  """Group observations into continuous lines along the path: (bins, sum of weights, weighted lateral sum, index,
+  support), support being the number of distinct groups (drives) seen in each bin (all 1 without groups).
+
+  Per station bin the laterals are split into clusters wherever neighbours are more than CLUSTER_GAP apart, so a line
+  is identified by where it is on the road, not by the model's line index (which shifts by one at each lane change).
+  Clusters are then linked bin to bin to the nearest open track within LINK_STEP per bin. A track's index is the
+  model index that contributed most of its weight."""
+  if len(st) == 0:
+    return []
+  g = np.zeros(len(st), dtype=np.int64) if groups is None else np.asarray(groups, dtype=np.int64)
+  b = np.floor(st / spacing).astype(np.int64)
+  order = np.lexsort((lat, b))
+  b, lat, w, j, g = b[order], lat[order], w[order], j[order], g[order]
+  first = np.r_[True, (np.diff(b) != 0) | (np.diff(lat) > CLUSTER_GAP)]
+  cid = np.cumsum(first) - 1
+  nc = int(cid[-1]) + 1
+  W = np.bincount(cid, w, nc)
+  WY = np.bincount(cid, w * lat, nc)
+  count = np.bincount(cid, minlength=nc)
+  JW = np.zeros((nc, m))
+  np.add.at(JW, (cid, j), w)
+  pairs_cg = np.unique(cid * (int(g.max()) + 1) + g)
+  support = np.bincount(pairs_cg // (int(g.max()) + 1), minlength=nc)
+  cb = b[first]
+  mean = WY / W
+
+  open_, done = [], []    # [last bin, last lateral, member clusters]
+  starts = np.flatnonzero(np.r_[True, np.diff(cb) != 0])
+  for a, e in zip(starts, np.r_[starts[1:], nc], strict=True):
+    here = cb[a]
+    keep = []
+    for t in open_:
+      (done if here - t[0] > MAX_BIN_GAP + 1 else keep).append(t)
+    open_ = keep
+    cand = [c for c in range(a, e) if count[c] >= MIN_OBS]
+    pairs = sorted((abs(mean[c] - t[1]), c, k) for c in cand for k, t in enumerate(open_))
+    used_c, used_t = set(), set()
+    for dist, c, k in pairs:
+      if c in used_c or k in used_t or dist > LINK_STEP * (here - open_[k][0]):
+        continue
+      used_c.add(c)
+      used_t.add(k)
+      open_[k][0], open_[k][1] = here, mean[c]
+      open_[k][2].append(c)
+    open_ += [[here, mean[c], [c]] for c in cand if c not in used_c]
   out = []
-  rvec = np.c_[np.sin(psi), -np.cos(psi)]
-  frames = sample_frames(s, moving)
+  for _, _, members in done + open_:
+    if len(members) >= MIN_TRACK_BINS:
+      mem = np.asarray(members)
+      out.append((cb[mem], W[mem], WY[mem], int(np.argmax(JW[mem].sum(0))), support[mem]))
+  return out
+
+
+def smooth(bins: np.ndarray, W: np.ndarray, WY: np.ndarray, sigma: float = SMOOTH_BINS) -> np.ndarray:
+  """Weighted Gaussian smoothing of a track's lateral along the path, in bins (gaps stay gaps)."""
+  if sigma <= 0:
+    return WY / W
+  r = int(math.ceil(3 * sigma))
+  k = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2)
+  i = bins - bins[0]
+  dw, dy = np.zeros(i[-1] + 1), np.zeros(i[-1] + 1)
+  dw[i], dy[i] = W, WY
+  return np.convolve(dy, k, 'same')[i] / np.convolve(dw, k, 'same')[i]
+
+
+def track_pieces(path: StationPath, bins, W, WY) -> list[tuple[np.ndarray, slice]]:
+  """A track as world points (one per bin, smoothed), cut where it skips more than MAX_BIN_GAP bins or crosses a
+  data gap of the path: [(points, slice of the track's bins)]."""
+  y = smooth(bins, W, WY)
+  st = (bins + 0.5) * FUSE_SPACING
+  qx, qy, qp = path.at(st)
+  pts = np.c_[qx + y * np.sin(qp), qy - y * np.cos(qp)]
+  cut = np.r_[0, np.flatnonzero((np.diff(bins) > MAX_BIN_GAP + 1) | (np.diff(path.stretch(st)) != 0)) + 1, len(bins)]
+  return [(pts[a:b], slice(a, b)) for a, b in zip(cut[:-1], cut[1:], strict=True)]
+
+
+def polylines(xy: np.ndarray, psi: np.ndarray, s: np.ndarray, moving: np.ndarray, mv_x, lines: np.ndarray,
+              line_probs: np.ndarray, line_stds: np.ndarray, edges: np.ndarray, edge_stds: np.ndarray,
+              to_latlon) -> list[dict]:
+  """Lane lines and road edges of one drive, fused from every frame's lookahead samples.
+
+  xy (n, 2) metres east/north, psi (n,) ENU heading, s (n,) travelled metres, moving (n,), all per model frame;
+  lines (n, 4, nx) and edges (n, 2, nx) model offsets (right-positive) at mv_x metres ahead, with line_probs (n, 4),
+  line_stds (n, 4) and edge_stds (n, 2). to_latlon(e, n) -> (lat, lon).
+
+  Each point of the road is seen by several frames from 0-40 m away, so a line is the weighted mean of all of them
+  (sample_weights), smoothed along the road: against the raw x=0 offsets of the frame at each point, jitter is
+  0.10 -> 0.04 m on lines and 0.43 -> 0.06 m on edges, lines cover 11 % more road in half as many pieces, and lines
+  of different drives of the same road agree as well as before (eight aligned RDX drives; edges slightly better).
+  Far samples mostly fill gaps: on curves they are biased by up to 0.25 m at 40 m."""
+  out = []
+  ok = moving & np.all(np.isfinite(xy), axis=1) & np.isfinite(s) & np.isfinite(psi)
 
   def emit(kind: str, index: int, pts: np.ndarray):
     for run in split_runs(pts):
       lat, lon = to_latlon(run[:, 0], run[:, 1])
-      p = np.round(np.c_[lat, lon], DECIMALS).tolist()
-      out.append({'k': kind, 'i': index, 'p': p})
+      out.append({'k': kind, 'i': index, 'p': np.round(np.c_[lat, lon], DECIMALS).tolist()})
 
-  emit('path', 0, xy[frames])
-  for j in range(lines.shape[1]):
-    off = np.where(line_probs[frames, j] > MIN_LINE_PROB, lines[frames, j], np.nan)
-    emit('line', j, xy[frames] + off[:, None] * rvec[frames])
-  for j in range(edges.shape[1]):
-    off = np.where(edge_stds[frames, j] < MAX_EDGE_STD, edges[frames, j], np.nan)
-    emit('edge', j, xy[frames] + off[:, None] * rvec[frames])
+  emit('path', 0, xy[sample_frames(s, ok)])
+  if ok.sum() < 2:
+    return out
+  path = StationPath(xy, psi, s, ok)
+  frames = np.flatnonzero(ok)
+  for kind, off, std, valid in kinds(lines, line_probs, line_stds, edges, edge_stds):
+    obs = observe(path, xy, psi, s, frames, mv_x, off, sample_weights(mv_x, off, std, valid))
+    for bins, W, WY, index, _ in tracks(*obs, m=off.shape[1]):
+      for pts, _ in track_pieces(path, bins, W, WY):
+        emit(kind, index, pts)
   return out
 
 

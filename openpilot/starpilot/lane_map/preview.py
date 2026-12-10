@@ -21,7 +21,7 @@ import numpy as np
 
 from openpilot.starpilot.lane_map.geometry import enu_to_latlon, latlon_to_enu, polylines, bbox, MIN_SPEED
 
-VERSION = 2                                  # previews older than this are redrawn from their extract (lane_mapd)
+VERSION = 3                                  # previews older than this are redrawn from their extract (lane_mapd)
 MIN_GPS_SPEED = 4.0                          # m/s, below which GPS bearing is ignored
 MIN_FIXES = 10                               # moving fixes needed to place a segment
 GPS_LAG = 0.5                                # s, GPS fix time behind logMonoTime (see above)
@@ -102,10 +102,10 @@ def preview(d: dict, name: str = '') -> dict:
   """JSON-ready preview of one segment."""
   pose = place(d)
   ref_lat, ref_lon = pose['ref']
-  probs = np.asarray(d['mv_lane_probs'])
-  feats = polylines(pose['xy'], pose['psi'], pose['s'], pose['moving'],
-                    np.asarray(d['mv_lanes'])[:, :, 0], probs, np.asarray(d['mv_edges'])[:, :, 0],
-                    np.asarray(d['mv_edge_stds']), lambda e, n: enu_to_latlon(e, n, ref_lat, ref_lon))
+  feats = polylines(pose['xy'], pose['psi'], pose['s'], pose['moving'], d['mv_x'],
+                    np.asarray(d['mv_lanes']), np.asarray(d['mv_lane_probs']), np.asarray(d['mv_lane_stds']),
+                    np.asarray(d['mv_edges']), np.asarray(d['mv_edge_stds']),
+                    lambda e, n: enu_to_latlon(e, n, ref_lat, ref_lon))
   if not feats:
     raise NotPlaceable('nothing to plot')
   unix = np.asarray(d['gps_unix'])

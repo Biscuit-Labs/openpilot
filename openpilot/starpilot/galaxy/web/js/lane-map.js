@@ -1,7 +1,7 @@
 import { GxState } from "./state.js"
 import { GxNotice } from "./notice.js"
 import { requestJson } from "./startup.js"
-import { RasterMap } from "./navigation-map.js"
+import { RasterMap, metersPerPixelInverse } from "./navigation-map.js"
 import { SettingsPage } from "./settings.js"
 import { markRaw } from "../vendor/vue/vue.esm-browser.js"
 
@@ -15,9 +15,16 @@ const SEGMENT = /^(?:[0-9a-f]{8}--[0-9a-f]{10}|\d{4}-\d{2}-\d{2}--\d{2}-\d{2}-\d
 const TILE = /^-?\d{1,4}_-?\d{1,4}$/
 
 const COLORS = {
-  dark: { path: "rgba(120, 190, 255, 0.55)", coverage: "#7cc4ff", glow: "rgba(124, 196, 255, 0.35)", line: "#f4f6fb", edge: "#ffb547", aligned: "#c08bff", outer: "rgba(244, 246, 251, 0.6)" },
-  light: { path: "rgba(26, 115, 232, 0.45)", coverage: "#1a73e8", glow: "rgba(26, 115, 232, 0.25)", line: "#27303d", edge: "#d97a00", aligned: "#7b3fe4", outer: "rgba(39, 48, 61, 0.55)" },
+  dark: { path: "rgba(120, 190, 255, 0.55)", lane: "rgba(124, 196, 255, 0.16)", coverage: "#7cc4ff", glow: "rgba(124, 196, 255, 0.35)", line: "#f4f6fb", edge: "#ffb547",
+    aligned: "#c08bff", outer: "rgba(244, 246, 251, 0.6)", casing: "rgba(8, 12, 20, 0.65)", selected: "#ffffff" },
+  light: { path: "rgba(26, 115, 232, 0.45)", lane: "rgba(26, 115, 232, 0.12)", coverage: "#1a73e8", glow: "rgba(26, 115, 232, 0.25)", line: "#27303d", edge: "#d97a00",
+    aligned: "#7b3fe4", outer: "rgba(39, 48, 61, 0.55)", casing: "rgba(255, 255, 255, 0.8)", selected: "#0b3d91" },
 }
+// Ground widths (m) of what is drawn at lane level, each never thinner than its minimum in pixels.
+const WIDTH = { line: [0.15, 1.25], edge: [0.25, 1.75], aligned: [0.15, 1.25], lane: 3.0 }
+const DIMMED = 0.35            // opacity of the other drives while one is selected
+// opacity of a shared-map line by the drives behind it (n, capped at 3); per-drive tiles have no n and draw solid
+export const supportAlpha = (n) => [0.45, 0.45, 0.75, 1][Math.max(0, Math.min(3, n))]
 
 const point = ([latitude, longitude]) => ({ latitude, longitude })
 const number = (value) => typeof value === "number" && Number.isFinite(value)
@@ -58,6 +65,7 @@ export class LaneLayers {
     this.aligned = new Map()    // tile key -> features
     this.alignedIndex = null
     this.show = { device: true, aligned: true }
+    this.selected = null        // route drawn above the rest, the others dimmed
     this.closed = false
   }
   setStatus(status) {
@@ -114,34 +122,60 @@ export class LaneLayers {
     const palette = COLORS[map.theme] || COLORS.dark
     const view = this.view(map)
     const detailed = map.zoom >= DETAIL_ZOOM
-    const stroke = (points, color, width, dash = []) => {
-      if (points.length < 2) return
+    const pxPerM = metersPerPixelInverse((view[0] + view[2]) / 2, map.zoom)
+    const width = ([metres, min]) => Math.max(min, metres * pxPerM)
+    const trace = (points) => {
       ctx.beginPath()
       points.forEach((p, i) => { const xy = pixel(point(p)); i ? ctx.lineTo(...xy) : ctx.moveTo(...xy) })
-      ctx.setLineDash(dash); ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineJoin = ctx.lineCap = "round"; ctx.stroke()
     }
+    const stroke = (points, color, w, dash = []) => {
+      if (points.length < 2) return
+      trace(points)
+      ctx.setLineDash(dash); ctx.strokeStyle = color; ctx.lineWidth = w; ctx.lineJoin = ctx.lineCap = "round"; ctx.stroke()
+    }
+    // Lines over imagery: a dark (light-theme: white) casing first, under every line, then the lines themselves.
+    const cased = (items) => {
+      for (const [p, , w] of items) stroke(p, palette.casing, w + 2)
+      for (const [p, color, w] of items) stroke(p, color, w)
+    }
+    const alpha = (route) => (this.selected && route !== this.selected ? DIMMED : 1)
     ctx.save()
     const visible = this.segments.filter((s) => intersects(s.bbox, view))
+    // the selected drive last, so it is on top
+    visible.sort((a, b) => (a.route === this.selected) - (b.route === this.selected))
     if (this.show.device) {
       if (!detailed) {
         // Where lanes were plotted: a soft glow under a crisp trace.
-        for (const s of visible) for (const p of s.path) stroke(p, palette.glow, 9)
-        for (const s of visible) for (const p of s.path) stroke(p, palette.coverage, 3)
-      } else {
-        const scale = Math.max(1, Math.min(3, (map.zoom - DETAIL_ZOOM) + 1))
+        for (const s of visible) { ctx.globalAlpha = alpha(s.route); for (const p of s.path) stroke(p, palette.glow, 9) }
         for (const s of visible) {
+          ctx.globalAlpha = alpha(s.route)
+          const sel = this.selected && s.route === this.selected
+          for (const p of s.path) stroke(p, sel ? palette.selected : palette.coverage, sel ? 4 : 3)
+        }
+      } else {
+        const lane = WIDTH.lane * pxPerM
+        for (const s of visible) {
+          ctx.globalAlpha = alpha(s.route)
           const features = this.detail.get(s.name)
           if (!features) {
             for (const p of s.path) stroke(p, palette.glow, 6)
             if (this.wanted(s.name)) this.load(s.name)
             continue
           }
-          for (const f of features) if (f.k === "path") stroke(f.p, palette.path, 2 * scale, [2 * scale, 6 * scale])
-          for (const f of features) if (f.k === "edge") stroke(f.p, palette.edge, 1.5 * scale)
-          for (const f of features) if (f.k === "line") stroke(f.p, f.i === 1 || f.i === 2 ? palette.line : palette.outer, 1.25 * scale)
+          // the car's path: a lane-wide ribbon once a lane is wide enough to see, a dashed trace before that
+          for (const f of features) {
+            if (f.k !== "path") continue
+            if (lane >= 8) stroke(f.p, palette.lane, lane)
+            else stroke(f.p, palette.path, 2, [3, 6])
+          }
+          cased([
+            ...features.filter((f) => f.k === "edge").map((f) => [f.p, palette.edge, width(WIDTH.edge)]),
+            ...features.filter((f) => f.k === "line").map((f) => [f.p, f.i === 1 || f.i === 2 ? palette.line : palette.outer, width(WIDTH.line)]),
+          ])
         }
       }
     }
+    ctx.globalAlpha = 1
     if (this.show.aligned && this.alignedIndex && map.zoom >= 12) {
       const deg = this.alignedIndex.tile_deg
       for (const key of this.alignedIndex.tiles) {
@@ -152,7 +186,14 @@ export class LaneLayers {
           if (this.wanted("tile:" + key)) this.loadTile(key)
           continue
         }
-        for (const f of features) stroke(f.p, palette.aligned, f.k === "edge" ? 2 : 1.5, f.k === "path" ? [4, 6] : [])
+        for (const f of features) if (f.k === "path") stroke(f.p, palette.aligned, 1.5, [4, 6])
+        // merged lines carry n, the drives behind them: one drive's line is drawn fainter than a line several agree on
+        for (const n of [1, 2, 3]) {
+          ctx.globalAlpha = supportAlpha(n)
+          cased(features.filter((f) => f.k !== "path" && Math.min(3, number(f.n) ? f.n : 3) === n)
+            .map((f) => [f.p, palette.aligned, width(WIDTH.aligned) * (f.k === "edge" ? 1.4 : 1)]))
+        }
+        ctx.globalAlpha = 1
       }
     }
     ctx.restore()
@@ -233,8 +274,11 @@ export const LaneMapPage = {
     },
     fitAll() { this.frame((this.status?.segments || []).map((s) => s.bbox)) },
     focus(drive) {
-      this.selected = drive.route
-      this.frame([drive.bbox])
+      // a second tap on the selected drive clears the selection
+      this.selected = this.selected === drive.route ? null : drive.route
+      this.layers.selected = this.selected
+      if (this.selected) this.frame([drive.bbox])
+      else this.map?.draw()
     },
     zoomTo(level) { if (this.map) { this.map.zoom = level; this.map.draw() } },
     toggle(layer) {

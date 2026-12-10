@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 
 from openpilot.starpilot.lane_map import store
-from openpilot.starpilot.lane_map.extract import arrays, concat, pack, unpack
-from openpilot.starpilot.lane_map.geometry import latlon_to_enu, split_runs
+from openpilot.starpilot.lane_map.extract import MV_X, arrays, concat, pack, unpack
+from openpilot.starpilot.lane_map.geometry import latlon_to_enu, polylines, split_runs
 from openpilot.starpilot.lane_map.preview import GPS_LAG, NotPlaceable, place, preview
 
 LAT0, LON0 = 41.5, -81.4
@@ -76,13 +76,18 @@ def test_preview_places_lines_at_their_offsets_despite_gps_noise():
   right = np.asarray(next(f['p'] for f in p['features'] if f['k'] == 'line' and f['i'] == 2))
   pe, pn = latlon_to_enu(path[:, 0], path[:, 1], LAT0, LON0)
   re_, rn = latlon_to_enu(right[:, 0], right[:, 1], LAT0, LON0)
-  psi = math.radians(30.0)
-  rvec = np.array([math.sin(psi), -math.cos(psi)])
-  # the right line is 1.8 m to the right of the path, everywhere along it
-  k = min(len(pe), len(re_))
-  side = (np.c_[re_[:k], rn[:k]] - np.c_[pe[:k], pn[:k]]) @ rvec
+  # the right line is 1.8 m to the right of the path, everywhere along it: measured from the nearest point of the path
+  # as placed (the fitted yaw bias may bend it by decimetres), across its local direction
+  pts = np.c_[pe, pn]
+  q = np.c_[re_, rn]
+  i = np.clip(np.argmin(np.hypot(*(q[:, None] - pts[None]).transpose(2, 0, 1)), axis=1), 1, len(pts) - 2)
+  u = pts[i + 1] - pts[i - 1]
+  u /= np.hypot(*u.T)[:, None]
+  side = np.einsum('ij,ij->i', q - pts[i], np.c_[u[:, 1], -u[:, 0]])
   assert np.allclose(side, 1.8, atol=0.12)  # coordinates are rounded to 1e-6 deg (~0.1 m)
   assert abs(np.median(side) - 1.8) < 0.03
+  # one continuous line from its lookahead samples, not one piece per gap in the x=0 offsets
+  assert sum(f['k'] == 'line' and f['i'] == 2 for f in p['features']) == 1
   assert 1.1 < p['km'] < 1.3
 
 
@@ -103,6 +108,33 @@ def test_preview_fits_yaw_bias_and_holds_the_gps_lag():
 def test_preview_needs_a_moving_gps():
   with pytest.raises(NotPlaceable):
     preview(synthetic(speed=0.5))
+
+
+def test_lines_keep_their_place_through_a_lane_change():
+  # straight road, lines every 3.6 m; the car moves one lane right over 100 m, so the model's line indices shift by
+  # one. Fused, each line stays where it is on the road and stays one piece.
+  n, v, x = 1200, 20.0, np.array(MV_X)
+  t = np.arange(n) * 0.05
+  s = v * t
+  lat = np.clip((s - 500.0) / 100.0, 0, 1) * 3.6            # car's offset to the right of the first lane's center
+  road = np.array([-5.4, -1.8, 1.8, 5.4, 9.0])                # lines, right of the first lane's center
+  xy = np.c_[s, -lat]                                          # heading east; right is -y
+  psi = np.zeros(n)
+  rel = road[None, :] - lat[:, None]                           # offsets from the car, right-positive
+  ego = np.argmax(rel > 0, axis=1)                             # index of the first line to the right
+  idx = np.clip(ego[:, None] + np.array([-2, -1, 0, 1]), 0, len(road) - 1)
+  lines = np.repeat(np.take_along_axis(rel, idx, 1)[:, :, None], len(x), 2)
+  probs = np.full((n, 4), 0.9)
+  stds = np.full((n, 4), 0.1)
+  edges = np.repeat(np.c_[-7.2 - lat, 10.8 - lat][:, :, None], len(x), 2)
+  f = polylines(xy, psi, s, np.ones(n, bool), x, lines, probs, stds, edges, np.full((n, 2), 0.2), lambda e, n_: (n_, e))
+  lines_out = [np.asarray(p['p']) for p in f if p['k'] == 'line']
+  ys = sorted(np.median(-p[:, 0]) for p in lines_out)          # back to "right of the first lane's center"
+  for y in (-1.8, 1.8, 5.4):  # seen the whole way
+    near = [p for p in lines_out if abs(np.median(-p[:, 0]) - y) < 0.3]
+    assert len(near) == 1, (y, ys)
+    assert np.abs(-near[0][:, 0] - y).max() < 0.1  # the synthetic car slides sideways without turning
+    assert np.ptp(near[0][:, 1]) > 1000
 
 
 def test_split_runs_breaks_at_gaps_and_nans():

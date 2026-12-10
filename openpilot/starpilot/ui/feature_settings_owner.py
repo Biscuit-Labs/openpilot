@@ -439,7 +439,7 @@ class FeatureSettingsOwner:
     reason = ("On stock ACC, openpilot presses the cruise +/- buttons so the set speed follows openpilot's planner. " +
               "Your set speed shows as MAX. Changes apply the next time you start the car.")
     try:
-      row = self._bool_row("ICBM", "ICBM", self.authority("vehicle"), reason)  # eligible implies alpha long off; changes while driving
+      row = self._bool_row("ICBM", "ICBM", self.authority("preferences"), reason)  # capability gates the car; "vehicle" is Toyota Auto Hold only
       return replace(row, available=row.available and self._readable("ICBM"), capability=capability)
     except Exception:  # an older params library without the ICBM key (UnknownKeyName): show the row disabled
       return FeatureRow("ICBM", "ICBM", "Unavailable", available=False, reason="ICBM is not supported by this software build",
@@ -451,7 +451,7 @@ class FeatureSettingsOwner:
     def authorized():
       return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
               request.capability is not None and request.capability == self._icbm_capability() and
-              self.authority("vehicle") and request.expected in (None, b"0", b"1"))
+              self.authority("preferences") and request.expected in (None, b"0", b"1"))
     return commit_exact(self.params, key="ICBM", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".icbm-").verified
 

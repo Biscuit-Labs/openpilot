@@ -23,6 +23,7 @@ def test_shared_camera_constructor_preserves_display_specific_clients_and_unifor
     monkeypatch.setattr(target, "VisionIpcClient", client)
   monkeypatch.setattr(module.CameraView, "close", lambda self: None)
   shader = Mock(return_value=NS(id=1))
+  monkeypatch.setattr(module.rl, "cpu", NS(software=False), raising=False)
   monkeypatch.setattr(module.rl, "load_shader_from_memory", shader)
   monkeypatch.setattr(module.rl, "get_shader_location", lambda *_args: 1)
   stream = module.VisionStreamType.VISION_STREAM_CABIN

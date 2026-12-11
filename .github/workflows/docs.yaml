@@ -5,14 +5,10 @@ on:
     branches:
       - master
       - Domathon
-      - Dom
-      - StarPilot
-      - stable
-      - testing
-      - testingupstreamsync
-      - dev
+      # Honda-PTM branches and the night-star7(-clean) mirrors only change by a pull request that already ran this
+      # workflow, so a push run there tests the same tree twice. Only the personal branch takes direct pushes.
+      - night-star7-vfn-personal-DONOTFLASH
   pull_request:
-    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
   workflow_call:
     inputs:

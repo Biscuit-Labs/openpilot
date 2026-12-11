@@ -2,13 +2,19 @@ name: safety qualification
 
 on:
   push:
-    branches: [master, Domathon, Dom, StarPilot, stable, testing, testingupstreamsync, dev]
+    # Honda-PTM branches and the night-star7(-clean) mirrors only change by a pull request that already ran this
+    # workflow, so a push run there tests the same tree twice. Only the personal branch takes direct pushes.
+    branches: [master, Domathon, night-star7-vfn-personal-DONOTFLASH]
   pull_request:
-    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A newer push to the same pull request or branch replaces the run in progress, as tests.yaml already does.
+concurrency:
+  group: safety-qualification-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
 
 jobs:
   host_gates:

@@ -78,7 +78,7 @@ class _FakeRadar:
     self.safety_mode = tool.SAFETY_SILENT
     self.safety_history: list[int] = []
     self.heartbeats = 0
-    # Panda firmware goes SAFETY_SILENT when the host stops heartbeating. Modelled by frame
+    # Panda firmware goes SAFETY_SILENT when the host stops heartbeating. Modeled by frame
     # count (deterministic) instead of the real 5 s wall clock.
     self.heartbeat_timeout_frames = heartbeat_timeout_frames
     self._frames_since_hb = 0

@@ -20,6 +20,8 @@ LARGE_TEXT_FILES = frozenset((
   'openpilot/starpilot/galaxy/server.py',
   'openpilot/starpilot/galaxy/web/js/onroad-layout.js',
   'openpilot/starpilot/ui/feature_settings_owner.py',
+  # StarPilot's own copy sits 68 bytes under the limit; our head-unit feed hooks put it over (7.1.0 sync).
+  'openpilot/starpilot/system/starport/supervisor.py',
   'openpilot/cereal/gen/cpp/car.capnp.c++',
   'openpilot/cereal/gen/cpp/car.capnp.h',
   'openpilot/cereal/gen/cpp/custom.capnp.c++',

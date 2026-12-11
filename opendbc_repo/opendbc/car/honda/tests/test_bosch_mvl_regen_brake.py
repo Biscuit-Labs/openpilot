@@ -68,7 +68,7 @@ def test_alpha_zero_is_identical_to_the_pre_port_gas_path(identity):
           if controller.civic_learner is not None:
             wind = get_honda_bosch_wind_brake_mps2(v) * wind_before
             assert got_force == pytest.approx(got_accel + hill + wind, abs=1e-12)
-            lookup = gas_lookup_accel(got_force, hill, controller.civic_learner.gasfactor, min_gas)
+            lookup = gas_lookup_accel(got_force, hill, controller.civic_learner.gasfactor, min_gas, controller.civic_learner.calib)
           else:
             wind = 0.0 if radarless else get_honda_bosch_wind_brake_mps2(v) * wind_before
             assert got_force == pytest.approx(got_accel + hill + wind, abs=1e-12)

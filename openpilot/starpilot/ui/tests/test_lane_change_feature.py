@@ -12,7 +12,7 @@ from opendbc.car.car_helpers import interfaces
 from opendbc.car.hyundai.values import CAR as HYUNDAI
 from openpilot.common.test import require_value
 from openpilot.common.params import Params
-from openpilot.starpilot.lateral.lane_change_preferences import KEY, LaneChangePolicy, decode, effective, read_saved, to_value
+from openpilot.starpilot.lateral.lane_change_preferences import DOCUMENT_VERSION, KEY, LaneChangePolicy, decode, effective, read_saved, to_value
 from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
 from openpilot.starpilot.ui.feature_settings_state import FeaturePage, FeatureSettingsRequest, row_change, row_default
 from openpilot.starpilot.ui.lane_change_feature import ABORT, AUTO, CLOSE, DELAY, ENABLED, GAP, ONE, PACE, REQUIRE_CRUISE, RESET, SPEED, WIDTH
@@ -177,7 +177,7 @@ class LaneChangeFeatureTests(unittest.TestCase):
     self.assertTrue(self.owner.apply(self.request(turn)))
     saved = read_saved(self.params)
     self.assertTrue(saved.policy.turn_desires)
-    self.assertEqual(json.loads(saved.raw)["version"], 6)  # ty: ignore[invalid-argument-type]
+    self.assertEqual(json.loads(saved.raw)["version"], DOCUMENT_VERSION)  # ty: ignore[invalid-argument-type]
     self.assertTrue(self.owner.apply(self.request(self.row(TURN_SPEED), -1)))
     self.assertAlmostEqual(read_saved(self.params).policy.turn_desire_speed_mps, 14 * 0.44704)
     self.assertEqual(self.row(TURN).value, "On")

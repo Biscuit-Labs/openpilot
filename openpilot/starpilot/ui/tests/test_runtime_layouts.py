@@ -53,6 +53,8 @@ class TestOptInLayouts(unittest.TestCase):
       settings = Mock()
       settings._panels = {panel: NS(instance=Mock()) for panel in PanelType}
       settings._panels[PanelType.TOGGLES].instance._scroller._items = []
+      # the constructor reorders the Device rows (device_panel_order.py), so that list has to be a real list too
+      settings._panels[PanelType.DEVICE].instance._scroller._items = [Mock()]
       layout._home_layout = Mock(current_state=runtime_app.HomeLayoutState.HOME)
       layout._layouts = {runtime_app.MainState.HOME: layout._home_layout, runtime_app.MainState.SETTINGS: settings,
                          runtime_app.MainState.ONROAD: camera}

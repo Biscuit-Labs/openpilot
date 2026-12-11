@@ -166,7 +166,7 @@ XCP_ASSIST_MAX_STEP_DECEL_MPS2 = 7.0
 XCP_ASSIST_MAX_STEP_DV_CAP_MPS = 0.85
 XCP_ASSIST_LATCH_GUARD_ACCEL = -1.95
 XCP_TRAILER_OFFSET_M = 434.0 / 128.0
-# XCP range authority (replay only, not road tested; behind the AlphaHondaXcpRadarAssist toggle, XCP_RANGE_AUTHORITY False = prior behaviour).
+# XCP range authority (replay only, not road tested; behind the AlphaHondaXcpRadarAssist toggle, XCP_RANGE_AUTHORITY False = prior behavior).
 # The 0x280-0x2FF "radar" tracks are the CAMERA object list; XCP is the only independent radar. Replay of two real routes (xcp_array_b_20hz
 # against the logged camera list, median camera-minus-XCP dRel): route A (CR-V) -1.1 m at 20-40 m, -3.1 at 40-60, -4.5 at 60-80; route B (Civic)
 # -2.1, -3.2, -13.0, while vision reads about +1 to +2 m long. The camera list under-reads range, growing with range, so a lead matched to
@@ -195,7 +195,7 @@ XCP_LOWSPEED_NEARER: bool = True
 XCP_LOWSPEED_VLEAD = 1.5      # m/s, tunable
 XCP_LOWSPEED_MAX_D = 25.0     # m, tunable
 XCP_LOWSPEED_PROB_MIN = 0.5
-#   Lead-stability combo (replay evidence only, all default True; each independent, False = prior behaviour; replay --fix combo turns them all on together
+#   Lead-stability combo (replay evidence only, all default True; each independent, False = prior behavior; replay --fix combo turns them all on together
 #   with the guard). None of them deletes or coasts a point (D-041/D-042): hysteresis and the dwell only change WHEN a source switch happens,
 #   the stop bound is min-only on dRel.
 LEAD_STAB_BLEND_RESET: bool = True   # lead absent: reset all blend state (n, start_d, src), not just src, so a new lead starts fresh

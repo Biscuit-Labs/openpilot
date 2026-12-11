@@ -43,6 +43,15 @@ FLASH_APP_HI = 0x00180000
 BANNER_LEN = 64
 PAGE_SIZE = 4096
 
+# Survey reads are a long back-to-back burst of ~586 7-byte SHORT_UPLOADs per 4 KB
+# page (~5,800 across all pages). The read-only survey path is more tolerant than the
+# enable-path verification: more retries, a longer per-attempt timeout, and a small
+# inter-chunk gap to pace the ECU. A single lost response no longer aborts the whole
+# run (see run_flash_survey) — the enable itself has already completed by this point.
+SURVEY_READ_RETRIES = 6
+SURVEY_READ_TIMEOUT = 0.4
+SURVEY_READ_PACE = 0.001
+
 SURVEY_CTOR_PAGES = (
   0x000A7000,
   0x000A8000,
@@ -429,7 +438,9 @@ class XcpClient:
         return resp[1 : 1 + size]
     raise RuntimeError(f"XCP SHORT_UPLOAD failed @ 0x{addr:08x}+{size}: {last_resp.hex() if last_resp else 'timeout'}")
 
-  def read_flash(self, addr: int, length: int) -> bytes:
+  def read_flash(
+    self, addr: int, length: int, *, retries: int = 3, timeout: float = 0.25, pace: float = 0.0
+  ) -> bytes:
     if addr < FLASH_APP_LO or addr + length > FLASH_APP_HI:
       raise ValueError(f"Flash read out of bounds: 0x{addr:08x}+{length}")
     out = bytearray()
@@ -437,8 +448,10 @@ class XcpClient:
     end = addr + length
     while pos < end:
       n = min(7, end - pos)
-      out.extend(self.short_upload(pos, n))
+      out.extend(self.short_upload(pos, n, retries=retries, timeout=timeout))
       pos += n
+      if pace:
+        time.sleep(pace)
     return bytes(out)
 
   def disconnect(self) -> None:
@@ -584,8 +597,16 @@ def run_flash_survey(
   out_path: Path,
   pages_to_scan: tuple[int, ...] = SURVEY_CTOR_PAGES,
 ) -> dict:
-  """Read banner + targeted 4 KB constructor pages via read-only XCP and reconstruct Array B."""
-  banner = xcp.read_flash(FLASH_APP_LO, BANNER_LEN)
+  """Read banner + targeted 4 KB constructor pages via read-only XCP and reconstruct Array B.
+
+  A per-chunk SHORT_UPLOAD timeout here is NOT fatal: the enable+flash has already
+  completed before the survey runs, so a lost response deep in the ~5,800-read burst
+  records the gap, saves whatever pages were captured, and returns a partial survey
+  (summary["incomplete"] = True) rather than aborting the whole run with exit 1.
+  """
+  banner = xcp.read_flash(
+    FLASH_APP_LO, BANNER_LEN, retries=SURVEY_READ_RETRIES, timeout=SURVEY_READ_TIMEOUT, pace=SURVEY_READ_PACE
+  )
   banner_ascii = banner.split(b"\x00", 1)[0].decode("ascii", errors="replace")
   banner_sha = hashlib.sha256(banner).hexdigest()
 
@@ -593,6 +614,9 @@ def run_flash_survey(
   page_records: list[dict] = []
   queue = list(pages_to_scan)
   reconstructed: dict | None = None
+  survey_error: dict | None = None
+  failed_pages: list[dict] = []
+  failed_addrs: set[int] = set()
 
   while queue:
     page_addr = queue.pop(0)
@@ -600,7 +624,17 @@ def run_flash_survey(
       continue
     if page_addr < FLASH_APP_LO or page_addr + PAGE_SIZE > FLASH_APP_HI or (page_addr % PAGE_SIZE) != 0:
       raise ValueError(f"Invalid survey flash page address: 0x{page_addr:08x}")
-    raw = xcp.read_flash(page_addr, PAGE_SIZE)
+    try:
+      raw = xcp.read_flash(
+        page_addr, PAGE_SIZE, retries=SURVEY_READ_RETRIES, timeout=SURVEY_READ_TIMEOUT, pace=SURVEY_READ_PACE
+      )
+    except (RuntimeError, TimeoutError) as exc:
+      if survey_error is None:
+        survey_error = {"page_addr": hex(page_addr), "detail": str(exc), "pages_captured": len(pages)}
+      failed_pages.append({"page_addr": hex(page_addr), "detail": str(exc)})
+      failed_addrs.add(page_addr)
+      print(f"WARN: survey page 0x{page_addr:08x} unreadable ({exc}); skipping, continuing to next page", file=sys.stderr)
+      continue
     pages[page_addr] = raw
     page_records.append({
       "page_addr": hex(page_addr),
@@ -614,7 +648,7 @@ def run_flash_survey(
       status = rec.get("status")
       if status == "need_prev_page":
         prev_page = int(rec["needed_page"])
-        if prev_page not in pages:
+        if prev_page not in pages and prev_page not in failed_addrs:
           queue.insert(0, prev_page)
         continue
       if status in ("ok", "low_confidence", "no_ram_base_found"):
@@ -629,6 +663,9 @@ def run_flash_survey(
     "banner_sha256": banner_sha,
     "pages": page_records,
     "reconstructed": reconstructed,
+    "incomplete": bool(failed_pages),
+    "survey_error": survey_error,
+    "failed_pages": failed_pages,
   }
   if reconstructed and reconstructed.get("status") in ("ok", "low_confidence"):
     summary["layout_snippet"] = format_layout_snippet(radar_fw, reconstructed)
@@ -945,6 +982,14 @@ def run(
 def _print_survey_summary(survey_res: dict, out_path: Path) -> None:
   rec = survey_res.get("reconstructed")
   print(f"Survey saved ({len(survey_res.get('pages', []))} pages): {out_path}")
+  if survey_res.get("incomplete"):
+    err = survey_res.get("survey_error") or {}
+    print(f"WARNING: survey is PARTIAL — first unreadable page {err.get('page_addr')} ({err.get('detail')}). "
+          + "Enable/flash completed; re-run --survey-only to retry the readback.")
+    failed = survey_res.get("failed_pages") or []
+    if failed:
+      print(f"WARNING: {len(failed)} page(s) unreadable and skipped: {', '.join(f['page_addr'] for f in failed)}. "
+            + "The readable pages were still saved.")
   if rec and rec.get("status") in ("ok", "low_confidence"):
     print(
       f"Reconstructed Array B [{rec['status']}]: base={rec['array_b_base']} "

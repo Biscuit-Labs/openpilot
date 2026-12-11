@@ -53,6 +53,7 @@ class _FakeRadar:
     passive_frames: list[tuple] | None = None,
     ignition_line: bool = True,
     fail_write_midway: bool = False,
+    drop_upload_from: int | None = None,
   ) -> None:
     self.fw = fw
     self.fd07 = bytearray(fd07)
@@ -67,6 +68,7 @@ class _FakeRadar:
     self._passive_drained = False
     self.ignition_line = ignition_line
     self.fail_write_midway = fail_write_midway
+    self.drop_upload_from = drop_upload_from  # SHORT_UPLOADs at/after this addr get no reply (simulated silent region)
 
     self.bootstub = False
     self.safety_mode = tool.SAFETY_SILENT
@@ -248,6 +250,8 @@ class _FakeRadar:
       assert self.xcp_unlocked
       sz = pkt[1]
       addr = int.from_bytes(pkt[4:8], "big")
+      if self.drop_upload_from is not None and addr + sz > self.drop_upload_from:
+        return  # silent: no XCP_RX reply, so the client times out on this chunk
       self._enqueue(tool.XCP_RX, (b"\xff" + self._read_flash(addr, sz)).ljust(8, b"\x00"))
     else:
       raise AssertionError(f"Unexpected XCP cmd 0x{cmd:02x}")
@@ -395,3 +399,30 @@ def test_enable_and_survey_synthetic_vle_variants(tmp_path):
   for addr, pkt, _bus in radar_8.sent_frames:
     if addr == tool.XCP_TX:
       tool.validate_xcp_cto(pkt)
+
+
+def test_survey_partial_on_midpage_timeout_is_not_fatal(tmp_path, monkeypatch):
+  # A SHORT_UPLOAD that never answers mid-page (observed on the car at ~0xa7b80) must
+  # not abort the run: the enable/flash already succeeded, so run() returns normally
+  # (=> main() exit 0) and a PARTIAL survey JSON is written with incomplete=True.
+  monkeypatch.setattr(tool, "SURVEY_READ_TIMEOUT", 0.02)
+  monkeypatch.setattr(tool, "SURVEY_READ_RETRIES", 2)
+  monkeypatch.setattr(tool, "SURVEY_READ_PACE", 0.0)
+
+  blob_8 = bytes(_make_fake_flash_window(array_b_base=0x40034CA8, total_size=5456, anchor_off=0x1180))
+  radar = _FakeRadar(
+    fw="36802-TLA-A070",
+    fd07=bytes(47),
+    flash_pages={0xA7000: blob_8[: tool.PAGE_SIZE], 0xA8000: blob_8[tool.PAGE_SIZE : 2 * tool.PAGE_SIZE]},
+    drop_upload_from=0xA7B80,  # first survey page is 0xA7000; go silent partway through it
+  )
+  out = tmp_path / "partial_survey.json"
+  res = _run(  # must NOT raise
+    radar,
+    ["--enable", "--parked", "--survey", "--backup-dir", str(tmp_path / "bk"), "--survey-out", str(out)],
+  )
+  assert res["wrote_fd07"] is True  # enable still completed
+  saved = json.loads(out.read_text())
+  assert saved["incomplete"] is True
+  assert saved["survey_error"]["page_addr"] == "0xa7000"
+  assert saved["banner_sha256"]  # banner (below the drop addr) was still read

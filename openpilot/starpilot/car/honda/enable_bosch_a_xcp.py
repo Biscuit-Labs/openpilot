@@ -52,6 +52,16 @@ SURVEY_READ_RETRIES = 6
 SURVEY_READ_TIMEOUT = 0.4
 SURVEY_READ_PACE = 0.001
 
+# pandad is stopped while this tool runs, so nothing else keeps the panda alive. The panda
+# firmware drops to SAFETY_SILENT after 5 s (ignition on) / 2 s (off) without a USB
+# heartbeat (panda/board/main.c HEARTBEAT_IGNITION_CNT_ON/OFF), after which every XCP
+# frame is silently not sent. The UDS client already heartbeats; XCP reads must too, or a
+# survey longer than ~5 s dies mid-page and never recovers (seen on THR-A220 and TWA-A080).
+HEARTBEAT_INTERVAL_S = 0.4
+# After the link dies, every remaining page times out (6 retries x 0.4 s x each page).
+# Stop once this many pages in a row fail rather than burning minutes on a dead link.
+SURVEY_MAX_CONSECUTIVE_FAILED_PAGES = 3
+
 SURVEY_CTOR_PAGES = (
   0x000A7000,
   0x000A8000,
@@ -64,6 +74,50 @@ SURVEY_CTOR_PAGES = (
   0x000A6000,
   0x000AF000,
 )
+
+
+def check_survey_page(page_addr: int) -> int:
+  """Bound/alignment check shared by the survey loop and the CLI overrides."""
+  if page_addr < FLASH_APP_LO or page_addr + PAGE_SIZE > FLASH_APP_HI or (page_addr % PAGE_SIZE) != 0:
+    raise ValueError(f"Invalid survey flash page address: 0x{page_addr:08x}")
+  return page_addr
+
+
+def parse_survey_pages(spec: str) -> tuple[int, ...]:
+  """Parse '0xA6000,0xA7000,...' into validated page addresses."""
+  items = [t.strip() for t in spec.split(",") if t.strip()]
+  if not items:
+    raise ValueError("--survey-pages needs at least one address")
+  out: list[int] = []
+  for tok in items:
+    try:
+      addr = int(tok, 0)
+    except ValueError:
+      raise ValueError(f"Invalid survey page address (use 0x hex): {tok!r}") from None
+    out.append(check_survey_page(addr))
+  return tuple(out)
+
+
+def expand_survey_scan(lo: int, hi: int, step: int = PAGE_SIZE) -> tuple[int, ...]:
+  """Expand [lo, hi) by step into validated page addresses."""
+  if step <= 0 or step % PAGE_SIZE != 0:
+    raise ValueError(f"--survey-scan STEP must be a positive multiple of {PAGE_SIZE}: {step}")
+  if lo >= hi:
+    raise ValueError(f"--survey-scan needs LO < HI: 0x{lo:08x} >= 0x{hi:08x}")
+  return tuple(check_survey_page(a) for a in range(lo, hi, step))
+
+
+def survey_pages_from_args(args: argparse.Namespace) -> tuple[int, ...]:
+  """Return the override page list, or the unchanged SURVEY_CTOR_PAGES default."""
+  if args.survey_pages is not None:
+    return parse_survey_pages(args.survey_pages)
+  if args.survey_scan is not None:
+    vals = [int(v, 0) for v in args.survey_scan]
+    if len(vals) not in (2, 3):
+      raise ValueError("--survey-scan takes LO HI [STEP]")
+    return expand_survey_scan(*vals)
+  return SURVEY_CTOR_PAGES
+
 
 ALLOWED_XCP_CMDS = frozenset({0xFF, 0xFE, 0xFD, 0xF8, 0xF7, 0xF4})
 
@@ -228,7 +282,7 @@ class IsoTpUds:
 
   def _heartbeat(self) -> None:
     now = time.monotonic()
-    if now - self._last_hb >= 0.4 and hasattr(self.p, "send_heartbeat"):
+    if now - self._last_hb >= HEARTBEAT_INTERVAL_S and hasattr(self.p, "send_heartbeat"):
       self.p.send_heartbeat(False)
       self._last_hb = now
 
@@ -392,9 +446,17 @@ class XcpClient:
     self.tx_id = tx_id
     self.rx_id = rx_id
     self.connected = False
+    self._last_hb = 0.0
+
+  def _heartbeat(self) -> None:
+    now = time.monotonic()
+    if now - self._last_hb >= HEARTBEAT_INTERVAL_S and hasattr(self.p, "send_heartbeat"):
+      self.p.send_heartbeat(False)
+      self._last_hb = now
 
   def txrx(self, cto: bytes, *, timeout: float = 0.4) -> bytes | None:
     pkt = validate_xcp_cto(cto)
+    self._heartbeat()
     self.p.can_recv()
     self.p.can_send(self.tx_id, pkt, self.bus)
     deadline = time.monotonic() + timeout
@@ -618,12 +680,23 @@ def run_flash_survey(
   failed_pages: list[dict] = []
   failed_addrs: set[int] = set()
 
+  consecutive_failed = 0
   while queue:
+    if consecutive_failed >= SURVEY_MAX_CONSECUTIVE_FAILED_PAGES:
+      skipped = [hex(a) for a in queue if a not in pages]
+      if survey_error is not None:
+        survey_error["stopped_early"] = True
+        survey_error["pages_not_tried"] = len(skipped)
+      print(
+        f"WARN: {consecutive_failed} pages in a row unreadable; the XCP link looks dead. "
+        + f"Stopping the survey with {len(skipped)} page(s) not tried.",
+        file=sys.stderr,
+      )
+      break
     page_addr = queue.pop(0)
     if page_addr in pages:
       continue
-    if page_addr < FLASH_APP_LO or page_addr + PAGE_SIZE > FLASH_APP_HI or (page_addr % PAGE_SIZE) != 0:
-      raise ValueError(f"Invalid survey flash page address: 0x{page_addr:08x}")
+    check_survey_page(page_addr)
     try:
       raw = xcp.read_flash(
         page_addr, PAGE_SIZE, retries=SURVEY_READ_RETRIES, timeout=SURVEY_READ_TIMEOUT, pace=SURVEY_READ_PACE
@@ -633,9 +706,11 @@ def run_flash_survey(
         survey_error = {"page_addr": hex(page_addr), "detail": str(exc), "pages_captured": len(pages)}
       failed_pages.append({"page_addr": hex(page_addr), "detail": str(exc)})
       failed_addrs.add(page_addr)
+      consecutive_failed += 1
       print(f"WARN: survey page 0x{page_addr:08x} unreadable ({exc}); skipping, continuing to next page", file=sys.stderr)
       continue
     pages[page_addr] = raw
+    consecutive_failed = 0
     page_records.append({
       "page_addr": hex(page_addr),
       "size": len(raw),
@@ -753,6 +828,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   p.add_argument("--bus", type=int, default=DEFAULT_BUS, help=f"Radar CAN bus index (default {DEFAULT_BUS})")
   p.add_argument("--backup-dir", type=Path, default=None, help="Directory for durable FD07 backups")
   p.add_argument("--survey", action="store_true", help="With --enable, also capture 4 KB constructor pages for layout survey")
+  p.add_argument("--survey-pages", default=None, metavar="0xADDR,0xADDR,...",
+                 help="Override survey pages with explicit comma-separated 4 KB-aligned flash addresses")
+  p.add_argument("--survey-scan", nargs="+", default=None, metavar=("LO", "HI"),
+                 help="Override survey pages with a scan of [LO, HI) in STEP bytes (STEP defaults to 4096): LO HI [STEP]")
   p.add_argument("--survey-out", type=Path, default=None, help="Output JSON path for --survey / --survey-only")
   p.add_argument("--allow-ignition-off", action="store_true", help="Allow running when Panda reports ignition off (bench only)")
   p.add_argument("--allow-unknown-fw", action="store_true", help="Allow non-36802-* firmware IDs (not recommended)")
@@ -760,6 +839,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   args = p.parse_args(argv)
   if not (args.status or args.enable or args.disable or args.restore or args.survey_only):
     args.status = True
+  if args.survey_pages is not None and args.survey_scan is not None:
+    p.error("--survey-pages and --survey-scan are mutually exclusive")
+  if args.survey_pages is not None or args.survey_scan is not None:
+    if not (args.survey or args.survey_only):
+      p.error("--survey-pages/--survey-scan require --survey or --survey-only")
+    try:
+      survey_pages_from_args(args)  # fail early on bad/out-of-range/misaligned addresses
+    except ValueError as exc:
+      p.error(str(exc))
   return args
 
 
@@ -837,7 +925,9 @@ def run(
       if st[2] & 0x04:
         xcp.unlock()
       survey_out = args.survey_out or (backup_dir / f"{_sanitize_fw(radar_fw)}_xcp_survey.json")
-      survey_res = run_flash_survey(xcp, radar_fw=radar_fw, out_path=survey_out)
+      survey_res = run_flash_survey(
+        xcp, radar_fw=radar_fw, out_path=survey_out, pages_to_scan=survey_pages_from_args(args)
+      )
       result["survey"] = survey_res
       result["survey_out"] = str(survey_out)
       _print_survey_summary(survey_res, survey_out)
@@ -959,7 +1049,9 @@ def run(
 
     if args.survey:
       survey_out = args.survey_out or (backup_dir / f"{_sanitize_fw(radar_fw)}_xcp_survey.json")
-      survey_res = run_flash_survey(xcp, radar_fw=radar_fw, out_path=survey_out)
+      survey_res = run_flash_survey(
+        xcp, radar_fw=radar_fw, out_path=survey_out, pages_to_scan=survey_pages_from_args(args)
+      )
       result["survey"] = survey_res
       result["survey_out"] = str(survey_out)
       _print_survey_summary(survey_res, survey_out)

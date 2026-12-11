@@ -283,6 +283,7 @@ def test_chronos_history_clears_in_place():
   # Chronos has no input_queues (this crashed prepare() and kept Jetlink from joining): its history is the tensors in .state,
   # the packed host inputs in .npy, prev_desire and the turn counter. The warmup's zero state is the target
   from tinygrad import Tensor
+  from tinygrad.device import Buffer
   from tinygrad.helpers import Context
   from openpilot.starpilot.models.chronos import ChronosModelState
 
@@ -292,7 +293,10 @@ def test_chronos_history_clears_in_place():
                    "state_desire_q": Tensor.full((5, 8), 7, dtype="float32", device="CPU").realize()}
     small.npy = {"desire": np.ones(8, dtype=np.float32), "tfm": np.ones((2, 3, 3), dtype=np.float32)}
     small.prev_desire, small.turn_frames = np.ones(8, dtype=np.float32), 4
-    buffers = {name: t.uop.base.buffer for name, t in small.state.items()}
+    buffers: dict[str, Buffer] = {}
+    for name, t in small.state.items():
+      assert isinstance(buffer := t.uop.base.buffer, Buffer)  # single-device state, never a MultiBuffer
+      buffers[name] = buffer
     reset = adapter.adapter().small_reset(small)
     assert callable(reset)
     for _ in range(3):

@@ -432,7 +432,7 @@ def main(demo=False):
   # module's LAT_SMOOTH_SECONDS, and the manager runs modeld by its module name, so they all see it
   from openpilot.selfdrive.controls.lib.honda_angle_timing import lateral_smooth_seconds
   global LAT_SMOOTH_SECONDS
-  LAT_SMOOTH_SECONDS = lateral_smooth_seconds(CP, LAT_SMOOTH_SECONDS)  # ty: ignore[invalid-assignment]
+  LAT_SMOOTH_SECONDS = lateral_smooth_seconds(CP, LAT_SMOOTH_SECONDS)
   # Steering Prediction Time (Clarity angle mode, default off): an absolute lateral horizon for a timed action head
   manual_lookahead = clarity_manual_lookahead(params, CP)
   from openpilot.starpilot.car.subaru.smoothing import read_frozen, seconds as subaru_smooth_seconds, filter_action
@@ -812,7 +812,8 @@ def main(demo=False):
       DH.update(car_state, lane_change_available and sm['carControl'].latActive, lane_change_prob,
                 auto_evidence=auto_ready, engaged=auto_trigger_engaged(sm, runtime_lane_policy,
                   openpilot_longitudinal=bool(CP.openpilotLongitudinalControl), now_mono_ns=mono_now_ns),
-                navigation_turn=signal_turn or navigation_turn.forced_active, route_turn=matching_turn_signal(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled))
+                navigation_turn=signal_turn or navigation_turn.forced_active,
+                route_turn=matching_turn_signal(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled))
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
 

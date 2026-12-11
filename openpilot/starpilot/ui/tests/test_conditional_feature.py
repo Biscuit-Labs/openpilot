@@ -591,6 +591,7 @@ class ConditionalFeatureTests(unittest.TestCase):
     script = "import fcntl,sys; f=open(sys.argv[1],'a'); fcntl.flock(f,fcntl.LOCK_EX); print('ready',flush=True); sys.stdin.read(1)"
     child = subprocess.Popen([sys.executable, "-c", script, str(root / ".lock")],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert child.stdout is not None
     try:
       self.assertEqual(child.stdout.readline().strip(), "ready")
       self.assertEqual(self.rows(), settled)

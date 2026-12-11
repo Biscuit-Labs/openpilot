@@ -1,6 +1,6 @@
 """This fork's additions to card (selfdrive/car/card.py), kept here so card stays StarPilot's file plus one call per site.
 
-ICBM (Honda Bosch radar on stock ACC), the 66 mph engage / Set Speed Assist reads, the stock-planner latch, the seatbelt
+ICBM (Honda Bosch radar on stock ACC), the engage speed / Set Speed Assist reads, the stock-planner latch, the seatbelt
 check, the Honda modified-EPS fault text and angle mode, the Honda override shield, the LKAS-only AOL arm, the Honda
 linear-angle companion and the Bosch-A radar point statuses. Each function runs at the same point card ran it before.
 """
@@ -48,20 +48,22 @@ def init_late(card):
   stock ACC."""
   from opendbc.car.honda.eps_fault_text import FaultTextPublisher
   from opendbc.car.honda.modified_eps import modified_eps
-  from openpilot.selfdrive.car.cruise import read_engage_66, read_set_speed_assist
+  from openpilot.selfdrive.car.cruise import read_engage_at_set_speed, read_engage_speed_mph, read_set_speed_assist
   from openpilot.starpilot.car.honda import icbm_caller
   from openpilot.starpilot.longitudinal.planner_selection import read_selection
   card.honda_eps_fault_text = FaultTextPublisher() if modified_eps(card.CP) else None  # names the EPS interlock fault
   card.icbm_on = card.icbm_requested and icbm_caller.eligible(card.CP)
-  card.engage_66 = read_engage_66(card.params)
+  card.engage_at_set_speed = read_engage_at_set_speed(card.params)
   card.set_speed_assist = read_set_speed_assist(card.params)
+  card.engage_speed_mph = read_engage_speed_mph(card.params)
   card.stock_planner = not read_selection(card.params).starpilot  # latched for the drive, as plannerd reads it
 
 
 def refresh(card):
-  from openpilot.selfdrive.car.cruise import read_engage_66, read_set_speed_assist
-  card.engage_66 = read_engage_66(card.params)
+  from openpilot.selfdrive.car.cruise import read_engage_at_set_speed, read_engage_speed_mph, read_set_speed_assist
+  card.engage_at_set_speed = read_engage_at_set_speed(card.params)
   card.set_speed_assist = read_set_speed_assist(card.params)
+  card.engage_speed_mph = read_engage_speed_mph(card.params)
 
 
 def slc_cp(card):
@@ -111,8 +113,9 @@ def engage_speed(card) -> dict:
   stock_planner, assist = getattr(card, 'stock_planner', False), getattr(card, 'set_speed_assist', False)
   return {
     'initial_speed': engage_initial_speed(card.initial_cruise_speed, card.experimental_mode, stock_planner,
-                                          getattr(card, 'engage_66', True), assist),
-    'keep_speed': engage_keeps_speed(card.experimental_mode, stock_planner, assist),
+                                          getattr(card, 'engage_at_set_speed', False), assist,
+                                          engage_mph=getattr(card, 'engage_speed_mph', 66)),
+    'keep_speed': engage_keeps_speed(card.experimental_mode, stock_planner, assist, getattr(card, 'engage_at_set_speed', False)),
   }
 
 

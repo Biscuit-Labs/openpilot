@@ -34,7 +34,8 @@ from openpilot.starpilot.longitudinal.encouragement import BOOST_DEFAULT_PERCENT
 from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY, SURPLUS_KEY
 from openpilot.selfdrive.car.cruise import LOW_SPEED_CRUISE_ON_SET
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import PARAM as SET_SPEED_ASSIST_KEY
-from openpilot.selfdrive.car.cruise import ENGAGE_66_KEY
+from openpilot.selfdrive.car.cruise import (ENGAGE_AT_SET_SPEED_KEY, ENGAGE_SPEED_DEFAULT_MPH, ENGAGE_SPEED_KEY, ENGAGE_SPEED_MAX_MPH,
+                                            ENGAGE_SPEED_MIN_MPH)
 from openpilot.starpilot.longitudinal.planner_selection import KEY as PLANNER_SELECTION_KEY, save_selection
 
 from openpilot.starpilot.longitudinal.profile_document import (
@@ -109,7 +110,7 @@ from openpilot.starpilot.controllers.toyota_cruise import capability as toyota_c
 
 
 EXCLUSIVE_PREFERENCES = {NUDGE_KEY: SET_SPEED_ASSIST_KEY, SET_SPEED_ASSIST_KEY: NUDGE_KEY}
-GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET, SET_SPEED_ASSIST_KEY, ENGAGE_66_KEY,
+GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET, SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY,
                                      "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))
 
 
@@ -709,6 +710,39 @@ class FeatureSettingsOwner:
     result = commit_exact(self.params, key=request.key, max_bytes=8,
                           raw=b"1" if request.value == "On" else b"0", expected=request.expected,
                           authorized=authorized, temp_prefix=".global-preference-")
+    return result.committed and result.verified
+
+  def _engage_speed_row(self, allowed: bool) -> FeatureRow:
+    value, raw, valid = self._value(ENGAGE_SPEED_KEY)
+    try:
+      number = int(value)
+      valid = valid and self._readable(ENGAGE_SPEED_KEY) and str(number) == value and ENGAGE_SPEED_MIN_MPH <= number <= ENGAGE_SPEED_MAX_MPH
+    except ValueError:
+      valid = False
+    return FeatureRow(ENGAGE_SPEED_KEY, "Experimental engage speed", str(number) if valid else "Invalid saved value", raw,
+                      step=1.0 if valid else 0.0, minimum=float(ENGAGE_SPEED_MIN_MPH), maximum=float(ENGAGE_SPEED_MAX_MPH),
+                      unit="mph", display_unit="mph", available=allowed and valid,
+                      default_value=str(ENGAGE_SPEED_DEFAULT_MPH),
+                      reason="Invalid saved value" if not valid else
+                      "Speed an Experimental engage sets when Engage at set speed is on, or the current speed if faster." if allowed else
+                      "Unavailable with the current vehicle or feature settings")
+
+  def _apply_engage_speed(self, request: FeatureSettingsRequest) -> bool:
+    if (request.key != ENGAGE_SPEED_KEY or request.dependencies or request.capability is not None or
+        request.vehicle_fingerprint is not None):
+      return False
+    try:
+      parsed = float(request.value)
+    except ValueError:
+      return False
+    # The stepper sends float strings such as "65.0".
+    if not math.isfinite(parsed) or parsed != int(parsed) or not ENGAGE_SPEED_MIN_MPH <= parsed <= ENGAGE_SPEED_MAX_MPH:
+      return False
+    number = int(parsed)
+    def authorized() -> bool:
+      return self.authority("preferences") and self._readable(ENGAGE_SPEED_KEY) and self._raw(ENGAGE_SPEED_KEY) == request.expected
+    result = commit_exact(self.params, key=ENGAGE_SPEED_KEY, max_bytes=8, raw=str(number).encode(), expected=request.expected,
+                          authorized=authorized, temp_prefix=".engage-speed-")
     return result.committed and result.verified
 
   def _dependents(self, *keys: str) -> tuple[tuple[str, bytes | None], ...]:
@@ -1314,10 +1348,13 @@ class FeatureSettingsOwner:
                                 reason="In Experimental mode, pulls toward your set speed and following distance when the driving " +
                                        "model holds back. The model still makes every slowdown. Turns off Accel Boost while on. " +
                                        "Turning this on turns off Add Extra Boost; the two never run together."))
-      rows.append(self._bool_row(ENGAGE_66_KEY, "Engage at 66 mph in Experimental", self.authority("preferences"),
-                                reason="With the upstream planner in Experimental mode, engaging sets 66 mph or the current " +
-                                       "speed if faster. Off uses the saved initial cruise speed. " +
-                                       "With Set Speed Assist on, engaging sets the current speed instead."))
+      engage_at_set_speed = self._bool_row(ENGAGE_AT_SET_SPEED_KEY, "Engage at set speed in Experimental", self.authority("preferences"),
+                                           reason="With the upstream planner in Experimental mode, engaging sets the engage speed " +
+                                                  "below (30-66 mph) or the current speed if faster. Off keeps the current speed. " +
+                                                  "With Set Speed Assist on, engaging always keeps the current speed.")
+      rows.append(engage_at_set_speed)
+      if engage_at_set_speed.value == "On":
+        rows.append(self._engage_speed_row(self.authority("preferences")))
       downhill_allowed = allowed and self.authority("long") and self._value(PLANNER_SELECTION_KEY)[0] == "1"
       downhill = self._bool_row(DOWNHILL_KEY, "Coast Downhills", downhill_allowed,
                                 "Lets gravity carry the car above set speed without targeting a higher speed. Changes apply while driving.")
@@ -1467,7 +1504,8 @@ class FeatureSettingsOwner:
                                    capability=capability, dependencies=traffic_dependencies,
                                    default_value=str(round(max(low, min(high, default_curve[index])), 4))))
     fingerprint = self.vehicle_fingerprint()
-    rows = [replace(row, vehicle_fingerprint=None if row.key in GLOBAL_BOOL_PREFERENCES or
+    # The engage speed is a global preference like the toggles; _apply_engage_speed rejects a vehicle binding.
+    rows = [replace(row, vehicle_fingerprint=None if row.key in GLOBAL_BOOL_PREFERENCES or row.key == ENGAGE_SPEED_KEY or
                     row.key in (PLANNER_SELECTION_KEY, "ShowSpeedLimits", "AlwaysAllowUploads") or
                     row.key.startswith('conditional:') and not row.key.startswith(BUTTON_PREFIX) else fingerprint)
             for row in rows]
@@ -1627,6 +1665,8 @@ class FeatureSettingsOwner:
                             authorized=lambda: self.authority("preferences"))
     if key in GLOBAL_BOOL_PREFERENCES:
       return self._apply_global_bool_preference(request)
+    if key == ENGAGE_SPEED_KEY:
+      return self._apply_engage_speed(request)
     if key in CRUISE_KEYS:
       return apply_cruise(self, request)
     if key.startswith("conditional:"):

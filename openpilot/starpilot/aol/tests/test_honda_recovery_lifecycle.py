@@ -422,6 +422,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
             # pedalPressed are USER_DISABLE on every frame and the hold declines) the silent-pause availability
             # retention has already verified it (#140).
             feedback = card.aol_transport_feedback
+            assert feedback is not None
             if feedback.stale_grace_source_ns:
               self.assertEqual(feedback.stale_grace_source_ns, base + (stale_grace_tick - 1) * 10_000_000)
             else:
@@ -429,8 +430,10 @@ class TestHondaCurrentCaller(unittest.TestCase):
               self.assertFalse(cs.cruiseState.enabled)
             self.assertFalse(feedback.failed)
           elif stale_grace_tick is not None and tick == stale_grace_tick + stale_len + 1:
-            self.assertFalse(card.aol_transport_feedback.failed)
-            self.assertEqual(card.aol_transport_feedback.stale_grace_source_ns, 0)
+            feedback = card.aol_transport_feedback
+            assert feedback is not None
+            self.assertFalse(feedback.failed)
+            self.assertEqual(feedback.stale_grace_source_ns, 0)
             self.assertTrue(card.aol_card_intent.allowed_latch)
           # Initial receipt is unavailable until actual negotiator completes its zero acknowledgment.
           absent = messaging.new_message('aolSafetyWire', 0, valid=False, logMonoTime=now)
@@ -467,6 +470,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
             self.assertEqual(str(late_axis.faultReason), 'none', (tick, late_axis.to_dict()))
             self.assertNotIn('controlsMismatch', [str(event.name) for event in driven['onroadEvents'].onroadEvents])
             self.assertTrue(card.aol_card_intent.allowed_latch)
+            assert card.aol_transport_feedback is not None
             self.assertFalse(card.aol_transport_feedback.failed)
             if tick == sd_stall_tick + 6:
               self.assertTrue(late_axis.lateralActive, late_axis.to_dict())

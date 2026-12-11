@@ -21,7 +21,8 @@ def test_abort_field_roundtrips_and_default_document_unchanged():
   # a current document without the field decodes with the abort off
   dom = to_value(replace(LaneChangePolicy(), auto_requires_cruise=True))
   assert "abortOnBlindspot" not in dom
-  assert decode(json.dumps(dom).encode()).abort_on_blindspot is False
+  decoded = decode(json.dumps(dom).encode())
+  assert decoded is not None and decoded.abort_on_blindspot is False
 
 
 def test_abort_field_rejects_non_bool():
@@ -42,7 +43,8 @@ def test_wire_roundtrips_the_new_phases():
     status = LaneChangeStatus("s", 3, 9, 10, 20, 30, phase, direction, False, True)
     raw = wire_encode(status)
     assert wire_decode(raw) == status
-    assert wire_decode(raw).phase is phase
+    decoded = wire_decode(raw)
+    assert decoded is not None and decoded.phase is phase
 
 
 def test_abort_alert_module_maps_phases_and_honours_valid_until():

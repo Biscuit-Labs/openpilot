@@ -65,6 +65,7 @@ class TestHomeStatsSource(unittest.TestCase):
                                   'routes': {'friday': record('friday', saturday_0030_utc)}}))
       with patch('openpilot.system.timed.current_timezone', return_value='America/New_York'):
         data = read_home_stats(False, store=path, clock=lambda: saturday_0030_utc + 3600)
+    assert data is not None
     today = next(day for day in data.daily_distance if day.is_today)
     self.assertEqual((today.label, today.distance), ('Fri', 1.))
 

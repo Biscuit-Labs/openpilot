@@ -41,7 +41,7 @@ def pytest_files(root=ROOT):
            (isinstance(node, ast.ClassDef) and node.name.startswith('Test') and not node.bases)
            for node in module.body):
       files.append(path.relative_to(root).as_posix())
-  return files + [path for path in EXTRA_PYTEST_FILES if (root / path).is_file()]
+  return files + [path for path in EXTRA_PYTEST_FILES if (root / path).is_file() and supported(path)]
 
 
 def main(arguments=None):

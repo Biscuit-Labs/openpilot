@@ -15,7 +15,8 @@ def route_data(points=5, congestion=None, maxspeed=None, zigzag=False):
     annotation['congestion'] = congestion
   if maxspeed is not None:
     annotation['maxspeed'] = maxspeed
-  return {'distance': 1112. * (points - 1) / 4, 'duration': 100., 'geometry': {'coordinates': [[.0025 * i, .001 * (i % 2) if zigzag else 0.] for i in range(points)]},
+  coordinates = [[.0025 * i, .001 * (i % 2) if zigzag else 0.] for i in range(points)]
+  return {'distance': 1112. * (points - 1) / 4, 'duration': 100., 'geometry': {'coordinates': coordinates},
           'legs': [{'annotation': annotation, 'steps': [
             {'distance': 1112. * (points - 1) / 4, 'duration': 100., 'maneuver': {'type': 'depart', 'instruction': 'Head east'}},
             {'distance': 0., 'duration': 0., 'maneuver': {'type': 'arrive', 'instruction': 'You have arrived'}}]}]}
@@ -144,7 +145,7 @@ class Executor:
 
 def test_runtime_publishes_traffic_and_refreshes_every_five_minutes(tmp_path):
   owner = NavigationOwner(tmp_path, runtime_source=lambda: None)
-  owner._is_metric = lambda: True  # ty: ignore[invalid-assignment]
+  owner._is_metric = lambda: True
   settings = owner.configure({'enabled': True, 'token': 'pk.test'}, '0', True)
   owner.select({'name': 'Destination', 'longitude': .01, 'latitude': 0.}, settings['revision'], True)
   route = NavigationRoute(route_data(congestion=['low', 'heavy', 'low', 'low']))
@@ -176,7 +177,7 @@ def test_runtime_publishes_traffic_and_refreshes_every_five_minutes(tmp_path):
 
 def test_traffic_refresh_never_shares_the_reroute_thread_or_runs_while_off_route(tmp_path):
   owner = NavigationOwner(tmp_path, runtime_source=lambda: None)
-  owner._is_metric = lambda: True  # ty: ignore[invalid-assignment]
+  owner._is_metric = lambda: True
   settings = owner.configure({'enabled': True, 'token': 'pk.test'}, '0', True)
   owner.select({'name': 'Destination', 'longitude': .01, 'latitude': 0.}, settings['revision'], True)
   route = NavigationRoute(route_data(congestion=['low'] * 4))
@@ -212,7 +213,7 @@ def test_runtime_survives_a_refresh_that_raises(tmp_path):
 
 def test_a_refresh_for_a_replaced_route_is_dropped(tmp_path):
   owner = NavigationOwner(tmp_path, runtime_source=lambda: None)
-  owner._is_metric = lambda: True  # ty: ignore[invalid-assignment]
+  owner._is_metric = lambda: True
   settings = owner.configure({'enabled': True, 'token': 'pk.test'}, '0', True)
   owner.select({'name': 'Destination', 'longitude': .01, 'latitude': 0.}, settings['revision'], True)
   old, new = (NavigationRoute(route_data(congestion=['low'] * 4)) for _ in range(2))

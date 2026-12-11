@@ -103,6 +103,10 @@ def test_alpha_learns_up_when_the_car_decelerates_more_than_asked_and_down_other
   cc, cs = inputs(speed=5.0, measured=-0.5)  # asked -0.3, got -0.5: error +0.2
   c.update(cc, cs, -0.3)
   assert c.gas_alpha == pytest.approx(0.2 / 50.0 / 10.0)
+  settle(c.gas_alpha_store)  # c saves on a background thread; d must not load the file while that write is in flight
+  path = bosch_gas_alpha.GasAlphaStore().path
+  if os.path.exists(path):
+    os.remove(path)  # d starts from a fresh car, not from c's learned value
   d = owner(CAR.HONDA_ACCORD)
   cc, cs = inputs(speed=5.0, measured=0.0)  # error -0.3
   d.update(cc, cs, -0.3)

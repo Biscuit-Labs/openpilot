@@ -130,6 +130,40 @@ class TestFastRequest(unittest.TestCase):
     self.assertNotIn('DoReboot', self.values)
     self.assertNotIn('LastUpdateTime', self.values)
 
+  def test_refused_fast_update_is_reported_but_not_counted(self):
+    self.updater.fast_update.side_effect = self.updated.FastUpdateIncompatible('Update requires a different operating system')
+    self.run_cycle()
+    self.assertEqual(self.values['UpdaterState'], 'idle')
+    self.assertEqual(self.values['UpdateFailedCount'], 2)  # unchanged from before the request
+    self.assertIn('operating system', str(self.values['LastUpdateException']))
+    self.assertNotIn('DoReboot', self.values)
+
+  def test_each_pass_starts_from_the_stored_failure_count(self):
+    self.updater.fast_update.side_effect = RuntimeError('Tracked source has local changes')
+    def between_passes(_seconds):
+      if self.helper.sleep.call_count > 1:
+        raise StopLoop
+      self.values['UpdateFailedCount'] = 0  # a CHECK succeeded meanwhile
+      self.helper._control_request('fast', branch='SecretGoodStarPilot', commit='a' * 40)
+    self.helper.sleep = Mock(side_effect=between_passes)
+    with self.assertRaises(StopLoop):
+      self.updated.main()
+    self.assertEqual(self.updater.fast_update.call_count, 2)
+    self.assertEqual([value for key, value in self.writes if key == 'UpdateFailedCount'], [3, 1])
+
+  def test_successful_check_clears_the_failure_count(self):
+    module = load_updater()
+    updater = module.Updater()
+    updater.params = self.params
+    updater.wake_automatic = None
+    for failure in (True, False):
+      with self.subTest(failure=failure):
+        self.values['UpdateFailedCount'] = 82
+        updater.check_for_update = Mock(side_effect=RuntimeError('Could not resolve host: github.com') if failure else None)
+        updater._pending_check = ('SecretGoodStarPilot', None, True)
+        updater._run_checks()
+        self.assertEqual(self.values['UpdateFailedCount'], 82 if failure else 0)
+
   def test_long_failure_remains_readable_by_galaxy(self):
     self.updater.fast_update.side_effect = RuntimeError('download failed: ' + 'é' * 5000)
     self.run_cycle()

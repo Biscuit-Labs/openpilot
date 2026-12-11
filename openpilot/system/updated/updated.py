@@ -477,6 +477,8 @@ class Updater:
         if commit is not None and self.get_commit_hash(BASEDIR) != commit:
           raise FastUpdateError('Installed revision changed; refresh and try again')
         self.check_for_update(branch)
+        # The source answered, so the Download row should stop reporting a failed check.
+        self.params.put("UpdateFailedCount", 0, block=True)
         if (download_after and self.wake_automatic is not None and not self.params.get_bool('DoReboot') and
             download_permitted(self.params, manual=False) and self.update_available and not self.latest_update_ready):
           self.wake_automatic()
@@ -944,6 +946,9 @@ def main() -> None:
     first_run = True
     while True:
       requested, request_generation, fast_target = wait_helper.current_request()
+      # Every pass stores its count; a successful CHECK (Updater._run_checks) clears it, so start from the stored value.
+      update_failed_count = max(0, params.get("UpdateFailedCount") or 0)
+      count_before_request = update_failed_count
 
       # Attempt an update
       exception = None
@@ -1020,6 +1025,9 @@ def main() -> None:
       except Exception as e:
         cloudlog.exception("uncaught updated exception, shouldn't happen")
         exception = str(e)
+        if fast_requested and isinstance(e, FastUpdateIncompatible):
+          # Fast Update refused this target (it needs a full update); the updater did not fail to reach it.
+          update_failed_count = count_before_request
         if requested != UserRequest.VERSIONS:
           OVERLAY_INIT.unlink(missing_ok=True)
 

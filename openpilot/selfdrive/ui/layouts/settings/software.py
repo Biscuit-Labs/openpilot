@@ -6,6 +6,7 @@ from collections.abc import Callable
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.selfdrive.ui.ui_state import ui_state, live_params
 from openpilot.starpilot.software.preferences import AUTOMATIC_DOWNLOADS, automatic_downloads
+from openpilot.starpilot.software.update_status import network_failure
 from openpilot.starpilot.ui.brand import home_description
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, trn
@@ -168,10 +169,12 @@ class SoftwareLayout(Widget):
       self._download_btn.action_item.set_value(display_text)
     else:
       if failed_count > 0:
-        self._download_btn.action_item.set_value(tr("failed to check for update"))
+        offline = network_failure(ui_state.params.get("LastUpdateException"))
+        self._download_btn.action_item.set_value(tr("no internet connection") if offline else tr("failed to check for update"))
         self._download_btn.action_item.set_text(tr("CHECK"))
       elif fetch_available:
-        self._download_btn.action_item.set_value(tr("update available"))
+        # UpdateAvailable means a download is already staged; INSTALL above finishes it.
+        self._download_btn.action_item.set_value(tr("downloaded, ready to install") if update_available else tr("update available"))
         self._download_btn.action_item.set_text(tr("DOWNLOAD"))
       else:
         last_update = ui_state.params.get("UpdaterLastCheckTime") or ui_state.params.get("LastUpdateTime")

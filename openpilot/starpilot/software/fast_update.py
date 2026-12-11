@@ -297,7 +297,7 @@ def fast_update(repo, branch, *, params, parked, expected_commit, current_os=Non
   launch = git('show', f'{target}:launch_env.sh')
   required_os = required_os_version(launch)
   if not (legacy_os_compatible(launch, current_os) if legacy_return else required_os and current_os == required_os):
-    raise FastUpdateIncompatible('Update requires a different or unverified operating system')
+    raise FastUpdateIncompatible('Update requires a different or unverified operating system; use Download for a full update')
   if target == previous and branch == initial_branch and not git('status', '--porcelain', '--untracked-files=no').strip():
     notify('complete', 'Already up to date.')
     return 'up-to-date'

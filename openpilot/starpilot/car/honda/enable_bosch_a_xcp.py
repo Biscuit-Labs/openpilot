@@ -65,6 +65,50 @@ SURVEY_CTOR_PAGES = (
   0x000AF000,
 )
 
+
+def check_survey_page(page_addr: int) -> int:
+  """Bound/alignment check shared by the survey loop and the CLI overrides."""
+  if page_addr < FLASH_APP_LO or page_addr + PAGE_SIZE > FLASH_APP_HI or (page_addr % PAGE_SIZE) != 0:
+    raise ValueError(f"Invalid survey flash page address: 0x{page_addr:08x}")
+  return page_addr
+
+
+def parse_survey_pages(spec: str) -> tuple[int, ...]:
+  """Parse '0xA6000,0xA7000,...' into validated page addresses."""
+  items = [t.strip() for t in spec.split(",") if t.strip()]
+  if not items:
+    raise ValueError("--survey-pages needs at least one address")
+  out: list[int] = []
+  for tok in items:
+    try:
+      addr = int(tok, 0)
+    except ValueError:
+      raise ValueError(f"Invalid survey page address (use 0x hex): {tok!r}") from None
+    out.append(check_survey_page(addr))
+  return tuple(out)
+
+
+def expand_survey_scan(lo: int, hi: int, step: int = PAGE_SIZE) -> tuple[int, ...]:
+  """Expand [lo, hi) by step into validated page addresses."""
+  if step <= 0 or step % PAGE_SIZE != 0:
+    raise ValueError(f"--survey-scan STEP must be a positive multiple of {PAGE_SIZE}: {step}")
+  if lo >= hi:
+    raise ValueError(f"--survey-scan needs LO < HI: 0x{lo:08x} >= 0x{hi:08x}")
+  return tuple(check_survey_page(a) for a in range(lo, hi, step))
+
+
+def survey_pages_from_args(args: argparse.Namespace) -> tuple[int, ...]:
+  """Return the override page list, or the unchanged SURVEY_CTOR_PAGES default."""
+  if args.survey_pages is not None:
+    return parse_survey_pages(args.survey_pages)
+  if args.survey_scan is not None:
+    vals = [int(v, 0) for v in args.survey_scan]
+    if len(vals) not in (2, 3):
+      raise ValueError("--survey-scan takes LO HI [STEP]")
+    return expand_survey_scan(*vals)
+  return SURVEY_CTOR_PAGES
+
+
 ALLOWED_XCP_CMDS = frozenset({0xFF, 0xFE, 0xFD, 0xF8, 0xF7, 0xF4})
 
 # VLE signatures around Array B constructor loop:
@@ -622,8 +666,7 @@ def run_flash_survey(
     page_addr = queue.pop(0)
     if page_addr in pages:
       continue
-    if page_addr < FLASH_APP_LO or page_addr + PAGE_SIZE > FLASH_APP_HI or (page_addr % PAGE_SIZE) != 0:
-      raise ValueError(f"Invalid survey flash page address: 0x{page_addr:08x}")
+    check_survey_page(page_addr)
     try:
       raw = xcp.read_flash(
         page_addr, PAGE_SIZE, retries=SURVEY_READ_RETRIES, timeout=SURVEY_READ_TIMEOUT, pace=SURVEY_READ_PACE
@@ -753,6 +796,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   p.add_argument("--bus", type=int, default=DEFAULT_BUS, help=f"Radar CAN bus index (default {DEFAULT_BUS})")
   p.add_argument("--backup-dir", type=Path, default=None, help="Directory for durable FD07 backups")
   p.add_argument("--survey", action="store_true", help="With --enable, also capture 4 KB constructor pages for layout survey")
+  p.add_argument("--survey-pages", default=None, metavar="0xADDR,0xADDR,...",
+                 help="Override survey pages with explicit comma-separated 4 KB-aligned flash addresses")
+  p.add_argument("--survey-scan", nargs="+", default=None, metavar=("LO", "HI"),
+                 help="Override survey pages with a scan of [LO, HI) in STEP bytes (STEP defaults to 4096): LO HI [STEP]")
   p.add_argument("--survey-out", type=Path, default=None, help="Output JSON path for --survey / --survey-only")
   p.add_argument("--allow-ignition-off", action="store_true", help="Allow running when Panda reports ignition off (bench only)")
   p.add_argument("--allow-unknown-fw", action="store_true", help="Allow non-36802-* firmware IDs (not recommended)")
@@ -760,6 +807,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   args = p.parse_args(argv)
   if not (args.status or args.enable or args.disable or args.restore or args.survey_only):
     args.status = True
+  if args.survey_pages is not None and args.survey_scan is not None:
+    p.error("--survey-pages and --survey-scan are mutually exclusive")
+  if args.survey_pages is not None or args.survey_scan is not None:
+    if not (args.survey or args.survey_only):
+      p.error("--survey-pages/--survey-scan require --survey or --survey-only")
+    try:
+      survey_pages_from_args(args)  # fail early on bad/out-of-range/misaligned addresses
+    except ValueError as exc:
+      p.error(str(exc))
   return args
 
 
@@ -837,7 +893,9 @@ def run(
       if st[2] & 0x04:
         xcp.unlock()
       survey_out = args.survey_out or (backup_dir / f"{_sanitize_fw(radar_fw)}_xcp_survey.json")
-      survey_res = run_flash_survey(xcp, radar_fw=radar_fw, out_path=survey_out)
+      survey_res = run_flash_survey(
+        xcp, radar_fw=radar_fw, out_path=survey_out, pages_to_scan=survey_pages_from_args(args)
+      )
       result["survey"] = survey_res
       result["survey_out"] = str(survey_out)
       _print_survey_summary(survey_res, survey_out)
@@ -959,7 +1017,9 @@ def run(
 
     if args.survey:
       survey_out = args.survey_out or (backup_dir / f"{_sanitize_fw(radar_fw)}_xcp_survey.json")
-      survey_res = run_flash_survey(xcp, radar_fw=radar_fw, out_path=survey_out)
+      survey_res = run_flash_survey(
+        xcp, radar_fw=radar_fw, out_path=survey_out, pages_to_scan=survey_pages_from_args(args)
+      )
       result["survey"] = survey_res
       result["survey_out"] = str(survey_out)
       _print_survey_summary(survey_res, survey_out)

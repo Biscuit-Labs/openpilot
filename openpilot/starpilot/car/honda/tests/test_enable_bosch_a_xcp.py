@@ -460,3 +460,56 @@ def test_survey_skips_unreadable_page_and_records_later_pages(tmp_path, monkeypa
   captured = [p["page_addr"] for p in saved["pages"]]
   assert "0xa7000" not in captured
   assert "0xa8000" in captured
+
+
+def test_survey_page_overrides_default_unchanged():
+  args = tool.parse_args(["--enable", "--parked", "--survey"])
+  assert args.survey_pages is None and args.survey_scan is None
+  assert tool.survey_pages_from_args(args) == tool.SURVEY_CTOR_PAGES
+
+
+def test_survey_pages_hex_parse():
+  args = tool.parse_args(["--survey-only", "--survey-pages", "0x31000, 0x40000,0x17F000"])
+  assert tool.survey_pages_from_args(args) == (0x31000, 0x40000, 0x17F000)
+
+
+def test_survey_scan_expansion_and_default_step():
+  args = tool.parse_args(["--survey-only", "--survey-scan", "0x30000", "0x33000"])
+  assert tool.survey_pages_from_args(args) == (0x30000, 0x31000, 0x32000)
+  args = tool.parse_args(["--survey-only", "--survey-scan", "0x30000", "0x38000", "0x4000"])
+  assert tool.survey_pages_from_args(args) == (0x30000, 0x34000)
+  # HI is exclusive and the last page must still fit below FLASH_APP_HI
+  assert tool.expand_survey_scan(0x17F000, 0x180000) == (0x17F000,)
+
+
+@pytest.mark.parametrize(
+  "argv",
+  [
+    ["--survey-only", "--survey-pages", "0x2F000"],  # below FLASH_APP_LO
+    ["--survey-only", "--survey-pages", "0x180000"],  # at FLASH_APP_HI (page would overrun)
+    ["--survey-only", "--survey-pages", "0x31080"],  # misaligned
+    ["--survey-only", "--survey-pages", "zzz"],
+    ["--survey-only", "--survey-scan", "0x30000", "0x181000"],  # runs past FLASH_APP_HI
+    ["--survey-only", "--survey-scan", "0x30000", "0x32000", "0x800"],  # step not page multiple
+    ["--survey-only", "--survey-scan", "0x32000", "0x30000"],  # LO >= HI
+    ["--survey-only", "--survey-scan", "0x30000"],  # missing HI
+    ["--survey-only", "--survey-pages", "0x31000", "--survey-scan", "0x30000", "0x31000"],  # both
+    ["--enable", "--parked", "--survey-pages", "0x31000"],  # needs --survey
+  ],
+)
+def test_survey_override_rejects_bad_input(argv):
+  with pytest.raises(SystemExit):
+    tool.parse_args(argv)
+
+
+def test_survey_override_reaches_flash_survey(tmp_path, monkeypatch):
+  seen: list[tuple[int, ...]] = []
+
+  def fake_survey(xcp, *, radar_fw, out_path, pages_to_scan=tool.SURVEY_CTOR_PAGES):
+    seen.append(tuple(pages_to_scan))
+    return {"pages": [], "incomplete": False, "banner_ascii": "", "reconstructed": None}
+
+  monkeypatch.setattr(tool, "run_flash_survey", fake_survey)
+  radar = _FakeRadar(fw="36802-THR-A220", fd07=bytes(47), flash_pages={})
+  _run(radar, ["--enable", "--parked", "--survey", "--survey-scan", "0x30000", "0x32000", "--backup-dir", str(tmp_path / "bk")])
+  assert seen == [(0x30000, 0x31000)]

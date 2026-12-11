@@ -178,6 +178,7 @@ class BoschLongitudinal:
     calib = GAS_LEARNER_CALIB.get(cp.carFingerprint)
     self.civic_learner = CivicGasLearner(calib=calib) if calib is not None else None
     self.learner_version = LEARN_VERSION if self.civic_learner is not None else None
+    self.learner_start_gas = calib.start_gasfactor if calib is not None else 1.0
     # Bosch-A harness cars only (owner 2026-10-24). The brake_onset.py fit and the edge numbers are from the Civic;
     # on the CR-V 5G they are static only. update() runs every other control frame.
     bosch_a = bosch_a_harness(cp)
@@ -200,7 +201,7 @@ class BoschLongitudinal:
     # Learned zero-gas offset (MVL gasalpha), added to the force before the gas lookup; 0.0 = unchanged behaviour.
     self.gas_alpha_store = GasAlphaStore()
     self.gas_alpha = self.gas_alpha_store.last_saved
-    self.set_factors(1.0, 1.0)
+    self.set_factors(self.learner_start_gas, 1.0)
 
   def set_launch_tune(self, enabled: bool):
     """Apply the saved launch-tune preference; the Bosch-A Accord gate stays in this class."""

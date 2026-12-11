@@ -36,7 +36,7 @@
   "RelaxedPersonalityBoostStrength",
   "TrafficPersonalityBoost",
   "ConvergeToSetSpeed",
-  "ExperimentalEngage66Mph",
+  "ExperimentalEngageAtSetSpeed",
   "ExperimentalEngageSpeedMph",
   "FasterLeadTakeoff",
   "ForceAutoTuneOff",

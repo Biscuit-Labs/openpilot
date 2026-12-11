@@ -34,7 +34,7 @@ from openpilot.starpilot.longitudinal.encouragement import BOOST_DEFAULT_PERCENT
 from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY, SURPLUS_KEY
 from openpilot.selfdrive.car.cruise import LOW_SPEED_CRUISE_ON_SET
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import PARAM as SET_SPEED_ASSIST_KEY
-from openpilot.selfdrive.car.cruise import (ENGAGE_66_KEY, ENGAGE_SPEED_DEFAULT_MPH, ENGAGE_SPEED_KEY, ENGAGE_SPEED_MAX_MPH,
+from openpilot.selfdrive.car.cruise import (ENGAGE_AT_SET_SPEED_KEY, ENGAGE_SPEED_DEFAULT_MPH, ENGAGE_SPEED_KEY, ENGAGE_SPEED_MAX_MPH,
                                             ENGAGE_SPEED_MIN_MPH)
 from openpilot.starpilot.longitudinal.planner_selection import KEY as PLANNER_SELECTION_KEY, save_selection
 
@@ -110,7 +110,7 @@ from openpilot.starpilot.controllers.toyota_cruise import capability as toyota_c
 
 
 EXCLUSIVE_PREFERENCES = {NUDGE_KEY: SET_SPEED_ASSIST_KEY, SET_SPEED_ASSIST_KEY: NUDGE_KEY}
-GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET, SET_SPEED_ASSIST_KEY, ENGAGE_66_KEY,
+GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET, SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY,
                                      "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))
 
 
@@ -724,7 +724,7 @@ class FeatureSettingsOwner:
                       unit="mph", display_unit="mph", available=allowed and valid,
                       default_value=str(ENGAGE_SPEED_DEFAULT_MPH),
                       reason="Invalid saved value" if not valid else
-                      "Speed a fresh Experimental engage sets with the upstream planner, or the current speed if faster." if allowed else
+                      "Speed an Experimental engage sets when Engage at set speed is on, or the current speed if faster." if allowed else
                       "Unavailable with the current vehicle or feature settings")
 
   def _apply_engage_speed(self, request: FeatureSettingsRequest) -> bool:
@@ -1348,10 +1348,13 @@ class FeatureSettingsOwner:
                                 reason="In Experimental mode, pulls toward your set speed and following distance when the driving " +
                                        "model holds back. The model still makes every slowdown. Turns off Accel Boost while on. " +
                                        "Turning this on turns off Add Extra Boost; the two never run together."))
-      rows.append(self._bool_row(ENGAGE_66_KEY, "Engage at set speed in Experimental", self.authority("preferences"),
-                                reason="With the upstream planner in Experimental mode, engaging sets the Experimental engage " +
-                                       "speed below (30-66 mph) or the current speed if faster. Off uses the saved initial cruise speed. " +
-                                       "With Set Speed Assist on, engaging sets the current speed instead."))
+      engage_at_set_speed = self._bool_row(ENGAGE_AT_SET_SPEED_KEY, "Engage at set speed in Experimental", self.authority("preferences"),
+                                           reason="With the upstream planner in Experimental mode, engaging sets the engage speed " +
+                                                  "below (30-66 mph) or the current speed if faster. Off keeps the current speed. " +
+                                                  "With Set Speed Assist on, engaging always keeps the current speed.")
+      rows.append(engage_at_set_speed)
+      if engage_at_set_speed.value == "On":
+        rows.append(self._engage_speed_row(self.authority("preferences")))
       downhill_allowed = allowed and self.authority("long") and self._value(PLANNER_SELECTION_KEY)[0] == "1"
       downhill = self._bool_row(DOWNHILL_KEY, "Coast Downhills", downhill_allowed,
                                 "Lets gravity carry the car above set speed without targeting a higher speed. Changes apply while driving.")
@@ -1361,7 +1364,6 @@ class FeatureSettingsOwner:
       rows.append(self._bool_row(LOW_SPEED_CRUISE_ON_SET, "Low-Speed Cruise Start", self.authority("preferences"),
                                 reason="Lets StarPilot SET at your current speed down to the vehicle’s minimum engagement speed. " +
                                        "Factory cruise still uses the car’s minimum speed."))
-      rows.append(self._engage_speed_row(self.authority("preferences")))
       if self._galaxy():
         rows.append(self._bool_row("DisengageOnAccelerator", "Disengage on Accelerator Pedal", self.authority("preferences")))
       document, raw, valid = self._document()

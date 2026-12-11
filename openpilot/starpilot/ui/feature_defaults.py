@@ -1,6 +1,6 @@
 """Default values and numeric bounds for saved driving settings."""
 
-from openpilot.selfdrive.car.cruise import ENGAGE_66_KEY, LOW_SPEED_CRUISE_ON_SET
+from openpilot.selfdrive.car.cruise import ENGAGE_AT_SET_SPEED_KEY, LOW_SPEED_CRUISE_ON_SET
 from openpilot.starpilot.curve_speed.preferences import GENTLE_KEY, MASTER_KEY as CURVE_MASTER_KEY, NO_LEAD_KEY as CURVE_NO_LEAD_KEY
 from openpilot.starpilot.lateral.lane_centering import STRENGTH_MAX
 from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY, SURPLUS_KEY, MAX_SURPLUS_MPH
@@ -44,7 +44,7 @@ BOOL_DEFAULTS = {
   "ShowCSCStatus": False,
   "ForceAutoTuneOff": False, "AlwaysOnLateral": True, "NostalgiaMode": False,
   # This fork's own switches.
-  "ICBM": False, "Blendful": False, SET_SPEED_ASSIST_KEY: False, ENGAGE_66_KEY: True, "HondaBoschLaunchTune": False,
+  "ICBM": False, "Blendful": False, SET_SPEED_ASSIST_KEY: False, ENGAGE_AT_SET_SPEED_KEY: False, "HondaBoschLaunchTune": False,
 }
 FLOAT_SPECS = {
   **dict.fromkeys((*BOOST_STRENGTH_KEYS.values(), BOOST_KEYS["traffic"]), (0.0, MAX_BOOST_PERCENT, 5.0, "%")),

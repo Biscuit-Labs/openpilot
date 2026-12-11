@@ -9,6 +9,10 @@ Run directly on a Comma 3X / Comma 4 over SSH after stopping openpilot/pandad:
 Pure Python stdlib + Comma's installed `panda` library. Never writes outside DID 0xFD07's
 single XCP-enable byte (or an exact backup restore) and enforces read-only application
 flash bounds [0x00030000, 0x00180000) for XCP SHORT_UPLOAD.
+
+A mid-page SHORT_UPLOAD timeout is expected on some radars; the survey skips the
+unreadable page and continues, so a partial result with fewer pages than requested
+is normal and not a failure.
 """
 from __future__ import annotations
 

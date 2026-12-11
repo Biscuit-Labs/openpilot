@@ -177,7 +177,9 @@ def test_angle_loop_firmware_keeps_its_own_path(angle):
   ci = accord(ANGLE_LOOP_FW, angle)
   assert ci.CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW and ci.CC.angle_mode
   assert not ci.CP.flags & (HondaFlags.MEPS_ANGLE_MODE | HondaFlags.EPS_MODIFIED)
-  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.MEPS_ANGLE | PROFILE_BITS)
+  # the shared angle bit with no profile: on classic Bosch, panda's Accord angle check (honda.h), never an angle profile
+  assert ci.CP.safetyConfigs[-1].safetyParam & HondaSafetyFlags.ACCORD_ANGLE
+  assert not ci.CP.safetyConfigs[-1].safetyParam & PROFILE_BITS
   assert ci.CC.angle_sender is None and not ci.CS.eps_cal_status.enabled
   assert ci.CP.steerRatio == pytest.approx(ACCORD_ANGLE_LOOP_STEER_RATIO) and not ci.CP.dashcamOnly
 

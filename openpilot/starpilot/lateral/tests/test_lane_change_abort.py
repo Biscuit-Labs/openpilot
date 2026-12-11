@@ -1,7 +1,7 @@
 import json
 from dataclasses import replace
 
-from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy, decode, to_value
+from openpilot.starpilot.lateral.lane_change_preferences import DOCUMENT_VERSION, LaneChangePolicy, decode, to_value
 from openpilot.starpilot.lateral.lane_change_status_wire import Direction, LaneChangeStatus, Phase, decode as wire_decode, \
   encode as wire_encode
 from openpilot.starpilot.lateral.lane_change_abort_alerts import (
@@ -13,12 +13,12 @@ def test_abort_field_roundtrips_and_default_document_unchanged():
   policy = replace(LaneChangePolicy(), abort_on_blindspot=True)
   raw = json.dumps(to_value(policy)).encode()
   document = json.loads(raw)
-  assert document["version"] == 6 and document["abortOnBlindspot"] is True
+  assert document["version"] == DOCUMENT_VERSION and document["abortOnBlindspot"] is True
   assert decode(raw) == policy
   default = to_value(LaneChangePolicy())
   assert "abortOnBlindspot" not in default  # existing documents stay byte-identical
   assert decode(json.dumps(default).encode()) == LaneChangePolicy()
-  # a pre-existing version 6 document without the field decodes with the abort off
+  # a current document without the field decodes with the abort off
   dom = to_value(replace(LaneChangePolicy(), auto_requires_cruise=True))
   assert "abortOnBlindspot" not in dom
   assert decode(json.dumps(dom).encode()).abort_on_blindspot is False

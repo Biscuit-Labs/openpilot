@@ -123,10 +123,13 @@ def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_count
 
 
 def create_steering_control(packer, CAN, apply_torque, lkas_active, tja_control, angle_arm=None, v3_byte2=None):
+  # angle_arm (Accord angle-loop EPS only): STEER_TORQUE is the angle setpoint, sent with the request off too, and
+  # STEER_CONTROL_ARM carries the arm the EPS lane requires.  None = the torque frame, unchanged.
+  # v3_byte2 (modified-EPS angle mode, protocol v3): the build 0x15 frame instead (meps/protocol.py).
   if v3_byte2 is not None:
     return _create_steering_control_v3(packer, CAN, apply_torque, v3_byte2)
   values = {
-    "STEER_TORQUE": apply_torque if lkas_active else 0,
+    "STEER_TORQUE": apply_torque if (lkas_active or angle_arm is not None) else 0,
     "STEER_TORQUE_REQUEST": lkas_active,
   }
   if angle_arm is not None:

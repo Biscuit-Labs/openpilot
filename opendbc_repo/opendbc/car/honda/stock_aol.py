@@ -6,7 +6,7 @@ CLASSIC_BOSCH = frozenset((CAR.HONDA_NBOX_2G, CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_
   CAR.HONDA_CIVIC_BOSCH_DIESEL, CAR.HONDA_CRV_5G, CAR.HONDA_CRV_HYBRID, CAR.ACURA_RDX_3G,
   CAR.HONDA_INSIGHT, CAR.HONDA_E, CAR.HONDA_E_ADVANCE))
 RADARLESS = frozenset((CAR.HONDA_CIVIC_2022, CAR.HONDA_HRV_3G, CAR.HONDA_CITY_7G,
-  CAR.HONDA_FIT_4G, CAR.ACURA_INTEGRA, CAR.ACURA_ADX))
+  CAR.HONDA_PRELUDE_6G, CAR.HONDA_FIT_4G, CAR.ACURA_INTEGRA, CAR.ACURA_ADX))
 NIDEC = frozenset((
   CAR.ACURA_ILX,
   CAR.HONDA_CRV,
@@ -42,6 +42,8 @@ MANUAL_SELECTION_PORTS = CLASSIC_BOSCH | NIDEC | RADARLESS | CANFD_STOCK | ALT_R
 # qualified() runs several times per 100 Hz frame in card and selfdrived, so
 # everything that depends only on this module is computed once, and its flag
 # tests use plain ints: IntFlag operators cost microseconds each in Python.
+# EPS_ANGLE_LOOP_FW / EPS_FW_UNREAD: Accord-only EPS-firmware detections (interface.py); the angle car keeps AOL, and
+# an unread EPS is already a permanent steer fault in carstate, so neither may drop the car out of these owners.
 _DETECTED = int(HondaFlags.BOSCH_EXT_HUD | HondaFlags.BOSCH_ALT_BRAKE | HondaFlags.HAS_BSM |
                 HondaFlags.EPS_MODIFIED | HondaFlags.HYBRID | HondaFlags.GAS_INTERCEPTOR)
 # Night Star port: the VGR bits name the exact EPS image's steering-ratio table; they are geometry only, never safety.
@@ -50,7 +52,8 @@ _DETECTED = int(HondaFlags.BOSCH_EXT_HUD | HondaFlags.BOSCH_ALT_BRAKE | HondaFla
 _DETECTED |= int(HondaFlags.VGR_CLARITY_TRW_A020 | HondaFlags.VGR_CIVIC_TBA_C020 | HondaFlags.VGR_INSIGHT_TXM_A040 |
                  HondaFlags.VGR_CRV_TLA_A040 | HondaFlags.VGR_CIVIC_TBA_C120 | HondaFlags.VGR_RDX_TJB_A220 |
                  HondaFlags.VGR_RIDGELINE_T6Z_A110 | HondaFlags.VGR_ODYSSEY_THR_A020 |
-                 HondaFlags.HYBRID_ALT_BRAKEHOLD | HondaFlags.EPS_ANGLE_LOOP_FW | HondaFlags.EPS_DECLARED)
+                 HondaFlags.HYBRID_ALT_BRAKEHOLD | HondaFlags.EPS_ANGLE_LOOP_FW | HondaFlags.EPS_DECLARED |
+                 HondaFlags.EPS_FW_UNREAD)
 # MEPS_ANGLE_MODE only says what bytes 0-1 of 0xE4 mean to the angle-mode EPS build; it adds panda's angle rule
 # (safety bit MEPS_ANGLE, which only tightens 0xE4) and keeps AOL like every other modified-EPS Clarity. The Nidec
 # word below is compared with that bit masked out, and the bit must be set exactly when the flag is.
@@ -74,6 +77,10 @@ def _bosch_param(cp, flags, param, expected) -> bool:
     if profile is None:
       return False
     angle_bits = NIDEC_ANGLE_BIT | safety_param_bits(profile)
+  elif cp.carFingerprint == CAR.HONDA_ACCORD and flags & int(HondaFlags.EPS_ANGLE_LOOP_FW):
+    # the angle-loop Accord shares the angle bit (4096) with no profile: on classic Bosch that is panda's Accord angle
+    # check (honda.h HONDA_PARAM_ACCORD_ANGLE)
+    angle_bits = int(HondaSafetyFlags.ACCORD_ANGLE)
   return (param & ~angle_param_mask(param)) == expected and (param & angle_param_mask(param)) == angle_bits
 
 

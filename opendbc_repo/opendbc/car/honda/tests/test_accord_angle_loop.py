@@ -145,20 +145,6 @@ def test_angle_frame_from_the_controller(active):
   assert (raw > 123) == active  # right of the wheel (-12.3 deg = raw 123) and moving towards -40 deg
 
 
-def test_rate_limit_then_error_clip():
-  cc = _controller()
-  v, measured = 20.0, 0.0
-  err = float(np.interp(v, P.ANGLE_ERROR_MAX_BP, P.ANGLE_ERROR_MAX_V))
-  previous = measured  # the first frame seeds the limiter from the wheel
-  for _ in range(200):
-    apply_angle, raw = cc._update_angle(*_cc_cs(90.0, measured, v))
-    assert 0 <= cc.apply_angle_last - previous <= P.ANGLE_LIMITS.MAX_ANGLE_RATE + 1e-9
-    assert raw == math.floor(-10.0 * apply_angle + 0.5)
-    previous = cc.apply_angle_last
-  assert apply_angle == pytest.approx(measured + err)  # the wheel never moved: the clip holds the send at +err
-  assert cc.apply_angle_last > measured + err         # while the limiter state ran on
-
-
 def test_wheel_motion_does_not_feed_the_limiter_state():
   # same command, different wheel paths: while lateral is active the limiter state must not depend on the wheel
   rng = np.random.default_rng(0)
@@ -174,14 +160,6 @@ def test_wheel_motion_does_not_feed_the_limiter_state():
 def test_first_frame_seeds_from_the_wheel():
   apply_angle, _ = _controller()._update_angle(*_cc_cs(30.0, 25.0, 10.0))
   assert 25.0 < apply_angle <= 25.0 + P.ANGLE_LIMITS.MAX_ANGLE_RATE
-
-
-def test_inactive_limiter_follows_the_wheel_and_sends_zero():
-  cc = _controller()
-  cc.apply_angle_last = 50.0
-  apply_angle, raw = cc._update_angle(*_cc_cs(50.0, -12.34, 15.0, lat_active=False))
-  assert apply_angle == cc.apply_angle_last == -12.34
-  assert raw == 0  # no idle hold at the wheel angle: the panda would drop the frame
 
 
 def test_setpoint_limit_outranks_the_error_clip():

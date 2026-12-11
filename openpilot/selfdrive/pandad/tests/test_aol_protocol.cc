@@ -610,13 +610,15 @@ int main() {
   unsupported.safety_param ^= 0x1U;
   assert(!aol_capable(unsupported, TEST_MODE, TEST_REGISTRY));
 
-  for (uint16_t word = 0U; word < 8192U; ++word) {
+  // Words without the angle bit. StarPilot 7.1.0 ran this loop to 8192 and listed its Accord angle words (4096, 4097, 6178,
+  // 6179) here; our policy masks the angle bit and profile (honda_param_without_angle), so every word | 4096 is judged as
+  // the word itself, on Nidec too. That range is covered by the angle-bit loop below, and the four Accord words just after.
+  for (uint16_t word = 0U; word < 4096U; ++word) {
     auto stock_honda = status();
     stock_honda.safety_mode = 20U;
     stock_honda.safety_param = word;
     const bool classic = word == 34U || word == 35U || word == 163U;
-    const bool stock = word == 0U || word == 1U || word == 8U || word == 9U || word == 10U || word == 11U || word == 16U || word == 17U || word == 80U || word == 81U || word == 512U || word == 513U || word == 1058U || word == 1059U || word == 1570U || word == 1571U || word == 2082U || word == 2083U || word == 2211U ||
-                       word == 4096U || word == 4097U || word == 6178U || word == 6179U;
+    const bool stock = word == 0U || word == 1U || word == 8U || word == 9U || word == 10U || word == 11U || word == 16U || word == 17U || word == 80U || word == 81U || word == 512U || word == 513U || word == 1058U || word == 1059U || word == 1570U || word == 1571U || word == 2082U || word == 2083U || word == 2211U;
     assert(aol_capable(stock_honda, 20U, VEHICLE_REGISTRY) == (classic || stock));
     assert(aol_runtime_enabled(false, stock_honda, VEHICLE_REGISTRY) == stock);
     stock_honda.safety_mode = 1U;
@@ -625,6 +627,13 @@ int main() {
     assert(aol_runtime_enabled(false, stock_honda, VEHICLE_REGISTRY) == nidec);
     stock_honda.capability_flags = 0U;
     assert(!aol_capable(stock_honda, 1U, VEHICLE_REGISTRY));
+  }
+  // StarPilot 7.1.0's Accord angle-loop words (no angle profile): stock ACC 4096 / 4097 and 6178 / 6179 = 2082 / 2083 | 4096.
+  for (const uint16_t accord : {4096U, 4097U, 6178U, 6179U}) {
+    auto accord_angle = status();
+    accord_angle.safety_mode = 20U;
+    accord_angle.safety_param = accord;
+    assert(aol_capable(accord_angle, 20U, VEHICLE_REGISTRY) && aol_runtime_enabled(false, accord_angle, VEHICLE_REGISTRY));
   }
 
   // Clarity angle mode adds the panda angle-rule bit (4096) to the Nidec word: 544 | 4096 = 4640 (the owner's pedal

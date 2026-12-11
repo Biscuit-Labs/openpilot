@@ -116,7 +116,13 @@ def monitoring_settings_for(params):
   On (the default) selects the 24-hour timing; off keeps the stock warning schedule.
   dmonitoringd reads this once at start, so a change takes effect on the next start.
   """
-  return DRIVER_MONITOR_SETTINGS(night_star_timing=params.get_bool("DmSilentMode"))
+  # get_bool() reads an unset key as False and ignores the "1" default in params_keys.h; manager writes defaults on a
+  # device, but anything that starts dmonitoringd without it (process replay, tests) must still get the 24-hour timing.
+  try:
+    value = params.get("DmSilentMode", return_default=True)
+  except Exception:
+    value = None
+  return DRIVER_MONITOR_SETTINGS(night_star_timing=value is not False)
 
 
 class DriverPose:

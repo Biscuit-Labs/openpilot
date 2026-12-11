@@ -407,7 +407,7 @@ def test_testing_mode_selects_the_monitoring_timing():
     def __init__(self, testing):
       self.testing = testing
 
-    def get_bool(self, key):
+    def get(self, key, return_default=False):
       assert key == "DmSilentMode"
       return self.testing
 
@@ -420,3 +420,18 @@ def test_testing_mode_selects_the_monitoring_timing():
   assert night._VISION_POLICY_ALERT_3_TIMEOUT == night._WHEELTOUCH_POLICY_ALERT_3_TIMEOUT == 86400.
   assert night._MAX_ALERT_3 == night._MAX_NO_RESPONSE == 86400
   assert night._LOCKOUT_TIMES == [int(86400 / DT_DMON)]
+
+
+def test_testing_mode_unset_still_selects_the_24h_timing(tmp_path):
+  # get_bool() would read an unset DmSilentMode as False; process replay and tests start dmonitoringd without manager,
+  # which is what writes the "1" default on a device.
+  from openpilot.common.params import Params
+  unset = monitoring_settings_for(Params(str(tmp_path)))
+  assert unset._VISION_POLICY_ALERT_3_TIMEOUT == 86400.
+  assert monitoring_settings_for(OldParamsLibrary())._VISION_POLICY_ALERT_3_TIMEOUT == 86400.
+
+
+class OldParamsLibrary:
+  """A params library that predates the key."""
+  def get(self, key, return_default=False):
+    raise KeyError(key)

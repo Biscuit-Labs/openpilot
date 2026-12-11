@@ -124,6 +124,7 @@ def _dedup_radar(tracks, camera, probability=0.99):
       point.deprecated.measured = True
     source_tick(sm, tick, rr, speed=20.0, probability=probability, distances=camera)
     radar.update(sm, sm['radarTracks'])
+  assert radar.radar_state is not None
   return radar.radar_state.leadOne, radar.radar_state.leadTwo
 
 

@@ -23,7 +23,7 @@ def lane_color(style: dict, adjacent: bool, default: rl.Color, probability: floa
 
 
 def draw_lane_outline(points, color: rl.Color, thickness: float = 3.0) -> None:
-  """One camera-view lane line as an outline in its own colour and fade (speed control on, steering off)."""
+  """One camera-view lane line as an outline in its own color and fade (speed control on, steering off)."""
   if color.a == 0 or len(points) < 2:
     return
   ring = [rl.Vector2(float(x), float(y)) for x, y in points]

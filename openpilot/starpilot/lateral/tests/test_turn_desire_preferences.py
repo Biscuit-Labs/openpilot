@@ -37,7 +37,8 @@ def test_turn_desires_roundtrip_and_older_documents_keep_them_off():
   assert default["version"] == DOCUMENT_VERSION and "turnDesires" not in default and default["turnSignalGuidance"] is True
   assert decode(json.dumps(default).encode()) == LaneChangePolicy()
   turned_off = to_value(replace(policy, turn_desires=False))
-  assert turned_off["version"] == DOCUMENT_VERSION and decode(json.dumps(turned_off).encode()).turn_desire_speed_mps == 12 * CV.MPH_TO_MS
+  decoded = decode(json.dumps(turned_off).encode())
+  assert turned_off["version"] == DOCUMENT_VERSION and decoded is not None and decoded.turn_desire_speed_mps == 12 * CV.MPH_TO_MS
   assert not LaneChangePolicy().turn_desires
   assert LaneChangePolicy().turn_desire_speed_mps == 15 * CV.MPH_TO_MS
 
@@ -114,10 +115,12 @@ def test_lane_change_wire_carries_the_turn_desire_and_old_frames_read_none():
   status = LaneChangeStatus("s", 3, 9, 10, 20, 30, Phase.MANUAL_REQUIRED, Direction.NONE, False, True, Direction.LEFT)
   assert decode(encode(status)) == status
   old = LaneChangeStatus("s", 3, 9, 10, 20, 30, Phase.MANUAL_REQUIRED, Direction.RIGHT, False, True)
-  assert decode(encode(old)).turn_direction == Direction.NONE
+  decoded = decode(encode(old))
+  assert decoded is not None and decoded.turn_direction == Direction.NONE
 
 
 def test_turn_desire_speed_takes_sunnypilots_range():
   for mph in (5, 12, 15, 20):
     raw = json.dumps(to_value(replace(LaneChangePolicy(), turn_desires=True, turn_desire_speed_mps=mph * CV.MPH_TO_MS))).encode()
-    assert decode(raw).turn_desire_speed_mps == mph * CV.MPH_TO_MS
+    decoded = decode(raw)
+    assert decoded is not None and decoded.turn_desire_speed_mps == mph * CV.MPH_TO_MS

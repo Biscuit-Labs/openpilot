@@ -345,7 +345,7 @@ def test_route_turn_wins_over_a_forced_turn(sm):
   sm.logMonoTime['longitudinalPlan'] = NOW
   sm.valid['longitudinalPlan'] = sm.alive['longitudinalPlan'] = True
   owner = TurnIntent()
-  owner.guidance, owner.steering_capable = NS(sample=lambda *args, **kwargs: True), True  # Automatic Turn Initiation on
+  owner.guidance, owner.steering_capable = NS(sample=lambda *args, **kwargs: True), True  # ty: ignore[invalid-assignment]  # ATI on (test double)
   assert owner.select(sm, NOW, log.Desire.none, supported=True, model_stop=False,
                       forced_turn_speed_mps=15 * CV.MPH_TO_MS) == log.Desire.turnRight
   assert not owner.forced_active

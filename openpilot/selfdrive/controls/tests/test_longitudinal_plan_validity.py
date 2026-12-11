@@ -95,9 +95,11 @@ class LongitudinalPlanValidityTest(unittest.TestCase):
     planner = LongitudinalPlanner(cp)
     sources, published = Sources(), Capture()
     planner.publish(sources, published)  # before any update(): nothing computed yet
+    assert published.companion is not None
     self.assertFalse(published.companion.starpilotLongitudinalPlan.plannerCruiseSpeedValid)
     planner.planner_cruise_speed, planner.planner_cruise_speed_valid = 12.5, True  # what update() assigns after the last v_cruise
     planner.publish(sources, published)
+    assert published.companion is not None
     hold = published.companion.starpilotLongitudinalPlan
     self.assertTrue(hold.plannerCruiseSpeedValid)
     self.assertAlmostEqual(hold.plannerCruiseSpeed, 12.5)

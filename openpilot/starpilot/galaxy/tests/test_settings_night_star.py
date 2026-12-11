@@ -1,14 +1,11 @@
 """Night Star port: Galaxy settings tests of our own, kept out of test_settings.py (the lint caps a file at 120 KB)."""
 
 from dataclasses import replace
-import unittest
 
 from openpilot.starpilot.galaxy.tests import test_settings as base
 
 
-class NightStarSettingsTest(unittest.TestCase):
-  setUp = base.SettingsGatewayTest.setUp
-  page = base.SettingsGatewayTest.page
+class NightStarSettingsTest(base.SettingsGatewayFixture):
 
   def test_force_turn_desires_is_a_galaxy_setting(self):
     # comma four owners set it here; their device settings don't carry the lane change rows

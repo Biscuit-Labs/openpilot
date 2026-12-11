@@ -2,7 +2,7 @@
 
 import time
 
-from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.ui_state import live_params, ui_state
 from openpilot.starpilot.ui.raylib import rl
 from openpilot.starpilot.ui.presentation import FontRole
 from openpilot.starpilot.ui.starpilot_settings_adapter_large import StarPilotSettingsAdapterLarge
@@ -70,7 +70,7 @@ class SoftwareVersionAdapter(StarPilotSettingsAdapterLarge):
     action = self.taps.tap(now)
     if action == "unlock":
       self.taps.unlocked = True
-      ui_state.params.put_bool(UNLOCK_KEY, True, block=True)
+      live_params(ui_state.params).put_bool(UNLOCK_KEY, True, block=True)
       self._toast = DeveloperToast(tr("You are now a developer!"), now)
     elif action == "already_unlocked":
       self._toast = DeveloperToast(tr("No need, you are already a developer."), now)

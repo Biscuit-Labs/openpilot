@@ -2097,8 +2097,8 @@ class Supervisor:
       syslog_done.set()
       self._note_streamed(session)
       self._record_fix_outcome(session, car_ended)
-      if getattr(session, "hu_feed", None) is not None:
-        session.hu_feed.detach_aa()
+      if (hu_feed := getattr(session, "hu_feed", None)) is not None:
+        hu_feed.detach_aa()
       if session.audio is not None:
         session.audio.close()
       nav = getattr(session, "nav", None)
@@ -2238,14 +2238,14 @@ class Supervisor:
           self.log("nav_status_failed", error=f"{type(error).__name__}: {error}")
           nav.close()
           nav = session.nav = None
-      if session.vendor_channel is not None and getattr(session, "hu_feed", None) is not None:
+      if session.vendor_channel is not None and (hu_feed := getattr(session, "hu_feed", None)) is not None:
         try:
           session.service_vendor()
         except (OSError, TimeoutError):
           raise
         except Exception as error:
           self.log("vendor_tunnel_failed", error=f"{type(error).__name__}: {error}")
-          session.hu_feed.detach_aa()
+          hu_feed.detach_aa()
           session.hu_feed = None
       now = time.monotonic()
       wait_for_frame = True

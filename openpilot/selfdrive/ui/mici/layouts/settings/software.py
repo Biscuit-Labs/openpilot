@@ -70,7 +70,7 @@ class SoftwareInfoLayoutMici(InfoLayoutMici):
     action = self.taps.tap(now)
     if action == "unlock":
       self.taps.unlocked = True
-      ui_state.params.put_bool(UNLOCK_KEY, True, block=True)
+      live_params(ui_state.params).put_bool(UNLOCK_KEY, True, block=True)
       self._toast = DeveloperToast(tr("You are now a developer!"), now)
     elif action == "already_unlocked":
       self._toast = DeveloperToast(tr("No need, you are already a developer."), now)

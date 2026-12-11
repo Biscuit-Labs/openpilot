@@ -179,7 +179,8 @@ class TestGlobalFeaturePresentation(unittest.TestCase):
     def blendful_row():
       return next(row for row in owner.snapshot('lane', parked=True, system_long=True, lateral_context=True, metric=False).rows
                   if row.key == "Blendful")
-    with mock.patch("openpilot.starpilot.models.manager.preferences", return_value={"small": "rdf43", "big": ""}):
+    from openpilot.starpilot.models.catalog import DEFAULT_SMALL  # 7.1.0's built-in model (ch3; Testing's was rdf43)
+    with mock.patch("openpilot.starpilot.models.manager.preferences", return_value={"small": DEFAULT_SMALL, "big": ""}):
       self.assertFalse(blendful_row().available)
     with mock.patch("openpilot.starpilot.models.manager.preferences", return_value={"small": "custom-small", "big": ""}):
       self.assertTrue(blendful_row().available)

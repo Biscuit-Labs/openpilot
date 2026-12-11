@@ -22,6 +22,15 @@ def lane_color(style: dict, adjacent: bool, default: rl.Color, probability: floa
   return rl.Color(red, green, blue, int(max(0.0, min(0.7, probability)) * alpha))
 
 
+def draw_lane_outline(points, color: rl.Color, thickness: float = 3.0) -> None:
+  """One camera-view lane line as an outline in its own colour and fade (speed control on, steering off)."""
+  if color.a == 0 or len(points) < 2:
+    return
+  ring = [rl.Vector2(float(x), float(y)) for x, y in points]
+  for a, b in zip(ring, ring[1:] + ring[:1], strict=True):
+    rl.draw_line_ex(a, b, thickness, color)
+
+
 def _rgba(color: str) -> tuple[int, ...]:
   return tuple(int(color[index:index + 2], 16) for index in (1, 3, 5, 7))
 

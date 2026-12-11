@@ -5,7 +5,8 @@ from opendbc.car.structs import car
 from openpilot.common.params import Params
 from openpilot.starpilot.ui.path_markers import PathMarkers, valid_lead_numbers
 from openpilot.starpilot.ui.rainbow_path import RainbowPath
-from openpilot.starpilot.ui.road_colors import lane_color, path_mode, solid_gradient
+from openpilot.starpilot.ui.long_state import lanes_hollow
+from openpilot.starpilot.ui.road_colors import draw_lane_outline, lane_color, path_mode, solid_gradient
 from openpilot.starpilot.ui.onroad_customization import ROAD_COLORS
 from openpilot.starpilot.lateral.lane_feedback import BLUE, direction as lane_centering_direction
 from openpilot.starpilot.ui.blendful_renderer import BlendfulRenderer
@@ -320,6 +321,8 @@ class ModelRenderer(PathMarkers, ModelGeometry, Widget):
     if not getattr(self, '_paint', True):
       return
 
+    # speed control on with steering off (openpilot long, stock cruise or ICBM): outlines instead of filled lines
+    hollow = lanes_hollow(ui_state.sm, getattr(ui_state, "CP", None))
     for i, lane_line in enumerate(self._lane_lines):
       if lane_line.projected_points.size == 0:
         continue
@@ -328,7 +331,10 @@ class ModelRenderer(PathMarkers, ModelGeometry, Widget):
       if (i == 1 and self._lane_centering_direction < 0) or (i == 2 and self._lane_centering_direction > 0):
         color = rl.Color(*BLUE, int(np.clip(self._lane_line_probs[i], 0.0, 0.7) * 255))
       points = lane_line.projected_points
-      draw_polygon(self._rect, points if offset is None else points + offset, color)
+      if hollow:
+        draw_lane_outline(points if offset is None else points + offset, color)
+      else:
+        draw_polygon(self._rect, points if offset is None else points + offset, color)
 
     for i, road_edge in enumerate(self._road_edges):
       if road_edge.projected_points.size == 0:

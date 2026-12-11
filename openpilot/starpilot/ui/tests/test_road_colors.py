@@ -330,3 +330,30 @@ def test_turn_by_turn_auto_hide_is_saved_only_when_on():
   document['navAutoHide'] = 'true'
   with pytest.raises(ValueError):
     validate_document(document)
+
+
+def test_mici_lane_lines_are_outlines_with_speed_control_only(monkeypatch):
+  from openpilot.starpilot.ui.long_state import lanes_hollow
+  cp = NS(openpilotLongitudinalControl=False)
+  sm = lambda lat, lon, cruise: {'carControl': NS(latActive=lat, longActive=lon), 'carState': NS(cruiseState=NS(enabled=cruise))}
+  assert lanes_hollow(sm(False, False, True), cp)        # stock cruise / ICBM, steering off
+  assert lanes_hollow(sm(False, True, False), NS(openpilotLongitudinalControl=True))
+  assert not lanes_hollow(sm(True, False, True), cp)     # steering on: filled
+  assert not lanes_hollow(sm(False, False, False), cp)   # nothing on: filled (7.1.0's grey)
+  assert not lanes_hollow({}, cp)
+
+  renderer = compact.ModelRenderer.__new__(compact.ModelRenderer)
+  renderer._rect = rl.Rectangle(0, 0, 476, 240)
+  renderer._lane_lines = [NS(projected_points=np.array([[0, 0], [5, 0], [0, 5]])) for _ in range(4)]
+  renderer._road_edges = []
+  renderer._lane_line_probs = [.3, .6, .7, .4]
+  renderer.road_style = {}
+  renderer._visual_status = lambda: UIStatus.DISENGAGED
+  renderer._torque_filter = NS(x=0.)
+  with patch.object(compact, 'lane_centering_direction', return_value=0), patch.object(compact, 'lanes_hollow', return_value=True), \
+       patch.object(compact, 'draw_polygon') as fill, patch.object(compact, 'draw_lane_outline') as outline:
+    renderer._draw_lane_lines()
+  assert fill.call_count == 0 and outline.call_count == 4
+  # the outline keeps 7.1.0's colour and model-confidence fade
+  assert [call.args[1].a for call in outline.call_args_list] == [renderer._get_ll_color(p, i in (1, 2), i in (0, 1)).a
+                                                                 for i, p in enumerate(renderer._lane_line_probs)]

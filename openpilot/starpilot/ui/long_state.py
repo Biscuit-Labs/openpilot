@@ -34,3 +34,14 @@ def max_box_mode(icbm_holds: bool, engaged: bool, sign_visible: bool, recently_c
   if not icbm_holds:
     return "box" if recently_changed else "hidden"
   return "folded" if sign_visible and not recently_changed else "box"
+
+
+def lanes_hollow(sm, CP) -> bool:
+  """Lane lines drawn as outlines: speed control on (openpilot long, stock cruise or ICBM) with steering off."""
+  try:
+    cc, cs = sm['carControl'], sm['carState']
+    if cc.latActive:
+      return False
+    return bool(cc.longActive or (cs.cruiseState.enabled and not CP.openpilotLongitudinalControl))
+  except (AttributeError, KeyError, TypeError):
+    return False

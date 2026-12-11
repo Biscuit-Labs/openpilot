@@ -9,9 +9,13 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class ChannelConfigurationTest(unittest.TestCase):
   def test_old_and_new_channels_keep_ci_and_published_receipt_gate(self):
-    for name in ('tests.yaml', 'safety.yaml', 'docs.yaml', 'flm-offroad.yaml', 'galaxy-phone-bridge.yaml'):
+    # This fork's tests, safety and docs push runs are on master, Domathon and the one direct-push branch; its other
+    # branches only change through pull requests, which run these workflows already.
+    channels = dict.fromkeys(('flm-offroad.yaml', 'galaxy-phone-bridge.yaml'), ('StarPilot', 'Dom', 'stable', 'testing', 'dev'))
+    channels.update(dict.fromkeys(('tests.yaml', 'safety.yaml', 'docs.yaml'), ('master', 'Domathon', 'night-star7-vfn-personal-DONOTFLASH')))
+    for name, branches in channels.items():
       source = (ROOT / '.github/workflows' / name).read_text().split('pull_request:', 1)[0]
-      for branch in ('StarPilot', 'Dom', 'stable', 'testing', 'dev'):
+      for branch in branches:
         with self.subTest(workflow=name, branch=branch):
           self.assertRegex(source, rf'\b{branch}\b')
     tests = (ROOT / '.github/workflows/tests.yaml').read_text()

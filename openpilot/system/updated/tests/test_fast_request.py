@@ -4,6 +4,7 @@ import threading
 import time
 import sys
 from types import ModuleType
+from typing import Any
 import unittest
 from unittest import mock
 from unittest.mock import Mock, patch
@@ -26,7 +27,7 @@ class TestFastRequest(unittest.TestCase):
     self.updated.STAGING_ROOT = str(root / 'staging')
     self.updated.OVERLAY_INIT = root / 'overlay'
     self.params = Mock()
-    self.values = {'InstallDate': '2026-10-03', 'UpdateFailedCount': 2}
+    self.values: dict[str, Any] = {'InstallDate': '2026-10-03', 'UpdateFailedCount': 2}
     self.writes = []
     self.params.get.side_effect = lambda key, **kwargs: self.values.get(key)
     self.params.get_bool.side_effect = lambda key: bool(self.values.get(key, False))
@@ -129,6 +130,92 @@ class TestFastRequest(unittest.TestCase):
     self.assertEqual(self.values['LastUpdateException'], 'Tracked source has local changes')
     self.assertNotIn('DoReboot', self.values)
     self.assertNotIn('LastUpdateTime', self.values)
+
+  def test_refused_fast_update_is_reported_but_not_counted(self):
+    self.updater.fast_update.side_effect = self.updated.FastUpdateIncompatible('Update requires a different operating system')
+    self.run_cycle()
+    self.assertEqual(self.values['UpdaterState'], 'idle')
+    self.assertEqual(self.values['UpdateFailedCount'], 2)  # unchanged from before the request
+    self.assertIn('operating system', str(self.values['LastUpdateException']))
+    self.assertNotIn('DoReboot', self.values)
+
+  def test_each_pass_starts_from_the_stored_failure_count(self):
+    self.updater.fast_update.side_effect = RuntimeError('Tracked source has local changes')
+    def between_passes(_seconds):
+      if self.helper.sleep.call_count > 1:
+        raise StopLoop
+      self.values['UpdateFailedCount'] = 0  # a CHECK succeeded meanwhile
+      self.helper._control_request('fast', branch='SecretGoodStarPilot', commit='a' * 40)
+    self.helper.sleep = Mock(side_effect=between_passes)
+    with self.assertRaises(StopLoop):
+      self.updated.main()
+    self.assertEqual(self.updater.fast_update.call_count, 2)
+    self.assertEqual([value for key, value in self.writes if key == 'UpdateFailedCount'], [3, 1])
+
+  def test_successful_check_clears_the_failure_count(self):
+    module = load_updater()
+    updater = module.Updater()
+    updater.params = self.params
+    updater.wake_automatic = None
+    for failure in (True, False):
+      with self.subTest(failure=failure):
+        self.values['UpdateFailedCount'] = 82
+        updater.check_for_update = Mock(side_effect=RuntimeError('Could not resolve host: github.com') if failure else None)
+        updater._pending_check = ('SecretGoodStarPilot', None, True)
+        updater._run_checks()
+        self.assertEqual(self.values['UpdateFailedCount'], 82 if failure else 0)
+
+  def test_unreadable_stored_count_does_not_stop_the_loop(self):
+    self.updater.fast_update.side_effect = RuntimeError('Tracked source has local changes')
+    self.values['UpdateFailedCount'] = 'garbage'
+    with patch.object(self.updated, 'stored_failed_count', wraps=self.updated.stored_failed_count) as stored:
+      self.run_cycle()
+    self.assertTrue(stored.called)
+    self.assertIsInstance(self.values['UpdateFailedCount'], int)
+
+  def test_stored_failed_count_reads_or_falls_back(self):
+    for stored, expected in ((None, 0), (0, 0), (5, 5), (-3, 0), ('7', 7), ('garbage', 4)):
+      with self.subTest(stored=stored):
+        self.values['UpdateFailedCount'] = stored
+        self.assertEqual(self.updated.stored_failed_count(self.params, 4), expected)
+    self.params.get.side_effect = OSError('params unavailable')
+    self.assertEqual(self.updated.stored_failed_count(self.params, 4), 4)
+
+  def test_check_reset_failures_never_turn_a_good_check_into_an_error(self):
+    module = load_updater()
+    updater = module.Updater()
+    updater.params = self.params
+    updater.wake_automatic = Mock()
+    updater._write_progress = Mock()
+    updater.check_for_update = Mock()
+    put = self.params.put.side_effect
+    def failing_put(key, value, **kwargs):
+      if key == 'UpdateFailedCount':
+        raise OSError('read-only params')
+      put(key, value, **kwargs)
+    self.params.put.side_effect = failing_put
+    updater._pending_check = ('SecretGoodStarPilot', None, False)
+    updater._run_checks()
+    updater._write_progress.assert_not_called()  # no 'error' check state
+
+  def test_check_that_never_reached_the_source_keeps_the_count(self):
+    module = load_updater()
+    updater = module.Updater()
+    updater.params = self.params
+    updater.wake_automatic = None
+    updater.check_for_update = Mock()
+    updater.get_commit_hash = Mock(return_value='b' * 40)
+    self.values['UpdateFailedCount'] = 5
+    updater._pending_check = ('SecretGoodStarPilot', 'a' * 40, True)  # installed revision changed meanwhile
+    updater._run_checks()
+    updater.check_for_update.assert_not_called()
+    self.assertEqual(self.values['UpdateFailedCount'], 5)
+    for download_after in (False, True):  # Galaxy's version listing (False) and the CHECK button (True)
+      with self.subTest(download_after=download_after):
+        self.values['UpdateFailedCount'] = 5
+        updater._pending_check = ('SecretGoodStarPilot', None, download_after)
+        updater._run_checks()
+        self.assertEqual(self.values['UpdateFailedCount'], 0)
 
   def test_long_failure_remains_readable_by_galaxy(self):
     self.updater.fast_update.side_effect = RuntimeError('download failed: ' + 'é' * 5000)

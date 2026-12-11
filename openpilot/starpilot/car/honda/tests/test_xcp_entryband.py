@@ -5,8 +5,6 @@ of the XCP range, so the next frame re-qualifies and the farther XCP range keeps
 from collections import deque
 from types import SimpleNamespace
 
-import pytest
-
 from opendbc.car.honda.bosch_a_radar import BOSCH_A_FREQ_HZ
 from openpilot.starpilot.car.honda import radar as R
 from openpilot.starpilot.car.honda.radar import BoschALeadPolicy

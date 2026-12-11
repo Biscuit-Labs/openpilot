@@ -3,6 +3,8 @@ vision-corroborated bridge over a camera-list dropout. Driven directly on XcpRan
 import pytest
 
 import openpilot.starpilot.car.honda.radar as radar_mod
+from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.controls.radard import KalmanParams
 from openpilot.starpilot.car.honda.radar import (XCP_RANGE_BLEND_FRAMES, Track, XcpRangeAuthority, xcp_bridge_target_ok)
 
 V_EGO = 15.0
@@ -14,10 +16,7 @@ def _no_source_dwell(monkeypatch):
   monkeypatch.setattr(radar_mod, 'LEAD_STAB_DWELL', False)
 
 
-class KalmanParams:
-  A = [[1.0, 0.05], [0.0, 1.0]]
-  C = [1.0, 0.0]
-  K = [[0.1988689], [0.28555364]]
+KALMAN_PARAMS = KalmanParams(DT_MDL)
 
 
 def lead(d, *, radar, tid=7, y=0.1, v=-2.0, a=-0.5):
@@ -26,7 +25,7 @@ def lead(d, *, radar, tid=7, y=0.1, v=-2.0, a=-0.5):
 
 
 def xcp_track(d=40.0):
-  t = Track(7, V_EGO - 2.0, KalmanParams)
+  t = Track(7, V_EGO - 2.0, KALMAN_PARAMS)
   t.update(d, 0.1, -2.0, V_EGO - 2.0, True, True)
   t.xcp_active, t.xcp_slot_key, t.xcp_kin_sig, t.xcp_last_kin_ts_ns = True, (3, 611), ((3, 611), 1), 1_000_000_000
   t.xcp_var_kf.reset(V_EGO - 2.0, -0.5)
@@ -57,7 +56,7 @@ def test_same_source_and_first_lead_are_not_blended():
 
 def test_camera_to_vision_handoff_is_gradual():
   xr = XcpRangeAuthority()
-  tracks = {7: Track(7, 13.0, KalmanParams)}
+  tracks = {7: Track(7, 13.0, KALMAN_PARAMS)}
   run(xr, [lead(40.0, radar=True), {'present': False}], tracks, None)
   out = [run(xr, [lead(46.0 + 0.05 * k, radar=False), {'present': False}], tracks, None)[0]['dRel'] for k in range(XCP_RANGE_BLEND_FRAMES + 1)]
   assert out[0] == pytest.approx(40.0 + (46.0 - 40.0) * 0.1)
@@ -123,14 +122,14 @@ def test_bridge_ends_when_xcp_is_lost_or_camera_returns():
 
 
 def test_track_range_history_stays_on_camera_series():
-  t = Track(1, 10.0, KalmanParams)
+  t = Track(1, 10.0, KALMAN_PARAMS)
   t.update(52.0, 0.0, -1.0, 10.0, True, True, hist_d_rel=50.0)
   assert t.dRel == 52.0 and list(t.range_history) == [50.0]
 
 
 def _handoff(d_new, n=XCP_RANGE_BLEND_FRAMES + 1):
   xr = XcpRangeAuthority()
-  tracks = {7: Track(7, 13.0, KalmanParams)}
+  tracks = {7: Track(7, 13.0, KALMAN_PARAMS)}
   run(xr, [lead(40.0, radar=True), {'present': False}], tracks, None)
   return [run(xr, [lead(d_new, radar=False), {'present': False}], tracks, None)[0]['dRel'] for _ in range(n)]
 
@@ -219,7 +218,7 @@ def test_guard_authority_off_does_nothing(monkeypatch):
 
 def test_guard_not_active_for_camera_or_vision_lead():
   xr = XcpRangeAuthority()
-  tracks = {7: Track(7, 13.0, KalmanParams)}  # no xcp_active: camera-sourced lead
+  tracks = {7: Track(7, 13.0, KALMAN_PARAMS)}  # no xcp_active: camera-sourced lead
   out = xr.apply([lead(10.2, radar=True), {'present': False}], tracks, None, V_EGO, [_ModelLead(5.0), _ModelLead(0, prob=0)], V_EGO)
   assert out[0]['dRel'] == pytest.approx(10.2) and not xr.guard[0]
 

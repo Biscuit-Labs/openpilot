@@ -179,29 +179,29 @@ XCP_TRAILER_OFFSET_M = 434.0 / 128.0
 #     (measured, not ghost, kin age, age, |dy| to the last published yRel, in lane) AND the vision lead's dRel agrees with the XCP dRel within
 #     max(XCP_BRIDGE_VISION_ABS_M, XCP_BRIDGE_VISION_FRAC * dRel): keep publishing a radar lead from XCP (yRel from XCP). The XCP Doppler KF
 #     state is carried over, never reseeded from the bank (C-015). Without vision agreement nothing new happens; XCP never creates a lead.
-XCP_RANGE_AUTHORITY = True
+XCP_RANGE_AUTHORITY: bool = True
 XCP_RANGE_BLEND_FRAMES = 10
 #   XCP_BLEND_SKIP_NEARER (replay-only variant, default False = the blend above unchanged): a handoff whose new source reads NEARER than the
 #     currently published dRel by more than XCP_BLEND_SKIP_MARGIN_M jumps to the new source at once (the blend would delay the planner seeing
 #     the closer lead by up to 0.5 s); farther or near-equal handoffs keep the blend.
-XCP_BLEND_SKIP_NEARER = False
+XCP_BLEND_SKIP_NEARER: bool = False
 XCP_BLEND_SKIP_MARGIN_M = 0.5
 #   XCP_LOWSPEED_NEARER (replay only): behind a slow/stopped lead whose dRel is XCP's, publish min(XCP dRel, vision dRel). Replay of route A (CR-V)
 #     stopped leads: XCP read 5-10 m FARTHER than vision at 4-11 m (one episode frozen at 10.2 m for 24 s); route B (Civic) XCP reads ~1.4 m nearer.
 #     Holds when the lead is XCP-sourced, a vision lead has prob > XCP_LOWSPEED_PROB_MIN, the lead's absolute speed (vision, else XCP) is below
 #     XCP_LOWSPEED_VLEAD and min(XCP, vision) dRel < XCP_LOWSPEED_MAX_D. Only dRel changes, and never beyond what the authority alone would publish
 #     (a bound, D-041/D-042). Entering/leaving the guard is a source change, so it goes through the same XCP_RANGE_BLEND_FRAMES blend.
-XCP_LOWSPEED_NEARER = True
+XCP_LOWSPEED_NEARER: bool = True
 XCP_LOWSPEED_VLEAD = 1.5      # m/s, tunable
 XCP_LOWSPEED_MAX_D = 25.0     # m, tunable
 XCP_LOWSPEED_PROB_MIN = 0.5
-#   Lead-stability combo (replay evidence only, all default True; each independent and can be set False for the prior behaviour; replay --fix combo turns them all on together
+#   Lead-stability combo (replay evidence only, all default True; each independent, False = prior behaviour; replay --fix combo turns them all on together
 #   with the guard). None of them deletes or coasts a point (D-041/D-042): hysteresis and the dwell only change WHEN a source switch happens,
 #   the stop bound is min-only on dRel.
-LEAD_STAB_BLEND_RESET = True   # lead absent: reset all blend state (n, start_d, src), not just src, so a new lead starts fresh
-LEAD_STAB_VISION_HYST = True   # relaxed vision<->preferred-track lateral gate: a track already published keeps its match to threshold + margin
+LEAD_STAB_BLEND_RESET: bool = True   # lead absent: reset all blend state (n, start_d, src), not just src, so a new lead starts fresh
+LEAD_STAB_VISION_HYST: bool = True   # relaxed vision<->preferred-track lateral gate: a track already published keeps its match to threshold + margin
 LEAD_STAB_VISION_HYST_M = 0.5
-LEAD_STAB_XCP_HYST = True      # XCP qualify: an already locked target uses the exit thresholds below
+LEAD_STAB_XCP_HYST: bool = True      # XCP qualify: an already locked target uses the exit thresholds below
 LEAD_STAB_XCP_DD_EXIT_ABS_M = 3.5
 LEAD_STAB_XCP_DD_EXIT_FRAC = 0.18
 LEAD_STAB_XCP_HYST_NEAR_RELEASE_M = 5.0  # no exit hysteresis when the camera point (or the vision lead) is this much nearer than XCP (never hold a farther XCP)
@@ -215,11 +215,11 @@ LEAD_STAB_XCP_DY_EXIT_ADD_M = 0.5
 # re-qualifies on the next frames through the normal entry band (max(2.5, 0.12*pd) scale-alias / max(2.5, 0.08*pd)), so the release did nothing and the farther
 # XCP range kept publishing. With this flag a released target is refused re-entry while the instantaneous near-release condition still holds for it.
 # D-041/D-042: refusing a farther XCP target hands the point to the nearer camera/vision source; it publishes a bound, it never drops the point or coasts.
-LEAD_STAB_XCP_RELEASED_NO_REENTRY = True
-LEAD_STAB_DWELL = True         # leadOne source change (vision/camera/xcp) takes effect after DWELL_FRAMES consecutive wins ...
+LEAD_STAB_XCP_RELEASED_NO_REENTRY: bool = True
+LEAD_STAB_DWELL: bool = True         # leadOne source change (vision/camera/xcp) takes effect after DWELL_FRAMES consecutive wins ...
 LEAD_STAB_DWELL_FRAMES = 3
 LEAD_STAB_DWELL_NEARER_M = 2.0  # ... unless the new source's dRel is nearer than the published one by more than this
-LEAD_STAB_STOP_BOUND = True    # rule R2: stopped behind a vision-confirmed lead, dRel never farther than stable vision x - RADAR_TO_CAMERA
+LEAD_STAB_STOP_BOUND: bool = True    # rule R2: stopped behind a vision-confirmed lead, dRel never farther than stable vision x - RADAR_TO_CAMERA
 LEAD_STAB_STOP_V_EGO = 1.0
 LEAD_STAB_STOP_PROB = 0.8
 LEAD_STAB_STOP_DY_M = 1.5
@@ -521,7 +521,8 @@ def post_standstill_radar_lead_is_urgent(lead: dict[str, Any]) -> bool:
 
 
 def track_matches_vision(
-  track: Track, lead: capnp._DynamicStructReader, v_ego: float, *, dist_scale: float, dist_floor: float, vel_limit: float, y_std_scale: float, y_floor: float, y_extra: float = 0.0
+  track: Track, lead: capnp._DynamicStructReader, v_ego: float, *, dist_scale: float, dist_floor: float, vel_limit: float, y_std_scale: float,
+  y_floor: float, y_extra: float = 0.0
 ) -> bool:
   offset_vision_dist = lead.x[0] - RADAR_TO_CAMERA
   dist_sane = abs(track.dRel - offset_vision_dist) < max(abs(offset_vision_dist) * dist_scale, dist_floor)
@@ -730,7 +731,8 @@ class XcpRangeAuthority:
     if br is None:  # carry the camera-list lead's XCP KF over; never reseed it from the bank (C-015)
       kf = _XcpDopplerKF(mem['kf'][0], mem['kf'][1])
       kf.p00, kf.p01, kf.p11 = mem['kf'][2:]
-      br = self.bridge[index] = {'kf': kf, 'sig': mem['sig'], 'ts': int(mem['ts'])}
+      new_br: dict[str, Any] = {'kf': kf, 'sig': mem['sig'], 'ts': int(mem['ts'])}
+      br = self.bridge[index] = new_br
     v_lead = xv + v_ego
     kin_chg, kin_poll = _parse_ns_int(t.get('kin_changed_ns')), _parse_ns_int(t.get('kin_updated_ns'))
     sig = (mem['slot'], kin_chg) if kin_chg > 0 else (mem['slot'], t.get('dRel_m'), t.get('vRel_mps'), t.get('ax_mps2'))
@@ -1320,7 +1322,7 @@ class BoschALeadPolicy:
           cond = False
         if _xcp_release_persist(tr, cond, now_ns):
           release_ids.add(ident)
-          if LEAD_STAB_XCP_RELEASED_NO_REENTRY:
+          if LEAD_STAB_XCP_RELEASED_NO_REENTRY and refuse_keys is not None:
             tr.xcp_released_key = tr.xcp_slot_key
             refuse_keys[ident] = tr.xcp_slot_key
     matches = (

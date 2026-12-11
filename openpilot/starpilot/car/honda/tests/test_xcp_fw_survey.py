@@ -365,3 +365,83 @@ def test_run_xcpd_invokes_survey_for_unknown_fw(monkeypatch, tmp_path):
   # Every 0xF4 read stayed strictly inside application flash (no SRAM Array B reads)
   for _a, pkt, _b in sender.sent:
     validate_survey_cto(pkt)
+
+
+class _DeadRegionResponder(_SurveyResponder):
+  """Silently drops SHORT_UPLOADs that overlap [lo, hi), like a radar with an unreadable flash region."""
+
+  def __init__(self, banner: bytes, flash_pages: dict[int, bytes], dead: tuple[int, int]) -> None:
+    super().__init__(banner, flash_pages)
+    self.dead = dead
+
+  def send(self, addr: int, data: bytes, bus: int) -> bool:
+    pkt = bytes(data)
+    if pkt[0] == 0xF4:
+      mem_addr = int.from_bytes(pkt[4:8], "big")
+      if mem_addr < self.dead[1] and mem_addr + pkt[1] > self.dead[0]:
+        self.sent.append((addr, pkt, bus))
+        return True  # no reply -> survey times out on this chunk
+    return super().send(addr, data, bus)
+
+
+def test_survey_midpage_failure_abandons_page_and_records_later_page(monkeypatch, tmp_path):
+  events: list[tuple[str, dict]] = []
+  monkeypatch.setattr(survey_mod.cloudlog, "event", lambda name, **kw: events.append((name, kw)))
+
+  blob = bytes(_make_fake_flash_window(array_b_base=0x40034FA0, total_size=5456, anchor_off=0x0900))
+  banner = (b"\xd5\x7f\xfe{SYSB_PLUS_HONDA_MY18_ACCORD_A199_DEAD").ljust(BANNER_LEN, b"\x00")
+  sender = _DeadRegionResponder(banner, {0xA8000: blob[:PAGE_SIZE]}, dead=(0xA7B80, 0xA7C00))
+  out = tmp_path / "backup.json"
+
+  with car.CarParams.from_bytes(_make_cp_bytes(fp="HONDA_ACCORD", radar_fw="36802-TVA-A199")) as cp:
+    sv = XcpFwSurvey(
+      cp, sender=sender, sender_lock_path=None, pages_to_scan=(0xA7000, 0xA8000), survey_out_path=out
+    )
+    t = 1_000_000_000
+    sv.arm_tx(t)
+    t += 600_000_000
+    for _ in range(20000):
+      can_in = list(sender.can_queue)
+      sender.can_queue.clear()
+      sv.step_io(can_in, t, v_ego=0.0, standstill=True)
+      t += 15_000_000
+      if sv.done:
+        break
+
+    assert sv.done
+    assert sv.status_reason == "complete"  # 0xA8000 alone yielded the anchor; failed page did not abort the run
+    assert sv._failed_pages == [0xA7000]
+    assert 0xA8000 in sv._pages and 0xA7000 not in sv._pages
+    assert sv._cur_page is None and not sv._cur_page_buf
+    saved = json.loads(out.read_text())
+    assert saved["failed_pages"] == ["0xa7000"]
+    assert [p["page_addr"] for p in saved["pages"]] == ["0xa8000"]
+    done = [kw for n, kw in events if n == "xcp_fw_survey_done"]
+    assert done and done[-1]["failed_pages"] == ["0xa7000"]
+    sv.close()
+
+
+def test_survey_all_pages_unreadable_finalizes_partial_not_abort(monkeypatch, tmp_path):
+  monkeypatch.setattr(survey_mod.cloudlog, "event", lambda name, **kw: None)
+  banner = (b"\xd5\x7f\xfe{SYSB_PLUS_HONDA_MY18_ACCORD_A199_DEAD").ljust(BANNER_LEN, b"\x00")
+  sender = _DeadRegionResponder(banner, {}, dead=(0xA7000, 0xA9000))
+  out = tmp_path / "backup.json"
+  with car.CarParams.from_bytes(_make_cp_bytes(fp="HONDA_ACCORD", radar_fw="36802-TVA-A199")) as cp:
+    sv = XcpFwSurvey(
+      cp, sender=sender, sender_lock_path=None, pages_to_scan=(0xA7000, 0xA8000), survey_out_path=out
+    )
+    t = 1_000_000_000
+    sv.arm_tx(t)
+    t += 600_000_000
+    for _ in range(20000):
+      can_in = list(sender.can_queue)
+      sender.can_queue.clear()
+      sv.step_io(can_in, t, v_ego=0.0, standstill=True)
+      t += 15_000_000
+      if sv.done:
+        break
+    assert sv.done and sv.status_reason == "complete_partial"
+    assert sv._failed_pages == [0xA7000, 0xA8000]
+    saved = json.loads(out.read_text())
+    assert saved["status"] == "complete_partial" and saved["pages"] == [] and saved["banner_sha256"]
+    sv.close()

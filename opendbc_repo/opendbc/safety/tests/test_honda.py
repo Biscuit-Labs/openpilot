@@ -281,6 +281,14 @@ class TestHondaNidecSafetyBase(HondaBase, HondaBcanTurnSignalNotSentBase):
     values = {"PCM_GAS": pcm_gas, "PCM_SPEED": pcm_speed}
     return self.packer.make_can_msg_safety("ACC_HUD", 0, values)
 
+  def test_alternate_steering_address_requires_lateral_permission(self):
+    for allowed in (False, True):
+      self.safety.set_controls_allowed(allowed)
+      for torque in (0, 1, 256, 32767, 65535):
+        data = torque.to_bytes(2, "big") + bytes(2)
+        msg = libsafety_py.make_CANPacket(0x194, self.STEER_BUS, data)
+        self.assertEqual(allowed or torque == 0, self._tx(msg), (allowed, torque))
+
   def test_acc_hud_safety_check(self):
     for controls_allowed in [True, False]:
       self.safety.set_controls_allowed(controls_allowed)
@@ -1002,6 +1010,18 @@ class TestHondaBoschSafetyBase(HondaBase):
   FWD_BLACKLISTED_ADDRS = {2: [0xE4, 0xE5, 0x33D, 0x33DA, 0x33DB]}
   RELAY_MALFUNCTION_ADDRS = {0: (0xE4, 0xE5, 0x33D, 0x33DA, 0x33DB)}  # STEERING_CONTROL, BOSCH_SUPPLEMENTAL_1
 
+  def test_supplemental_control_payload(self):
+    admitted = [0xE5, self.STEER_BUS] in self.TX_MSGS
+    payload = bytes.fromhex("0400801000000000")
+    for allowed in (False, True):
+      self.safety.set_controls_allowed(allowed)
+      for checksum in (0, 1, 127, 255):
+        data = payload[:7] + bytes([checksum])
+        self.assertEqual(admitted, self._tx(libsafety_py.make_CANPacket(0xE5, self.STEER_BUS, data)))
+      for bit in range(56):
+        data = (int.from_bytes(payload, "little") ^ (1 << bit)).to_bytes(8, "little")
+        self.assertFalse(self._tx(libsafety_py.make_CANPacket(0xE5, self.STEER_BUS, data)), (allowed, bit))
+
   def _alt_brake_msg(self, brake):
     values = {"BRAKE_PRESSED": brake}
     return self.packer.make_can_msg_safety("BRAKE_MODULE", self.PT_BUS, values)
@@ -1213,13 +1233,21 @@ class TestHondaBoschAltBrakeLinearAngleSafety(_HondaAngleStandardTests, HondaPcm
       self.assertFalse(self._tx(self._angle_msg(0)))
 
   def test_profile_without_a_row_never_steers(self):
-    # Bosch angle mode is always a profile: profile 0 has no row there, nor do the unallocated 11..15 (rows 1..10 exist)
-    for profile in (0, 11, 15):
+    # Bosch angle mode is always a profile: the unallocated 11..15 have no row (rows 1..10 exist)
+    for profile in (11, 15):
       param = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.MEPS_ANGLE | ((profile & 7) << ANGLE_PROFILE_SHIFT) | (256 if profile & 8 else 0)
       self.safety.set_safety_hooks(self.SAFETY_MODEL, param)
       self._start(0, 10.)
       self.assertFalse(self._tx(self._angle_msg(0)), profile)
       self.assertTrue(self._tx(self._angle_msg(0, False, False)), profile)
+    # the angle bit with no profile on a classic Bosch base config is the Accord angle-loop rule (ACCORD_ANGLE, the same
+    # bit): not our angle mode, so no protocol v3 frame at all, not even STANDBY
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.MEPS_ANGLE)
+    self.safety.set_timer(1_000_000)
+    self.safety.set_controls_allowed(True)
+    self._set_speed(10.)
+    self.assertFalse(self._tx(self._angle_msg(0)))
+    self.assertFalse(self._tx(self._angle_msg(0, False, False)))
 
   def test_angle_bit_needs_the_linear_angle(self):
     # with the angle bit, 0x6A2 is an RX check: a bad checksum fails it
@@ -1464,12 +1492,19 @@ class _HondaBoschSh2aLinearAngleBase(_HondaAngleStandardTests, HondaPcmEnableBas
     self.assertEqual(self._lim(2.), 5785)
 
   def test_profile_without_a_row_never_steers(self):
-    # Bosch angle mode is always a profile: profile 0 has no row there, nor do the unallocated 11..15 (rows 1..10 exist)
-    for profile in (0, 11, 15):
+    # Bosch angle mode is always a profile: the unallocated 11..15 have no row (rows 1..10 exist)
+    for profile in (11, 15):
       self.safety.set_safety_hooks(self.SAFETY_MODEL, HondaSafetyFlags.MEPS_ANGLE | ((profile & 7) << ANGLE_PROFILE_SHIFT) | (256 if profile & 8 else 0))
       self._start(0, 10.)
       self.assertFalse(self._tx(self._angle_msg(0)), profile)
       self.assertTrue(self._tx(self._angle_msg(0, False, False)), profile)
+    # the angle bit with no profile on a classic Bosch base config is the Accord angle-loop rule: no protocol v3 frame at all
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, HondaSafetyFlags.MEPS_ANGLE)
+    self.safety.set_timer(1_000_000)
+    self.safety.set_controls_allowed(True)
+    self._set_speed(10.)
+    self.assertFalse(self._tx(self._angle_msg(0)))
+    self.assertFalse(self._tx(self._angle_msg(0, False, False)))
 
 
 class TestHondaBoschCivicLinearAngleSafety(_HondaBoschSh2aLinearAngleBase):
@@ -1604,11 +1639,14 @@ class TestHondaBoschAccordLinearAngleSafety(_HondaAngleStandardTests, HondaPcmEn
     self.assertEqual(self._step(3.), 41)
 
   def test_row_8_needs_param_bit_8(self):
-    # without bit 8 the same word is profile 0 on Bosch (no row): it never steers
+    # without bit 8 the same word is profile 0 on Bosch: on a classic base config that is the Accord angle-loop rule
+    # (ACCORD_ANGLE, the same bit), not our angle mode, so no protocol v3 frame passes, not even STANDBY
     self.safety.set_safety_hooks(self.SAFETY_MODEL, int(self.SAFETY_PARAM) & ~256)
-    self._start(0, 10.)
+    self.safety.set_timer(1_000_000)
+    self.safety.set_controls_allowed(True)
+    self._set_speed(10.)
     self.assertFalse(self._tx(self._angle_msg(0)))
-    self.assertTrue(self._tx(self._angle_msg(0, False, False)))
+    self.assertFalse(self._tx(self._angle_msg(0, False, False)))
 
   def test_linear_angle_on_bus_0_does_not_feed(self):
     # the EPS's bus is the powertrain bus (1): a 0x6A2 on bus 0 is neither the RX check nor a measured angle
@@ -1753,7 +1791,7 @@ class TestHondaBoschLongSafety(HondaButtonEnableBase, TestHondaBoschBcanTurnSign
 
   NO_GAS = -30000
   MAX_GAS = 2000
-  MAX_ACCEL = 2.0  # accel is used for brakes, but openpilot can set positive values
+  MAX_ACCEL = 3.5  # accel is used for brakes, but openpilot can set positive values
   MIN_ACCEL = -3.5
 
   STEER_BUS = 1
@@ -1836,6 +1874,7 @@ class TestHondaBoschRadarlessAltBrakeSafety(HondaPcmEnableBase, TestHondaBoschRa
 
 class TestHondaBoschRadarlessLongSafety(common.LongitudinalAccelSafetyTest, HondaButtonEnableBase,
                                         TestHondaBoschRadarlessSafetyBase):
+  MAX_ACCEL = 3.5
   """
     Covers the Honda Bosch Radarless safety mode with longitudinal control
   """

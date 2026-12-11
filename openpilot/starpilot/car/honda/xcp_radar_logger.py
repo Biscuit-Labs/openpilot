@@ -247,6 +247,12 @@ _ARRAY_B_LAYOUT_BY_FW: dict[str, _ArrayBLayout] = {
   "36802-TNY-A030": _ArrayBLayout(
     0x400360FC, 0x4003610C, 16, 22, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
   ),
+  # Odyssey. From a parked flash survey (2026-12-11): ctor anchor 0xaf71e, 3 of 4 flash refs to the base sit
+  # in the ctor, and base+5460 is also referenced (end of the 5464 B bank). Not yet read live on a drive.
+  # Way B values are defaults (probe disabled); on this FW they overlap Array B, so keep the probe off.
+  "36802-THR-A220": _ArrayBLayout(
+    0x4003928C, 0x4003929C, 16, 22, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
+  ),
 }
 _ARRAY_B_LAYOUT_BY_FINGERPRINT = {
   "HONDA_CRV_5G": _CRV_TLA_LAYOUT,

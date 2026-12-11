@@ -136,7 +136,9 @@ class _SurveyResponder:
 
 
 def test_fw_layout_resolution_and_fail_closed_gate():
-  assert len(_ARRAY_B_LAYOUT_BY_FW) == 13
+  assert len(_ARRAY_B_LAYOUT_BY_FW) == 14
+  thr = _ARRAY_B_LAYOUT_BY_FW["36802-THR-A220"]
+  assert (thr.array_b_base, thr.rec0, thr.kin_offset, thr.lat_offset) == (0x4003928C, 0x4003929C, 16, 22)
   tny = _ARRAY_B_LAYOUT_BY_FW["36802-TNY-A030"]
   assert (tny.array_b_base, tny.rec0, tny.kin_offset, tny.lat_offset) == (0x400360FC, 0x4003610C, 16, 22)
   a080 = _ARRAY_B_LAYOUT_BY_FW["36802-TLA-A080"]

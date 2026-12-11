@@ -448,7 +448,7 @@ def test_override_sign_uses_cluster_target_and_restores_normal_sign(profile, vie
 @pytest.mark.parametrize('latest_received', [False, True])
 @pytest.mark.parametrize('offset', [False, True])
 @pytest.mark.parametrize('source,heading', [('map', 'OSM'), ('vision', 'VISION'), ('dashboard', 'DASH'),
-                                             ('mapbox', 'NAV'), ('online', 'SPEED'), ('unknown', 'SPEED')])
+                                             ('mapbox', 'NAV'), ('online', 'NAV'), ('unknown', 'SPEED')])  # online = our Mapbox route limit
 def test_retained_limits_keep_original_source_and_have_no_actions(profile, vienna, latest_received, offset, source, heading, drawing):
   # A retained reading keeps its own source label while SLC is not using an accepted limit.
   current = state(show_slc_offset=offset, longitudinal_active=False)

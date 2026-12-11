@@ -203,7 +203,7 @@ class AppearanceOwner:
                             raw=json.dumps(document, separators=(',', ':')).encode(), expected=raw,
                             authorized=self.parked, temp_prefix='.appearance-')
       return result.committed and result.verified
-    if request.key == 'ReduceMotion':
+    if request.key in DOCUMENT_SWITCHES:  # ReduceMotion and our Radar Point Display
       raw, document = self._motion_source()
       if document is None or request.expected != raw or request.value not in ('Off', 'On'):
         return False

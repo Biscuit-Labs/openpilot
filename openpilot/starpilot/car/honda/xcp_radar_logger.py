@@ -278,9 +278,6 @@ def _resolve_array_b_layout_optional(CP) -> _ArrayBLayout | None:
   return _ARRAY_B_LAYOUT_BY_FINGERPRINT.get(fp)
 
 
-def _resolve_array_b_layout(CP) -> _ArrayBLayout:
-  return _resolve_array_b_layout_optional(CP) or _CIVIC_TBA_LAYOUT
-
 XCP_UI_SHM_PATH = Path("/dev/shm/xcp_radar_points.json") if Path("/dev/shm").is_dir() else None
 XCP_ASSIST_SHM_PATH = Path("/dev/shm/xcp_radar_assist.json") if Path("/dev/shm").is_dir() else None
 _DEFAULT_ASSIST_SHM_PATH = object()

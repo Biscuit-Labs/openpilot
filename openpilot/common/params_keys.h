@@ -276,6 +276,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AggressivePersonalityBoostStrength", {PERSISTENT, FLOAT, "100"}},
     {"StandardPersonalityBoostStrength", {PERSISTENT, FLOAT, "50"}},
     {"RelaxedPersonalityBoostStrength", {PERSISTENT, FLOAT, "0"}},
+    {"ExperimentalEngageSpeedMph", {PERSISTENT, INT, "66"}},
     {"FirmwareQueryDone", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | CLEAR_ON_OFFROAD_TRANSITION, BOOL}},
     {"ForcePowerDown", {PERSISTENT, BOOL}},
     {"GitBranch", {PERSISTENT, STRING}},

@@ -59,9 +59,10 @@ def init_late(card):
 
 
 def refresh(card):
-  from openpilot.selfdrive.car.cruise import read_engage_66, read_set_speed_assist
+  from openpilot.selfdrive.car.cruise import read_engage_66, read_engage_speed_mph, read_set_speed_assist
   card.engage_66 = read_engage_66(card.params)
   card.set_speed_assist = read_set_speed_assist(card.params)
+  card.engage_speed_mph = read_engage_speed_mph(card.params)
 
 
 def slc_cp(card):
@@ -111,7 +112,8 @@ def engage_speed(card) -> dict:
   stock_planner, assist = getattr(card, 'stock_planner', False), getattr(card, 'set_speed_assist', False)
   return {
     'initial_speed': engage_initial_speed(card.initial_cruise_speed, card.experimental_mode, stock_planner,
-                                          getattr(card, 'engage_66', True), assist),
+                                          getattr(card, 'engage_66', True), assist,
+                                          engage_mph=getattr(card, 'engage_speed_mph', 66)),
     'keep_speed': engage_keeps_speed(card.experimental_mode, stock_planner, assist),
   }
 

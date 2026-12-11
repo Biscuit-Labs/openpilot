@@ -95,9 +95,11 @@ DESCRIPTIONS = {
                          'Turning this on turns off Set Speed Assist; the two never run together.'),
   'SetSpeedAssist': ('In Experimental mode, pulls toward your set speed and following distance when the driving model holds back. ' +
                      'The model still makes every slowdown. Turns off Add Extra Boost while on.'),
-  'ExperimentalEngage66Mph': ('With the upstream planner in Experimental mode, engaging sets 66 mph or the current speed if faster. ' +
-                              'Off uses the saved initial cruise speed. ' +
+  'ExperimentalEngage66Mph': ('With the upstream planner in Experimental mode, engaging sets the Experimental engage speed below ' +
+                              '(30-66 mph) or the current speed if faster. Off uses the saved initial cruise speed. ' +
                               'With Set Speed Assist on, engaging sets the current speed instead.'),
+  'ExperimentalEngageSpeedMph': ('The speed a fresh engage sets with the upstream planner in Experimental mode, 30 to 66 mph, ' +
+                                 'or the current speed if faster. Used when Engage at set speed in Experimental is on.'),
   'FasterLeadTakeoff': ('Improves launches from a stop and responds sooner when a lead starts moving. ' +
                         'Selected acceleration profiles, stop detection and vehicle limits still apply.'),
   'CustomPersonalities': 'Uses your following-time and jerk settings for the selected driving personality.',

@@ -37,6 +37,7 @@
   "TrafficPersonalityBoost",
   "ConvergeToSetSpeed",
   "ExperimentalEngage66Mph",
+  "ExperimentalEngageSpeedMph",
   "FasterLeadTakeoff",
   "ForceAutoTuneOff",
   "ForceStopDistanceOffset",

@@ -106,7 +106,7 @@ What this command does:
 1. **Safety gates:** Verifies `pandad` is stopped, Panda is not in bootstub, ignition is ON, passive CAN `0x158` (`ENGINE_DATA`) speed in `SAFETY_SILENT` is `< 0.5 km/h`, and radar firmware `22 F1 81` starts with `36802-`.
 2. **Immutable backup:** Reads current `DID 0xFD07` in session `10 60` (`27 61/62`) and saves both a timestamped JSON backup and a never-overwritten `/data/xcp_fd07_backups/<FW>_fd07_factory_original.json` (`O_CREAT | O_EXCL` + `fsync`).
 3. **Single-byte enable + verification:** Flips only `byte[7]` (`48` B payloads) or `byte[6]` (`47` B `TLA`/`TGG` payloads) to `0x01` via `2E FD 07` (handling `0x78` `ResponsePending`), verifies `6E FD 07` ACK and exact `22 FD 07` readback, and verifies live XCP `CONNECT` + `SEED/KEY` + 64-byte flash banner read (`0x00030000`).
-4. **Targeted 4 KB survey:** Reads only 1–5 targeted constructor pages inside application flash `[0x00030000, 0x00180000)` until the PowerPC VLE constructor anchor resolves `ARRAY_B_BASE`, writes `/data/xcp_fd07_backups/<FW>_xcp_survey.json`, and prints a ready-to-paste `_ArrayBLayout(...)`.
+4. **Targeted 4 KB survey:** Reads up to 10 targeted constructor pages (`0x000A6000`–`0x000AF000`) inside application flash `[0x00030000, 0x00180000)`, stopping as soon as the PowerPC VLE constructor anchor resolves `ARRAY_B_BASE`, writes `/data/xcp_fd07_backups/<FW>_xcp_survey.json`, and prints a ready-to-paste `_ArrayBLayout(...)`.
 5. **Cleanup (`finally`):** Sends XCP `DISCONNECT` (`0xFE`), UDS Default Session (`10 01`), and resets Panda to `SAFETY_SILENT`.
 
 Reboot the Comma device afterward so `openpilot` and `pandad` restart cleanly:
@@ -172,6 +172,11 @@ If you no longer want XCP access, do all four of these. The restore command only
 - **`Vehicle moving (... km/h)`:** Stop completely and shift into Park (`P`) before retrying.
 - **`XCP CONNECT still failed` right after `FD07` write:** On some radars, reboot/cycle ignition OFF for 5 seconds then back ON so the radar re-reads NVM at startup, then verify with `python3 /data/openpilot/openpilot/starpilot/car/honda/enable_bosch_a_xcp.py --survey-only`.
 - **`--survey` on an already-unlocked radar:** Use `--survey-only` (performs no UDS session changes or `FD07` writes).
+- **Survey pages time out (`WARN: survey page 0x... unreadable`) on firmware not in the table:**
+  - **Update first.** Builds before the panda heartbeat fix (PR #233, 2026-12-11) let the panda drop to `SAFETY_SILENT` about 5 s into the survey, so every page after that timed out. On THR-A220 that looked like "the constructor is somewhere else". It wasn't: page `0x000AF000` holds the THR-A220 constructor, and the default survey reads it once the link stays up. On an updated build, the survey stops after 3 unreadable pages in a row and prints `the XCP link looks dead`.
+  - **If a few pages fail but others read**, the survey skips the bad pages and keeps going. If it still reports no layout, re-run just the failed pages with `--survey-only --survey-pages 0xADDR,0xADDR`.
+  - **If the default pages all read but no `_ArrayBLayout(...)` is printed**, the constructor may sit outside `0x000A6000`–`0x000AF000` on that firmware. Scan wider: `--survey-only --survey-scan 0x30000 0x180000`. This reads up to 336 4 KB pages (it stops once the layout resolves) and can take several minutes; keep the car parked with ignition ON the whole time. Send the resulting `<FW>_xcp_survey.json` to a maintainer.
+  - **If even the 64-byte banner read fails**, XCP is not unlocked on that radar; see `XCP CONNECT still failed` above.
 
 ---
 

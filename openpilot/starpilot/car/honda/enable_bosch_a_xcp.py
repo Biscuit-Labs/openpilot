@@ -615,6 +615,8 @@ def run_flash_survey(
   queue = list(pages_to_scan)
   reconstructed: dict | None = None
   survey_error: dict | None = None
+  failed_pages: list[dict] = []
+  failed_addrs: set[int] = set()
 
   while queue:
     page_addr = queue.pop(0)
@@ -627,9 +629,12 @@ def run_flash_survey(
         page_addr, PAGE_SIZE, retries=SURVEY_READ_RETRIES, timeout=SURVEY_READ_TIMEOUT, pace=SURVEY_READ_PACE
       )
     except (RuntimeError, TimeoutError) as exc:
-      survey_error = {"page_addr": hex(page_addr), "detail": str(exc), "pages_captured": len(pages)}
-      print(f"WARN: survey read stopped at page 0x{page_addr:08x} ({exc}); saving partial survey", file=sys.stderr)
-      break
+      if survey_error is None:
+        survey_error = {"page_addr": hex(page_addr), "detail": str(exc), "pages_captured": len(pages)}
+      failed_pages.append({"page_addr": hex(page_addr), "detail": str(exc)})
+      failed_addrs.add(page_addr)
+      print(f"WARN: survey page 0x{page_addr:08x} unreadable ({exc}); skipping, continuing to next page", file=sys.stderr)
+      continue
     pages[page_addr] = raw
     page_records.append({
       "page_addr": hex(page_addr),
@@ -643,7 +648,7 @@ def run_flash_survey(
       status = rec.get("status")
       if status == "need_prev_page":
         prev_page = int(rec["needed_page"])
-        if prev_page not in pages:
+        if prev_page not in pages and prev_page not in failed_addrs:
           queue.insert(0, prev_page)
         continue
       if status in ("ok", "low_confidence", "no_ram_base_found"):
@@ -658,8 +663,9 @@ def run_flash_survey(
     "banner_sha256": banner_sha,
     "pages": page_records,
     "reconstructed": reconstructed,
-    "incomplete": survey_error is not None,
+    "incomplete": bool(failed_pages),
     "survey_error": survey_error,
+    "failed_pages": failed_pages,
   }
   if reconstructed and reconstructed.get("status") in ("ok", "low_confidence"):
     summary["layout_snippet"] = format_layout_snippet(radar_fw, reconstructed)
@@ -978,8 +984,12 @@ def _print_survey_summary(survey_res: dict, out_path: Path) -> None:
   print(f"Survey saved ({len(survey_res.get('pages', []))} pages): {out_path}")
   if survey_res.get("incomplete"):
     err = survey_res.get("survey_error") or {}
-    print(f"WARNING: survey is PARTIAL — read stopped at {err.get('page_addr')} ({err.get('detail')}). "
+    print(f"WARNING: survey is PARTIAL — first unreadable page {err.get('page_addr')} ({err.get('detail')}). "
           + "Enable/flash completed; re-run --survey-only to retry the readback.")
+    failed = survey_res.get("failed_pages") or []
+    if failed:
+      print(f"WARNING: {len(failed)} page(s) unreadable and skipped: {', '.join(f['page_addr'] for f in failed)}. "
+            + "The readable pages were still saved.")
   if rec and rec.get("status") in ("ok", "low_confidence"):
     print(
       f"Reconstructed Array B [{rec['status']}]: base={rec['array_b_base']} "

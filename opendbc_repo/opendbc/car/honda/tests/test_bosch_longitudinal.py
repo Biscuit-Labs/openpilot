@@ -5,9 +5,16 @@ from types import SimpleNamespace
 import pytest
 
 from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, gen_empty_fingerprint, structs
+from opendbc.car.honda import bosch_gas_alpha
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal, bosch_a_harness, qualified
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR, CarControllerParams
+
+
+@pytest.fixture(autouse=True)
+def isolated_gas_alpha(tmp_path, monkeypatch):
+  # every BoschLongitudinal loads and saves the learned gas alpha; keep it per test, off the real /data file
+  monkeypatch.setenv(bosch_gas_alpha.PATH_ENV, str(tmp_path / "alpha.json"))
 
 
 def owner(identity=CAR.HONDA_ACCORD, launch_tune=None):

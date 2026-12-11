@@ -21,7 +21,8 @@ inline uint16_t honda_param_without_angle(uint16_t param_raw) {
 inline bool honda_stock_aol_param(uint16_t param_raw) {
   const uint16_t param = honda_param_without_angle(param_raw);
   return (param == 0U) || (param == 1U) || (param == 8U) || (param == 9U) || (param == 10U) || (param == 11U) || (param == 16U) || (param == 17U) || (param == 80U) || (param == 81U) || (param == 512U) || (param == 513U) ||
-         (param == 1058U) || (param == 1059U) || (param == 1570U) || (param == 1571U) || (param == 2082U) || (param == 2083U) || (param == 2211U);
+         (param == 1058U) || (param == 1059U) || (param == 1570U) || (param == 1571U) || (param == 2082U) || (param == 2083U) || (param == 2211U) ||
+         (param == 4096U) || (param == 4097U) || (param == 6178U) || (param == 6179U);
 }
 
 // Clarity angle mode's panda bit (4096, opendbc honda.h HONDA_PARAM_ANGLE) only tightens 0xE4: 544 | 4096 is the same

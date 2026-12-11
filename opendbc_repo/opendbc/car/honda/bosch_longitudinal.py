@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 
-from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, DT_CTRL, structs
+from opendbc.car import ACCEL_MAX_TAKEOFF, ACCELERATION_DUE_TO_GRAVITY, DT_CTRL, structs
 from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
 from opendbc.car.common.pid import PIDController
 from opendbc.car.honda.bosch_gas_alpha import ALPHA_MAX, ALPHA_MIN, GasAlphaStore
@@ -253,7 +253,8 @@ class BoschLongitudinal:
     hill_brake = math.sin(self.pitch) * ACCELERATION_DUE_TO_GRAVITY
     wind_brake_mps2 = get_honda_bosch_wind_brake_mps2(CS.out.vEgo)
     min_gas = self.params.BOSCH_GAS_LOOKUP_BP[0]
-    self.accel = float(np.clip(accel, self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
+    # upper bound = the panda's 3.5 m/s^2 (StarPilot Faster Takeoffs); without it the planner never asks above BOSCH_ACCEL_MAX
+    self.accel = float(np.clip(accel, self.params.BOSCH_ACCEL_MIN, ACCEL_MAX_TAKEOFF))
     target = self.accel
     if self.brake_onset is not None:
       self.accel = self.brake_onset.update(self.accel, active=bool(
@@ -265,7 +266,7 @@ class BoschLongitudinal:
         active=bool(CC.longActive and lcs in (LongCtrlState.pid, LongCtrlState.stopping) and
                     not CS.out.gasPressed and not CS.out.brakePressed),
         stopping=lcs == LongCtrlState.stopping)
-      self.accel = float(np.clip(self.accel, self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
+      self.accel = float(np.clip(self.accel, self.params.BOSCH_ACCEL_MIN, ACCEL_MAX_TAKEOFF))
     pre_pid_accel = self.accel
     if self.brake_pid is not None:
       self.accel = self._update_brake_pid(CC, CS, self.accel)
@@ -273,7 +274,7 @@ class BoschLongitudinal:
       # MVL 87cbbd552: while stopping the request may fall at most 0.1 m/s^2 per s (Bosch-A: LowSpeedBrakeAssist has its own)
       self.accel = max(self.accel, self.last_applied_brake - BOSCH_STOPPING_DECEL_RATE * 2 * DT_CTRL)
     self.last_applied_brake = self.accel
-    self.accel = float(np.clip(self.accel, self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
+    self.accel = float(np.clip(self.accel, self.params.BOSCH_ACCEL_MIN, ACCEL_MAX_TAKEOFF))
     self.pre_pid_accel = pre_pid_accel
     if self.launch_tune_enabled:
       self._update_launch_window(actuators.longControlState == LongCtrlState.stopping, CC.longActive,
@@ -305,6 +306,7 @@ class BoschLongitudinal:
           self.bosch_wind_factor = max(self.bosch_wind_factor, self.bosch_wind_factor_before_brake)
         else:
           self.bosch_wind_factor_before_brake = self.bosch_wind_factor
+        # gas saturation, not the accel clip: the gas lookup tops out at BOSCH_ACCEL_MAX, so the learners freeze there
         if gas_pedal_force >= self.params.BOSCH_ACCEL_MAX:
           self.bosch_gas_factor = min(self.bosch_gas_factor, self.bosch_gas_factor_before_gasmax)
           self.bosch_wind_factor = min(self.bosch_wind_factor, self.bosch_wind_factor_before_gasmax)

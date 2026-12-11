@@ -52,6 +52,16 @@ SURVEY_READ_RETRIES = 6
 SURVEY_READ_TIMEOUT = 0.4
 SURVEY_READ_PACE = 0.001
 
+# pandad is stopped while this tool runs, so nothing else keeps the panda alive. The panda
+# firmware drops to SAFETY_SILENT after 5 s (ignition on) / 2 s (off) without a USB
+# heartbeat (panda/board/main.c HEARTBEAT_IGNITION_CNT_ON/OFF), after which every XCP
+# frame is silently not sent. The UDS client already heartbeats; XCP reads must too, or a
+# survey longer than ~5 s dies mid-page and never recovers (seen on THR-A220 and TWA-A080).
+HEARTBEAT_INTERVAL_S = 0.4
+# After the link dies, every remaining page times out (6 retries x 0.4 s x each page).
+# Stop once this many pages in a row fail rather than burning minutes on a dead link.
+SURVEY_MAX_CONSECUTIVE_FAILED_PAGES = 3
+
 SURVEY_CTOR_PAGES = (
   0x000A7000,
   0x000A8000,
@@ -272,7 +282,7 @@ class IsoTpUds:
 
   def _heartbeat(self) -> None:
     now = time.monotonic()
-    if now - self._last_hb >= 0.4 and hasattr(self.p, "send_heartbeat"):
+    if now - self._last_hb >= HEARTBEAT_INTERVAL_S and hasattr(self.p, "send_heartbeat"):
       self.p.send_heartbeat(False)
       self._last_hb = now
 
@@ -436,9 +446,17 @@ class XcpClient:
     self.tx_id = tx_id
     self.rx_id = rx_id
     self.connected = False
+    self._last_hb = 0.0
+
+  def _heartbeat(self) -> None:
+    now = time.monotonic()
+    if now - self._last_hb >= HEARTBEAT_INTERVAL_S and hasattr(self.p, "send_heartbeat"):
+      self.p.send_heartbeat(False)
+      self._last_hb = now
 
   def txrx(self, cto: bytes, *, timeout: float = 0.4) -> bytes | None:
     pkt = validate_xcp_cto(cto)
+    self._heartbeat()
     self.p.can_recv()
     self.p.can_send(self.tx_id, pkt, self.bus)
     deadline = time.monotonic() + timeout
@@ -662,7 +680,19 @@ def run_flash_survey(
   failed_pages: list[dict] = []
   failed_addrs: set[int] = set()
 
+  consecutive_failed = 0
   while queue:
+    if consecutive_failed >= SURVEY_MAX_CONSECUTIVE_FAILED_PAGES:
+      skipped = [hex(a) for a in queue if a not in pages]
+      if survey_error is not None:
+        survey_error["stopped_early"] = True
+        survey_error["pages_not_tried"] = len(skipped)
+      print(
+        f"WARN: {consecutive_failed} pages in a row unreadable; the XCP link looks dead. "
+        + f"Stopping the survey with {len(skipped)} page(s) not tried.",
+        file=sys.stderr,
+      )
+      break
     page_addr = queue.pop(0)
     if page_addr in pages:
       continue
@@ -676,9 +706,11 @@ def run_flash_survey(
         survey_error = {"page_addr": hex(page_addr), "detail": str(exc), "pages_captured": len(pages)}
       failed_pages.append({"page_addr": hex(page_addr), "detail": str(exc)})
       failed_addrs.add(page_addr)
+      consecutive_failed += 1
       print(f"WARN: survey page 0x{page_addr:08x} unreadable ({exc}); skipping, continuing to next page", file=sys.stderr)
       continue
     pages[page_addr] = raw
+    consecutive_failed = 0
     page_records.append({
       "page_addr": hex(page_addr),
       "size": len(raw),

@@ -55,6 +55,7 @@ class _FakeRadar:
     fail_write_midway: bool = False,
     drop_upload_from: int | None = None,
     drop_range: tuple[int, int] | None = None,
+    heartbeat_timeout_frames: int | None = None,
   ) -> None:
     self.fw = fw
     self.fd07 = bytearray(fd07)
@@ -77,6 +78,10 @@ class _FakeRadar:
     self.safety_mode = tool.SAFETY_SILENT
     self.safety_history: list[int] = []
     self.heartbeats = 0
+    # Panda firmware goes SAFETY_SILENT when the host stops heartbeating. Modeled by frame
+    # count (deterministic) instead of the real 5 s wall clock.
+    self.heartbeat_timeout_frames = heartbeat_timeout_frames
+    self._frames_since_hb = 0
     self.closed = False
 
     self.session = 0x01
@@ -135,6 +140,7 @@ class _FakeRadar:
 
   def send_heartbeat(self, engaged: bool = False) -> None:
     self.heartbeats += 1
+    self._frames_since_hb = 0
 
   def close(self) -> None:
     self.closed = True
@@ -154,6 +160,10 @@ class _FakeRadar:
   def can_send(self, addr: int, data: bytes, bus: int) -> None:
     pkt = bytes(data)
     self.sent_frames.append((addr, pkt, bus))
+    if self.heartbeat_timeout_frames is not None:
+      self._frames_since_hb += 1
+      if self._frames_since_hb > self.heartbeat_timeout_frames:
+        self.safety_mode = tool.SAFETY_SILENT
     if self.safety_mode != tool.SAFETY_ALLOUTPUT or bus != tool.DEFAULT_BUS:
       return
     if addr == tool.UDS_TX:
@@ -513,3 +523,42 @@ def test_survey_override_reaches_flash_survey(tmp_path, monkeypatch):
   radar = _FakeRadar(fw="36802-THR-A220", fd07=bytes(47), flash_pages={})
   _run(radar, ["--enable", "--parked", "--survey", "--survey-scan", "0x30000", "0x32000", "--backup-dir", str(tmp_path / "bk")])
   assert seen == [(0x30000, 0x31000)]
+
+
+def _survey_only_after_enable(tmp_path, monkeypatch, radar):
+  monkeypatch.setattr(tool, "SURVEY_READ_TIMEOUT", 0.01)
+  monkeypatch.setattr(tool, "SURVEY_READ_RETRIES", 2)
+  monkeypatch.setattr(tool, "SURVEY_READ_PACE", 0.0)
+  monkeypatch.setattr(tool, "HEARTBEAT_INTERVAL_S", 0.0)  # heartbeat every frame under the fake
+  out = tmp_path / "hb_survey.json"
+  _run(radar, ["--enable", "--parked", "--survey", "--backup-dir", str(tmp_path / "bk"), "--survey-out", str(out)])
+  return json.loads(out.read_text())
+
+
+def test_survey_keeps_panda_alive_with_heartbeats(tmp_path, monkeypatch):
+  # Field failure (THR-A220, TWA-A080): with pandad stopped, the panda went SILENT ~5 s into
+  # the survey and every later page timed out. The fake drops to SILENT after 50 frames with
+  # no heartbeat; a two-page survey (~1,200 frames) must still complete.
+  blob_8 = bytes(_make_fake_flash_window(array_b_base=0x40034CA8, total_size=5456, anchor_off=0x1180))
+  radar = _FakeRadar(
+    fw="36802-TLA-A070",
+    fd07=bytes(47),
+    flash_pages={0xA7000: blob_8[: tool.PAGE_SIZE], 0xA8000: blob_8[tool.PAGE_SIZE : 2 * tool.PAGE_SIZE]},
+    heartbeat_timeout_frames=50,
+  )
+  saved = _survey_only_after_enable(tmp_path, monkeypatch, radar)
+  assert saved["incomplete"] is False
+  assert {p["page_addr"] for p in saved["pages"]} >= {"0xa7000"}
+
+
+def test_survey_without_xcp_heartbeat_reproduces_field_failure(tmp_path, monkeypatch):
+  # Positive control for the fake: with XCP heartbeats disabled, the same survey dies the
+  # way the car did, and stops after SURVEY_MAX_CONSECUTIVE_FAILED_PAGES instead of trying all.
+  monkeypatch.setattr(tool.XcpClient, "_heartbeat", lambda self: None)
+  monkeypatch.setattr(tool, "SURVEY_CTOR_PAGES", tuple(0xA0000 + i * tool.PAGE_SIZE for i in range(10)))
+  radar = _FakeRadar(fw="36802-TLA-A070", fd07=bytes(47), heartbeat_timeout_frames=50)
+  saved = _survey_only_after_enable(tmp_path, monkeypatch, radar)
+  assert saved["incomplete"] is True
+  assert len(saved["failed_pages"]) == tool.SURVEY_MAX_CONSECUTIVE_FAILED_PAGES
+  assert saved["survey_error"]["stopped_early"] is True
+  assert saved["survey_error"]["pages_not_tried"] == 10 - tool.SURVEY_MAX_CONSECUTIVE_FAILED_PAGES

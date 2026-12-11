@@ -204,7 +204,12 @@ LEAD_STAB_VISION_HYST_M = 0.5
 LEAD_STAB_XCP_HYST = False      # XCP qualify: an already locked target uses the exit thresholds below
 LEAD_STAB_XCP_DD_EXIT_ABS_M = 3.5
 LEAD_STAB_XCP_DD_EXIT_FRAC = 0.18
-LEAD_STAB_XCP_HYST_NEAR_RELEASE_M = 5.0  # no exit hysteresis when the camera point is this much nearer than XCP (never hold a farther XCP)
+LEAD_STAB_XCP_HYST_NEAR_RELEASE_M = 5.0  # no exit hysteresis when the camera point (or the vision lead) is this much nearer than XCP (never hold a farther XCP)
+# Replay evidence only. The release must persist this long before it drops the hysteresis: a single-frame >5 m camera-point excursion must not unlock
+# (route B t=1607.76: the bank point read 43.9 m vs XCP 52.7 m and vision 55.7-1.52 m, one release flipped xcp->camera; B t=1600-2000 back-and-forth 58 -> 76
+# with the instant release). Route B t=1313 (XCP 76.6 m held vs camera 64 m) and route A t=417-424 (XCP 57.6-69 m held vs vision lead 43-64 m, no camera point)
+# are the cases the release exists for; both persist for seconds, so 0.3 s keeps them.
+LEAD_STAB_XCP_HYST_NEAR_RELEASE_S = 0.3
 LEAD_STAB_XCP_DY_EXIT_ADD_M = 0.5
 LEAD_STAB_DWELL = False         # leadOne source change (vision/camera/xcp) takes effect after DWELL_FRAMES consecutive wins ...
 LEAD_STAB_DWELL_FRAMES = 3
@@ -228,6 +233,7 @@ def _xcp_target_qualifies(
   v_ego: float,
   *,
   locked_slot_key: tuple[Any, Any] | None = None,
+  hyst_release: bool | None = None,
 ) -> tuple[bool, float]:
   """Check XCP Array B assist gates, lateral validity, track ID, and range/velocity consistency."""
   if t.get("stage") != "measured":
@@ -263,7 +269,10 @@ def _xcp_target_qualifies(
   py = float(point.yRel)
   pv = float(point.vRel)
   dy = abs(xy - py)
-  stab_exit = LEAD_STAB_XCP_HYST and is_locked and (xd - pd) <= LEAD_STAB_XCP_HYST_NEAR_RELEASE_M  # already locked on this target: exit thresholds (hysteresis, entry thresholds unchanged); released when the camera point is >5 m nearer
+  # already locked on this target: exit thresholds (hysteresis, entry thresholds unchanged). hyst_release=None: instant camera-point release (>5 m nearer);
+  # the caller (RadarD.update_tracks) passes the persistent camera/vision release decision instead
+  released = (xd - pd) > LEAD_STAB_XCP_HYST_NEAR_RELEASE_M if hyst_release is None else hyst_release
+  stab_exit = LEAD_STAB_XCP_HYST and is_locked and not released
   if dy > XCP_ASSIST_MAX_DY_M + (LEAD_STAB_XCP_DY_EXIT_ADD_M if stab_exit else 0.0):
     return False, math.inf
   op_tid = t.get("op_track_id")
@@ -318,6 +327,30 @@ def _xcp_target_qualifies(
   elif dv > XCP_ASSIST_MAX_DV_MPS:
     return False, math.inf
   return True, dd * dd + (2.0 * dy) ** 2 + (0.5 * dv) ** 2
+
+
+def _xcp_near_release_cond(xd: float, pd: float, vision_ds: list[float]) -> bool:
+  """Instantaneous release condition for a locked XCP target at range xd (replay only, LEAD_STAB_XCP_HYST).
+
+  vision_ds: confident vision lead ranges (x - RADAR_TO_CAMERA). The vision lead nearest the camera point pd is the one used.
+  Vision >5 m nearer than XCP releases. The camera point >5 m nearer releases unless that vision lead agrees with XCP (within 5 m): then the
+  camera point is the outlier (route B t=1607 and t=1739-1772: bank point 6-9 m nearer than both XCP and vision) and holding XCP is right."""
+  vd = min(vision_ds, key=lambda d: abs(d - pd)) if vision_ds else None
+  if vd is not None and (xd - vd) > LEAD_STAB_XCP_HYST_NEAR_RELEASE_M:
+    return True
+  if (xd - pd) > LEAD_STAB_XCP_HYST_NEAR_RELEASE_M:
+    return vd is None or abs(xd - vd) > LEAD_STAB_XCP_HYST_NEAR_RELEASE_M
+  return False
+
+
+def _xcp_release_persist(tr, cond: bool, now_ns: int) -> bool:
+  """True once `cond` has held continuously for LEAD_STAB_XCP_HYST_NEAR_RELEASE_S; any false frame restarts the timer."""
+  if not cond:
+    tr.xcp_rel_since_ns = 0
+    return False
+  if tr.xcp_rel_since_ns == 0:
+    tr.xcp_rel_since_ns = now_ns
+  return now_ns - tr.xcp_rel_since_ns >= LEAD_STAB_XCP_HYST_NEAR_RELEASE_S * 1e9
 
 
 class _XcpDopplerKF:
@@ -385,6 +418,7 @@ class Track:
     self.xcp_hold_frames = 0
     self.last_xcp_match: dict[str, Any] | None = None
     self.xcp_slot_key: tuple[Any, Any] | None = None
+    self.xcp_rel_since_ns = 0  # when the near-release condition began holding continuously (0 = not holding)
     self.xcp_kin_sig: Any = None
     self.xcp_v_lead: float = float(v_lead)
 
@@ -1125,6 +1159,7 @@ class BoschALeadPolicy:
     v_ego: float,
     *,
     locked_slot_keys: dict[int, tuple[Any, Any]] | None = None,
+    release_ids: set[int] | None = None,
   ) -> dict[int, dict[str, Any]]:
     if xcp_snapshot is None or not points:
       return {}
@@ -1157,7 +1192,10 @@ class BoschALeadPolicy:
     for identifier, point in points.items():
       locked_sk = locked_slot_keys.get(identifier) if locked_slot_keys else None
       for ti, t in enumerate(candidates_list):
-        ok, cost = _xcp_target_qualifies(t, point, v_ego, locked_slot_key=locked_sk)
+        ok, cost = _xcp_target_qualifies(
+          t, point, v_ego, locked_slot_key=locked_sk,
+          hyst_release=None if release_ids is None else identifier in release_ids,
+        )
         if not ok:
           continue
         op_tid = t.get("op_track_id")
@@ -1225,8 +1263,25 @@ class BoschALeadPolicy:
       if xcp_snapshot is not None
       else None
     )
+    release_ids: set[int] | None = None
+    if LEAD_STAB_XCP_HYST and xcp_snapshot is not None:
+      vision_ds = [float(ld.x[0]) - RADAR_TO_CAMERA for ld in sm['modelV2'].leadsV3 if float(ld.prob) >= CAMERA_PROB_MIN]
+      release_ids = set()
+      for ident, tr in self.tracks.items():
+        lm = tr.last_xcp_match
+        if not (tr.xcp_active and tr.xcp_slot_key is not None and lm is not None and ident in points):
+          tr.xcp_rel_since_ns = 0
+          continue
+        try:
+          cond = _xcp_near_release_cond(float(lm["dRel_m"]), float(points[ident].dRel), vision_ds)
+        except (KeyError, TypeError, ValueError):
+          cond = False
+        if _xcp_release_persist(tr, cond, now_ns):
+          release_ids.add(ident)
     matches = (
-      self._match_xcp_targets_one_to_one(points, xcp_snapshot, self.v_ego, locked_slot_keys=locked_slot_keys)
+      self._match_xcp_targets_one_to_one(
+        points, xcp_snapshot, self.v_ego, locked_slot_keys=locked_slot_keys, release_ids=release_ids
+      )
       if xcp_snapshot is not None
       else {}
     )
@@ -1265,6 +1320,8 @@ class BoschALeadPolicy:
           v_lead_raw = v_rel_raw + float(radar.v_ego_hist[0])
           d_pub = float(xcp_match["dRel_m"]) if XCP_RANGE_AUTHORITY else float(point.dRel)  # XCP owns dRel on a matched lead
           handoff = (not track.xcp_active) or (track.xcp_slot_key != slot_key)
+          if handoff:
+            track.xcp_rel_since_ns = 0
           flat_heartbeat = (
             not handoff
             and kin_sig == track.xcp_kin_sig
@@ -1321,6 +1378,7 @@ class BoschALeadPolicy:
             track.xcp_active = False
             track.last_xcp_match = None
             track.xcp_slot_key = None
+            track.xcp_rel_since_ns = 0
             track.xcp_kin_sig = None
             track.xcp_last_kin_ts_ns = 0
             track.update(point.dRel, point.yRel, point.vRel, v_lead_base, measured_base, False)

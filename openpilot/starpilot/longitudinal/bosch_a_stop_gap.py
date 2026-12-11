@@ -14,7 +14,8 @@ So, on a Bosch-A Honda, with a radar lead:
   1. Stop hold: once stopped with the lead closer than HOLD_D_M and slower than RELEASE_LEAD_V, shouldStop stays on
      (no standstill release, no gas) until the lead pulls off (vLead >= RELEASE_LEAD_V and at least RELEASE_DV faster
      than us) or the radar loses it. RELEASE_LEAD_V is Dom's breakaway lead speed
-     (lead_takeoff.BREAKAWAY_MIN_LEAD_SPEED), so a real departure still releases.
+     (lead_takeoff.BREAKAWAY_MIN_LEAD_SPEED), so a real departure still releases. After such a departure no new hold
+     starts for RELAUNCH_GUARD_S (see the constant).
   2. Crawl cap: under CRAWL_V_MAX the target is capped at NO_GAS_ACCEL inside CRAWL_CLOSE_D_M unless the lead is pulling
      away at least RELEASE_DV faster than us, and from there out to CRAWL_D_M (long_mpc STOP_DISTANCE) only while the
      gap is closing. Applied across the whole 6 m on seg 15 it also cut the gas at 5-6 m while following at matched
@@ -42,12 +43,27 @@ NO_GAS_ACCEL = -0.25     # m/s^2, just under the Bosch gas floor -0.2
 # (vLead 0.29-0.32) opened 0.06 m. Replay only; nothing here is road-validated.
 RELEASE_GROWTH_M = 0.4
 RELEASE_GROWTH_LEAD_V = 0.3
+# No second hold right after the lead drove off (route 000000f6--f374eb69f9 29:09, owner bookmark "launch re-brake"):
+# held 5.9 m behind a car that pulled away (radar vLead 0.8 -> 1.9, release at 29:08.8, gas on). The radar then dropped
+# the track for 0.4 s and a new track came up at 7.8 m reading vLead 0.1-0.6 for 0.4 s (camera lead: 2.8-3.3 m/s, gap
+# opening). Still under STANDSTILL_V, that started a new hold: gas cut and a brake request just as the car began to
+# roll (0.75 -> 0.40 m/s) until the owner pressed the gas. A car that has just pulled away cannot be stopped again
+# inside HOLD_D_M this soon, and a new radar track's first speeds are not evidence that it is. For RELAUNCH_GUARD_S after
+# the lead was last seen pulling away out of a hold (radar, or the camera lead once the radar has dropped it) no new hold
+# starts; the crawl cap and the planner's own lead braking are untouched. The gap-growth release alone does not start
+# the guard: a lead that creeps 0.4 m and stops again is held again at once, as before. Replay only, not road-validated.
+RELAUNCH_GUARD_S = 2.5
 
 
 def closest_radar_lead(leads):
   radar = [lead for lead in leads if lead is not None and bool(getattr(lead, 'present', False)) and
            bool(getattr(lead, 'radar', False)) and float(lead.dRel) > 0.0]
   return min(radar, key=lambda lead: float(lead.dRel)) if radar else None
+
+
+def camera_lead_pulling_away(leads, v_ego: float) -> bool:
+  return any(lead is not None and bool(getattr(lead, 'present', False)) and not bool(getattr(lead, 'radar', False)) and
+             float(lead.dRel) > 0.0 and pulling_away(lead, v_ego) for lead in leads)
 
 
 def pulling_away(lead, v_ego: float) -> bool:
@@ -62,8 +78,14 @@ class BoschAStopGap:
     self.dt = dt
     self.hold_d = None  # closest dRel while holding; None while not holding (replay/debug)
     self.released_d = None  # hold minimum of a gap-growth release, latched while the gap stays open
+    self.relaunch_t = None  # seconds since the lead drove off out of a hold; None once RELAUNCH_GUARD_S has passed
 
   def reset(self):
+    self.hold_d = None
+    self.released_d = None
+    self.relaunch_t = None
+
+  def drop_lead(self):
     self.hold_d = None
     self.released_d = None
 
@@ -81,23 +103,33 @@ class BoschAStopGap:
     if not self.enabled or reset_state:
       self.reset()
       return float(target), bool(should_stop)
+    if self.relaunch_t is not None:
+      self.relaunch_t += self.dt
+      if self.relaunch_t > RELAUNCH_GUARD_S - 1e-6:  # dt sums are not exact
+        self.relaunch_t = None
     lead = closest_radar_lead((lead_one, lead_two))
     if lead is None:
-      self.reset()
+      # the radar lost the lead: the hold ends as before. If the camera lead is driving off, that is a departure too.
+      if (self.hold_d is not None or self.released_d is not None) and           camera_lead_pulling_away((lead_one, lead_two), v_ego):
+        self.relaunch_t = 0.0
+      self.drop_lead()
       return float(target), bool(should_stop)
     d_rel = float(lead.dRel)
+    # departure out of a hold (or out of its gap-growth release): the guard runs from the last frame that shows it
+    if (self.hold_d is not None or self.released_d is not None) and pulling_away(lead, v_ego):
+      self.relaunch_t = 0.0
 
     if not self.opened(lead, self.released_d):
       self.released_d = None
     if self.hold_d is not None:
       if pulling_away(lead, v_ego):
-        self.reset()
+        self.drop_lead()
       elif self.opened(lead, self.hold_d):
         self.released_d, self.hold_d = self.hold_d, None
       else:
         self.hold_d = min(self.hold_d, d_rel)
     elif (standstill or v_ego < STANDSTILL_V) and d_rel < HOLD_D_M and \
-        float(lead.vLead) < RELEASE_LEAD_V and self.released_d is None:
+        float(lead.vLead) < RELEASE_LEAD_V and self.released_d is None and self.relaunch_t is None:
       self.hold_d = d_rel
     if self.holding:
       return float(min(target, NO_GAS_ACCEL)), True

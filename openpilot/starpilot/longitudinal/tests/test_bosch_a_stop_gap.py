@@ -123,5 +123,68 @@ class TestGapGrowthRelease(unittest.TestCase):
     self.assertTrue(gap.holding)
 
 
+class TestRelaunchGuard(unittest.TestCase):
+  """Route 000000f6--f374eb69f9 29:07-29:11, radarState leadOne at 10 Hz (d, vLead, radar) and vEgo."""
+  F6 = [(5.9, 0.0, True, 0.0), (6.0, 0.1, True, 0.0), (6.1, 0.3, True, 0.0), (6.2, 0.4, True, 0.0), (6.4, 0.8, True, 0.0),
+        (6.5, 1.0, True, 0.0), (6.7, 1.7, True, 0.0), (6.9, 1.8, True, 0.0), (7.1, 1.9, True, 0.0), (7.5, 1.9, True, 0.0),
+        (6.2, 2.3, False, 0.0), (6.7, 2.4, False, 0.0), (6.8, 2.4, False, 0.0), (7.1, 2.6, False, 0.0),
+        (7.8, 0.1, True, 0.0), (7.6, 0.2, True, 0.0), (7.7, 0.3, True, 0.4), (7.9, 0.6, True, 0.5),
+        (8.9, 3.6, False, 0.6), (9.3, 3.9, False, 0.7), (10.1, 3.9, False, 0.7), (10.6, 4.0, False, 0.7),
+        (11.0, 0.9, True, 0.7), (12.2, 1.0, True, 0.6), (12.2, 1.1, True, 0.5), (12.4, 1.1, True, 0.4)]
+
+  def run_f6(self, gap):
+    out = []
+    for d, v, radar, v_ego in self.F6:
+      for _ in range(2):  # the planner runs at 20 Hz
+        out.append(step(gap, lead(d, v, radar=radar), 0.8, False, v_ego, standstill=v_ego < 0.1))
+    return out
+
+  def test_f6_new_track_after_the_departure_does_not_hold_again(self):
+    gap = sg.BoschAStopGap(BOSCH_A)
+    for _ in range(20):
+      self.assertEqual(step(gap, lead(5.9, 0.0), 0.8, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
+    out = self.run_f6(gap)
+    self.assertEqual(out[:6], [(sg.NO_GAS_ACCEL, True)] * 6)  # held until the gap has opened 0.4 m
+    self.assertEqual(out[8:], [(0.8, False)] * (len(out) - 8))
+    self.assertFalse(gap.holding)
+
+  def test_guard_runs_out(self):
+    gap = sg.BoschAStopGap(BOSCH_A)
+    step(gap, lead(5.9, 0.0), 0.8, False, 0.0, standstill=True)
+    step(gap, lead(6.4, 0.8), 0.8, False, 0.0, standstill=True)
+    frames = int(round(sg.RELAUNCH_GUARD_S / gap.dt))
+    for _ in range(frames - 1):
+      self.assertEqual(step(gap, lead(7.0, 0.0), 0.8, False, 0.0, standstill=True), (0.8, False))
+    self.assertEqual(step(gap, lead(7.0, 0.0), 0.8, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
+
+  def test_camera_lead_driving_off_after_the_radar_lost_it_starts_the_guard(self):
+    gap = sg.BoschAStopGap(BOSCH_A)
+    step(gap, lead(5.9, 0.0), 0.8, False, 0.0, standstill=True)
+    self.assertEqual(step(gap, lead(6.2, 2.3, radar=False), 0.8, False, 0.0, standstill=True), (0.8, False))
+    self.assertEqual(step(gap, lead(7.8, 0.1), 0.8, False, 0.0, standstill=True), (0.8, False))
+    self.assertFalse(gap.holding)
+
+  def test_radar_flicker_on_a_stopped_lead_still_holds_again(self):
+    for lost in (NONE, lead(5.8, 0.2, radar=False)):
+      gap = sg.BoschAStopGap(BOSCH_A)
+      step(gap, lead(5.9, 0.0), 0.8, False, 0.0, standstill=True)
+      self.assertEqual(step(gap, lost, 0.8, False, 0.0, standstill=True), (0.8, False))
+      self.assertEqual(step(gap, lead(5.9, 0.1), 0.8, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
+
+  def test_guard_leaves_the_crawl_cap_and_harder_braking_alone(self):
+    gap = sg.BoschAStopGap(BOSCH_A)
+    step(gap, lead(5.9, 0.0), 0.8, False, 0.0, standstill=True)
+    step(gap, lead(6.4, 0.8), 0.8, False, 0.0, standstill=True)
+    self.assertEqual(step(gap, lead(4.0, 0.0), 0.8, False, 0.5), (sg.NO_GAS_ACCEL, False))
+    self.assertEqual(step(gap, lead(7.0, 0.0), -1.2, True, 0.0, standstill=True), (-1.2, True))
+
+  def test_disengage_clears_the_guard(self):
+    gap = sg.BoschAStopGap(BOSCH_A)
+    step(gap, lead(5.9, 0.0), 0.8, False, 0.0, standstill=True)
+    step(gap, lead(6.4, 0.8), 0.8, False, 0.0, standstill=True)
+    step(gap, lead(7.0, 0.0), 0.8, False, 0.0, standstill=True, reset_state=True)
+    self.assertEqual(step(gap, lead(7.0, 0.0), 0.8, False, 0.0, standstill=True), (sg.NO_GAS_ACCEL, True))
+
+
 if __name__ == "__main__":
   unittest.main()

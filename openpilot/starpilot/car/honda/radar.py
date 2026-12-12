@@ -229,7 +229,7 @@ LEAD_STAB_DWELL: bool = True         # leadOne source change (vision/camera/xcp)
 LEAD_STAB_DWELL_FRAMES = 3
 LEAD_STAB_DWELL_NEARER_M = 2.0  # ... unless the new source's dRel is nearer than the published one by more than this
 LEAD_STAB_STOP_BOUND: bool = True    # rule R2: stopped behind a vision-confirmed lead, dRel never farther than stable vision x - RADAR_TO_CAMERA
-#   LEAD_STAB_KIN_BLEND (replay prototype, not road tested; R1 00000019--9fe113d354 242.1-242.2 s): dRel is blended on a lead-source handoff but
+#   LEAD_STAB_KIN_BLEND (replay prototype, not road tested; R1 replay 242.1-242.2 s): dRel is blended on a lead-source handoff but
 #     vRel/vLead/vLeadK/aLeadK were not, so a stale vRel (-3.1) catching up to the new source (-4.5) published one 0.05 s step and aLeadK jumped
 #     -1.27 -> -3.00 (the clamp). For LEAD_STAB_KIN_ARM_FRAMES cycles after any source change, a published step larger than LEAD_STAB_KIN_STEP_V
 #     (m/s) or LEAD_STAB_KIN_STEP_A (m/s2) starts a linear ramp over LEAD_STAB_KIN_BLEND_FRAMES cycles from the last published value to the

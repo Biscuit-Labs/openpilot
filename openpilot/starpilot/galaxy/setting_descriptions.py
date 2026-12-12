@@ -166,8 +166,8 @@ DESCRIPTIONS = {
   'HondaBoschLaunchTune': 'Stops the gas from building up while the brakes are still letting go at a launch from a stop, then uses a ' +
                           'fixed gain for the first second of motion. Launches spend less time at full gas and follow the requested ' +
                           'acceleration more closely. Takes effect the next time the car is started.',
-  'NrdrClarityAngleLookaheadMs': ('Honda angle mode only: how far ahead (ms) the driving model\'s steering action is taken, in place of the ' +
-                                  'learned delay. 0 keeps the previous timing. Only models with a timed action output use it. Applies at the next start.'),
+  'HondaAngleLookaheadMs': ('Honda angle mode only: how far ahead (ms) the driving model\'s steering action is taken, in place of the ' +
+                            'learned delay. 0 keeps the previous timing. Only models with a timed action output use it. Applies at the next start.'),
   'HondaMepsAngleMode': ("Steers by wheel angle through the EPS's own angle loop. Needs an angle-mode EPS image " +
                             "(39990+XXX+YYY, '+' in the part number); a torque PTM image keeps torque mode. On a Clarity with any " +
                             'other EPS firmware steering stays unavailable, so turn this off. Applies at the next start.'),

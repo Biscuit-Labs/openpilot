@@ -86,7 +86,7 @@
   "LoudBlindspotAlertMuteAtStandstill",
   "LoudBlindspotAlertWhenDisengaged",
   "NostalgiaMode",
-  "NrdrClarityAngleLookaheadMs",
+  "HondaAngleLookaheadMs",
   "PIPPreviewEnabled",
   "PIPPreviewInvert",
   "PIPPreviewShowOnBSM",

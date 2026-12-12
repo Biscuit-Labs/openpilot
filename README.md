@@ -29,6 +29,7 @@ A stock Honda Bosch-A radar (`36802-*`) has **two separate XCP gates**:
 | `36802-TLA-A080` | 8 B header | 47 B (`byte[6]`) | `0x400333E8` | `0x400333F0` | `+18` / `+24` | Active on drive (layout from parked flash survey only; not yet checked on a drive) |
 | `36802-TVA-A170` | 8 B header | 48 B (`byte[7]`) | `0x40034F94` | `0x40034F9C` | `+18` / `+24` | Active on drive |
 | `36802-TVA-A180` | 8 B header | 48 B (`byte[7]`) | `0x40034FB4` | `0x40034FBC` | `+18` / `+24` | Active on drive |
+| `36802-TWA-A080` | 8 B header | auto-detected | `0x40035074` | `0x4003507C` | `+18` / `+24` | Active on drive (layout from complete flash survey only; not yet checked on a drive) |
 | `36802-TWA-A210` | 8 B header | 48 B (`byte[7]`) | `0x400350B4` | `0x400350BC` | `+18` / `+24` | Active on drive |
 | `36802-TGG-A070` | 8 B header | 47 B (`byte[6]`) | `0x40033968` | `0x40033970` | `+18` / `+24` | Active on drive |
 | `36802-TGG-G060` | 8 B header | 47 B (`byte[6]`) | `0x40034C48` | `0x40034C50` | `+18` / `+24` | Active on drive |

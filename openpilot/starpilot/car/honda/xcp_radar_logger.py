@@ -229,6 +229,12 @@ _ARRAY_B_LAYOUT_BY_FW: dict[str, _ArrayBLayout] = {
   "36802-TVA-A180": _ArrayBLayout(
     0x40034FB4, 0x40034FBC, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
   ),
+  # Accord 10G A080. From a complete flash survey (2026-12-12, 121 pages, no failed pages): ctor anchor
+  # e_li r4,5456 at 0xa8880 clears the 0x1550 B bank at 0x40035074 (3 flash refs; next candidate 2).
+  # Static only; not yet read live on a drive. Way B values are defaults (probe disabled).
+  "36802-TWA-A080": _ArrayBLayout(
+    0x40035074, 0x4003507C, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
+  ),
   "36802-TWA-A210": _ArrayBLayout(
     0x400350B4, 0x400350BC, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
   ),

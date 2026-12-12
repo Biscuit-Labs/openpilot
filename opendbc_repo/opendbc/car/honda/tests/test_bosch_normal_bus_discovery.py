@@ -4,7 +4,7 @@ OBD port.
 The OBD switch latches the panda's interruptRateCan2 fault on every boot, and panda_faults.py gives an Alpha Long
 classic-Bosch car no exemption for it, so the car could not engage (Insight, 2026-12-11). StarPilot testing (4363daf5)
 reads a classic Bosch car on the normal bus only; this is that path. Anything short of one exact classic-Bosch match
-still runs the full OBD scan.
+falls back to CAN fingerprinting on the normal bus; only an Accord whose EPS answers solely over OBD switches.
 """
 from unittest.mock import patch
 
@@ -70,17 +70,19 @@ def test_insight_is_fingerprinted_on_the_normal_bus_without_obd_multiplexing():
   full.assert_not_called()
 
 
-def test_bosch_without_one_exact_match_falls_back_to_the_full_scan():
+def test_bosch_without_an_exact_match_stays_on_the_normal_bus():
+  # StarPilot 7.1 testing keeps a Honda found on the normal bus off the OBD port even without a firmware match: the
+  # car is then fingerprinted from CAN, and the OBD switch (and its interruptRateCan2 latch) never happens.
   _, bus, normal, present, full = discover([])
   normal.assert_called_once()
-  assert True in bus.switches, 'without a single exact classic-Bosch match the OBD scan still runs'
-  present.assert_called_once()
-  full.assert_called_once()
+  assert set(bus.switches) == {False}
+  present.assert_not_called()
+  full.assert_not_called()
 
 
-def test_accord_without_its_obd_only_eps_falls_back_to_the_full_scan():
+def test_accord_without_its_obd_only_eps_reads_the_eps_over_obd():
   # The Accord EPS answers only through the OBD port, and its firmware family picks angle or torque steering
   fw = [fw for fw in car_fw(CAR.HONDA_ACCORD) if fw.ecu != 'eps']
-  _, bus, _, present, full = discover(fw)
+  _, bus, normal, _, _ = discover(fw)
   assert True in bus.switches
-  full.assert_called_once()
+  assert normal.call_count == 2 and normal.call_args.kwargs == {'query_brand': 'honda'}

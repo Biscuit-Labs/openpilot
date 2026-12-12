@@ -463,4 +463,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaAngleUndersteerCorrection", {PERSISTENT, BOOL, "0"}},
     // Launch tune for the Bosch-A Accord gas request (opendbc/car/honda/bosch_longitudinal.py)
     {"HondaBoschLaunchTune", {PERSISTENT, BOOL, "0"}},
+    // Honda steering auto-learner (opendbc/car/honda/lateral_model.py, by mvl-boston); torque-tune Hondas only, read at car start
+    {"HondaSteerLearner", {PERSISTENT, BOOL, "1"}},
+    {"HondaSteerLearnerState", {PERSISTENT | DONT_LOG, JSON}},
 };

@@ -238,6 +238,13 @@ _ARRAY_B_LAYOUT_BY_FW: dict[str, _ArrayBLayout] = {
   "36802-TWA-A210": _ArrayBLayout(
     0x400350B4, 0x400350BC, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
   ),
+  # Accord 11G (MY21) A330. From a complete flash survey (2026-12-11, 127 pages, no failed pages): ctor
+  # e_lwz r3,-0x7870(r13) at 0xae44e then e_li r4,5464 clears the 16 B-header bank; that pointer is set to
+  # 0x400363AC at 0xae2f8 and 0xae398 (3 flash refs; next candidate 2). Static only; not read live on a
+  # drive. Way B values are defaults (probe disabled).
+  "36802-TWA-A330": _ArrayBLayout(
+    0x400363AC, 0x400363BC, 16, 22, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
+  ),
   "36802-TGG-A070": _ArrayBLayout(
     0x40033968, 0x40033970, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
   ),

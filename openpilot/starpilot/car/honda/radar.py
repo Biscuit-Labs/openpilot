@@ -161,8 +161,9 @@ XCP_ASSIST_LOCKED_MIN_VLEAD_MPS = -0.5
 # Bank-glitch grace (C-015, replay evidence only): a locked XCP match that has been held >= LOCK_S keeps assisting for HOLD_S after the
 # bank first reads MORE closing than XCP by > XCP_ASSIST_MAX_DV_MPS (up to the locked-closing 8 m/s, range gap up to MAX_DD_M), instead of
 # being dropped at once and reseeded from the glitching bank KF (that reseed pinned aLeadK at -3.0 for 0.55 s on 0000011f seg 13; it does
-# NOT cover 0000011a seg 4, where XCP was lost before the gate). After HOLD_S the plain dv gate resumes, so a bank that persists wins; the worst delay on a real lead brake that only the
-# bank sees is HOLD_S. Nothing is deleted or coasted. Needs fresh XCP (kin-age gate above) on the same slot; otherwise unchanged.
+# NOT cover 0000011a seg 4, where XCP was lost before the gate). After HOLD_S the plain dv gate resumes, so a bank that persists wins; the
+# worst delay on a real lead brake that only the bank sees is HOLD_S. Nothing is deleted or coasted. Needs fresh XCP (kin-age gate above)
+# on the same slot; otherwise unchanged.
 XCP_ASSIST_GLITCH_LOCK_S = 1.0
 XCP_ASSIST_GLITCH_HOLD_S = 0.5
 XCP_ASSIST_GLITCH_MAX_DD_M = 8.0
@@ -234,7 +235,8 @@ LEAD_STAB_STOP_BOUND: bool = True    # rule R2: stopped behind a vision-confirme
 #     (m/s) or LEAD_STAB_KIN_STEP_A (m/s2) starts a linear ramp over LEAD_STAB_KIN_BLEND_FRAMES cycles from the last published value to the
 #     source value (tracking it every cycle, never frozen), so a true step is fully published after BLEND_FRAMES * 0.05 s (0.4 s). Only these four
 #     kinematic fields change; dRel, yRel, the point and the lead itself are untouched (D-041/D-042: a bound-free smoothing, nothing deleted or coasted).
-# Replay evidence only; ON by default on atmv3 (no Params toggle): keep a locked XCP match alive past the dd/dy exit gates while its op_track_id link to the camera track was seen
+# Replay evidence only; ON by default on atmv3 (no Params toggle): keep a locked XCP match alive past the dd/dy exit gates while its
+# op_track_id link to the camera track was seen
 # within LEAD_STAB_XCP_LINK_GRACE_S (OoLogan R1 t=242.3: slot 34 measured, camera point 8-12 m nearer, gates dropped it, vRel fell back to the camera list).
 LEAD_STAB_XCP_LINK_KEEP: bool = True
 LEAD_STAB_XCP_LINK_GRACE_S = 1.0

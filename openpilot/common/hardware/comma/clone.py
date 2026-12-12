@@ -1,17 +1,19 @@
 """Tell MR.ONE's C3XL clone from a real comma 3.
 
-The clone reports device type "tici" like a real comma 3, so the device type alone cannot tell them apart. Its internal
-panda can: the clone's is an F4 on USB, and the panda firmware puts its hardware type in the high byte of bcdDevice:
-0x06 (DOS) with our firmware, 0x05 (the old UNO id) with MR.ONE's. A real comma 3 has an H7 TRES on SPI, and every
-external USB panda the code still supports is an H7 (0x07 and up), so a real comma 3 never matches. This reads sysfs
-only, so it works at boot before pandad runs.
+The clone reports device type "tici" like a real comma 3, so the device type alone cannot tell them apart, and its
+internal panda is a DOS (F4 over USB) like the one in early comma 3s. What only the clone has is the board strapping: it
+carries the old UNO straps, which our F4 firmware detects as a DOS through its fallback and marks in the low byte of
+bcdDevice (0x0601). A real comma 3 DOS reports 0x0600, a TRES is on SPI, and every external USB panda still supported is
+an H7 (0x07 and up), so none of them match. MR.ONE's bootstub reports the old UNO id (0x05xx), which no comma 3 does.
+This reads sysfs only, so it works at boot; until pandad has flashed our firmware the clone may not be recognised.
 """
 import os
 import time
 
 USB_DEVICES = "/sys/bus/usb/devices"
 PANDA_VENDOR = "bbaa"
-CLONE_HW_TYPES = ("05", "06")  # bcdDevice high byte: UNO id (MR.ONE firmware), DOS (ours)
+UNO_ID = "05"  # bcdDevice high byte the MR.ONE bootstub reports
+DOS_UNO_STRAPS = "0601"  # DOS with the UNO-strap marker (our F4 firmware, panda/board/stm32f4/board.h)
 
 
 def _read(path: str) -> str:
@@ -22,14 +24,17 @@ def _read(path: str) -> str:
     return ""
 
 
-def usb_dos_panda(usb_root: str = USB_DEVICES) -> bool:
+def usb_clone_panda(usb_root: str = USB_DEVICES) -> bool:
   try:
     devices = os.listdir(usb_root)
   except OSError:
     return False
   for dev in devices:
     base = os.path.join(usb_root, dev)
-    if _read(os.path.join(base, "idVendor")) == PANDA_VENDOR and _read(os.path.join(base, "bcdDevice"))[:2] in CLONE_HW_TYPES:
+    if _read(os.path.join(base, "idVendor")) != PANDA_VENDOR:
+      continue
+    bcd = _read(os.path.join(base, "bcdDevice"))
+    if bcd == DOS_UNO_STRAPS or bcd[:2] == UNO_ID:
       return True
   return False
 
@@ -38,7 +43,7 @@ def is_c3xl_clone(device_type: str | None = None, usb_root: str = USB_DEVICES) -
   if device_type is None:
     from openpilot.common.hardware import HARDWARE
     device_type = HARDWARE.get_device_type()
-  return device_type == "tici" and usb_dos_panda(usb_root)
+  return device_type == "tici" and usb_clone_panda(usb_root)
 
 
 class CloneCheck:

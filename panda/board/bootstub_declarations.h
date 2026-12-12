@@ -13,6 +13,9 @@ void pwm_set(TIM_TypeDef *TIM, uint8_t channel, uint8_t percentage);
 
 // ********************* Globals **********************
 uint8_t hw_type = 0;
+#ifdef STM32F4
+uint8_t hw_variant = 0U;
+#endif
 board *current_board;
 
 #endif  // BOARD_BOOTSTUB_DECLARATIONS_H

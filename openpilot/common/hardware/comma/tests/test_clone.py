@@ -16,17 +16,20 @@ def _usb(tmp_path, *devices):
   return str(tmp_path)
 
 
-@pytest.mark.parametrize("bcd", ["0600", "0500"])
-def test_a_tici_with_a_usb_dos_panda_is_the_clone(tmp_path, bcd):
+@pytest.mark.parametrize("bcd", ["0601", "0500", "0501"])
+def test_a_tici_with_the_clone_panda_board_is_the_clone(tmp_path, bcd):
+  # 0601: our F4 firmware found the board through the UNO straps; 05xx: MR.ONE's bootstub
   assert clone.is_c3xl_clone("tici", _usb(tmp_path, ("2c7c", "0318"), ("bbaa", bcd)))
 
 
 @pytest.mark.parametrize("devices", [
   (),                                   # real comma 3: TRES on SPI, nothing on USB
   (("2c7c", "0318"),),                  # its modem
+  (("bbaa", "0600"),),                  # early comma 3: internal DOS (F4) over USB
+  (("bbaa", "0600"), ("bbaa", "0700")),  # early comma 3 with an external red panda
   (("bbaa", "0700"),),                  # an external red panda (H7)
   (("bbaa", "0900"), ("bbaa", "0a00")),  # H7 ids
-  (("1d6b", "0600"),),                  # another vendor with the same bcd
+  (("1d6b", "0601"),),                  # another vendor with the same bcd
 ])
 def test_a_real_comma_3_is_never_the_clone(tmp_path, devices):
   assert not clone.is_c3xl_clone("tici", _usb(tmp_path, *devices))
@@ -34,7 +37,7 @@ def test_a_real_comma_3_is_never_the_clone(tmp_path, devices):
 
 @pytest.mark.parametrize("device", ["tizi", "mici", "pc"])
 def test_other_devices_are_never_the_clone(tmp_path, device):
-  assert not clone.is_c3xl_clone(device, _usb(tmp_path, ("bbaa", "0600")))
+  assert not clone.is_c3xl_clone(device, _usb(tmp_path, ("bbaa", "0601")))
 
 
 def test_missing_sysfs_is_not_the_clone(tmp_path):

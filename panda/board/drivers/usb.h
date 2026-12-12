@@ -467,6 +467,10 @@ static void usb_setup(void) {
 
           // set bcdDevice to hardware type
           device_desc[13] = hw_type;
+#ifdef STM32F4
+          // low byte marks a DOS detected by the UNO straps, so the host can tell the C3XL clone from a real comma 3
+          device_desc[12] = hw_variant;
+#endif
           // setup transfer
           USB_WritePacket(device_desc, MIN(sizeof(device_desc), setup.b.wLength.w), 0);
           USBx_OUTEP(0U)->DOEPCTL |= USB_OTG_DOEPCTL_CNAK;

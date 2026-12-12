@@ -1,5 +1,5 @@
-"""A C3XL clone (tici with a DOS panda, no cabin camera): wheel-touch monitoring and road-camera checks only.
-A real comma 3 (TRES panda) is never camera-less."""
+"""A C3XL clone (tici with the UNO-strapped panda board, no cabin camera): wheel-touch monitoring and road-camera checks
+only. A real comma 3 (TRES, or an early DOS) is never camera-less."""
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,6 +8,7 @@ import pytest
 from opendbc.car.structs import car
 from openpilot.cereal import log
 from openpilot.common.realtime import DT_DMON
+from openpilot.common.hardware.comma.clone import is_c3xl_clone
 from openpilot.selfdrive.monitoring.cabin_camera import CabinCameraTracker
 from openpilot.selfdrive.monitoring.policy import DRIVER_MONITOR_SETTINGS, AlertLevel, DriverMonitoring
 
@@ -15,42 +16,62 @@ MonitoringPolicy = log.DriverMonitoringState.MonitoringPolicy
 ROOT = Path(__file__).resolve().parents[2]
 
 
-PandaType = log.PandaState.PandaType
-
-
 class _SM(dict):
-  def __init__(self, cabin=0, driver_state=0, pandas=None):
-    super().__init__(pandaStates=[SimpleNamespace(pandaType=t) for t in (pandas or [])])
-    self.recv_frame = {'cabinCameraState': cabin, 'driverStateV2': driver_state, 'pandaStates': 1 if pandas else 0}
+  def __init__(self, cabin=0, driver_state=0):
+    super().__init__()
+    self.recv_frame = {'cabinCameraState': cabin, 'driverStateV2': driver_state}
 
 
-def _sm(cabin=0, driver_state=0, pandas=(PandaType.dos,)):
-  return _SM(cabin, driver_state, list(pandas))
+def _sm(cabin=0, driver_state=0):
+  return _SM(cabin, driver_state)
+
+
+def _usb(tmp_path, *bcds):
+  for i, bcd in enumerate(bcds):
+    d = tmp_path / f"1-{i}"
+    d.mkdir()
+    (d / "idVendor").write_text("bbaa\n")
+    (d / "bcdDevice").write_text(bcd + "\n")
+  return str(tmp_path)
+
+
+def _tracker(tmp_path, device="tici", *bcds):
+  usb_root = _usb(tmp_path, *bcds)
+  return CabinCameraTracker(device, clone_check=lambda: is_c3xl_clone(device, usb_root))
 
 
 @pytest.mark.parametrize("device", ["tizi", "mici", "pc"])
-def test_other_devices_always_have_a_cabin_camera(device):
-  assert not CabinCameraTracker(device).update(_sm())
+def test_other_devices_always_have_a_cabin_camera(tmp_path, device):
+  assert not _tracker(tmp_path, device, "0601").update(_sm())
 
 
-@pytest.mark.parametrize("pandas", [(PandaType.tres,), (PandaType.tres, PandaType.redPanda), ()])
-def test_a_real_comma_3_always_needs_its_cabin_camera(pandas):
-  # a real comma 3 has a TRES: with no cabin frame (a dead driver camera) it stays camera-required -> cameraMalfunction
-  tracker = CabinCameraTracker("tici")
+@pytest.mark.parametrize("bcds", [(), ("0600",), ("0600", "0700"), ("0900",)])
+def test_a_real_comma_3_always_needs_its_cabin_camera(tmp_path, bcds):
+  # TRES on SPI (nothing on USB), or an early comma 3 DOS (0600): with no cabin frame (a dead driver camera) it stays
+  # camera-required -> cameraMalfunction
+  tracker = _tracker(tmp_path, "tici", *bcds)
   for _ in range(5):
-    assert not tracker.update(_sm(pandas=pandas))
+    assert not tracker.update(_sm())
 
 
-def test_a_c3xl_clone_runs_camera_less_until_its_first_cabin_frame():
-  tracker = CabinCameraTracker("tici")
-  assert not tracker.update(_sm(pandas=()))  # no pandaStates yet: camera required
+def test_a_c3xl_clone_runs_camera_less_until_its_first_cabin_frame(tmp_path):
+  tracker = _tracker(tmp_path, "tici", "0601")
   assert tracker.update(_sm()) and tracker.update(_sm())
   assert not tracker.update(_sm(cabin=12))
   assert not tracker.update(_sm())  # a camera seen once stays required
 
 
-def test_a_driver_state_also_counts_as_a_cabin_camera():
-  assert not CabinCameraTracker("tici").update(_sm(driver_state=3))
+def test_a_clone_on_its_old_firmware_is_not_yet_camera_less():
+  # until pandad flashes our F4 firmware the marker is missing: the camera stays required (fails safe)
+  answers = [False]
+  tracker = CabinCameraTracker("tici", clone_check=lambda: answers[0])
+  assert not tracker.update(_sm())
+  answers[0] = True
+  assert tracker.update(_sm())
+
+
+def test_a_driver_state_also_counts_as_a_cabin_camera(tmp_path):
+  assert not _tracker(tmp_path, "tici", "0601").update(_sm(driver_state=3))
 
 
 def _dm_sm(v_ego, steering_pressed=False, enabled=True):

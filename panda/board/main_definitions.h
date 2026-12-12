@@ -10,6 +10,8 @@ uint32_t uptime_cnt = 0;
 uint16_t reset_flags = 0U;
 #ifdef STM32F4
 uint16_t sound_output_level = 0U;
+// HW_VARIANT_UNO_STRAPS when the board was detected by the UNO-strap fallback (stm32f4/board.h)
+uint8_t hw_variant = 0U;
 #endif
 
 // heartbeat state

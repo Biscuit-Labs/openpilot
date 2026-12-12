@@ -66,3 +66,33 @@ def test_the_f4_app_detects_uno_strapped_boards_as_a_dos():
   detect = detect[:detect.index("\n}\n")]
   assert "detect_with_pull(GPIOB, 15, PULL_UP)" in detect
   assert detect.count("current_board = &board_dos;") == 2
+
+
+def _source(rel):
+  return (Path(__file__).parents[1] / "board" / rel).read_text()
+
+
+def test_only_the_uno_strap_fallback_sets_the_clone_marker():
+  board = _source("stm32f4/board.h")
+  detect = board[board.index("void detect_board_type"):]
+  detect = detect[:detect.index("\n}\n")]
+  first, fallback = detect.split("} else if (!detect_with_pull(GPIOB, 15, PULL_UP)) {")
+  # a real comma 3 DOS (B1 and B7 low) keeps bcdDevice 0x0600; only the UNO-strapped clone board gets 0x0601
+  assert "hw_variant" not in first
+  assert "hw_variant = HW_VARIANT_UNO_STRAPS;" in fallback
+  assert "#define HW_VARIANT_UNO_STRAPS 0x01U" in board
+
+
+def _guarded_f4(src, needle):
+  before = src[:src.index(needle)].splitlines()
+  opened = [i for i, line in enumerate(before) if line.strip() == "#ifdef STM32F4"]
+  closed = [i for i, line in enumerate(before) if line.strip() == "#endif"]
+  return bool(opened) and (not closed or opened[-1] > closed[-1])
+
+
+def test_the_marker_goes_in_the_bcddevice_low_byte_on_the_f4_only():
+  # H7 pandas (every TRES, so every later comma 3) build exactly as before
+  assert _guarded_f4(_source("drivers/usb.h"), "device_desc[12] = hw_variant;")
+  assert _guarded_f4(_source("main_definitions.h"), "uint8_t hw_variant = 0U;")
+  assert _guarded_f4(_source("bootstub_declarations.h"), "uint8_t hw_variant = 0U;")
+  assert _guarded_f4(_source("main_declarations.h"), "extern uint8_t hw_variant;")

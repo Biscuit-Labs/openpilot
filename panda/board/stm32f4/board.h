@@ -12,6 +12,9 @@
 #include "board/drivers/clock_source.h"
 #include "board/boards/dos.h"
 
+// low byte of bcdDevice: a DOS found through the UNO straps (MR.ONE C3XL clone), never a real comma 3 DOS
+#define HW_VARIANT_UNO_STRAPS 0x01U
+
 void detect_board_type(void) {
   set_gpio_output(GPIOC, 14, 1);
   set_gpio_output(GPIOC, 5, 1);
@@ -21,6 +24,7 @@ void detect_board_type(void) {
   } else if (!detect_with_pull(GPIOB, 15, PULL_UP)) {
     // comma 3 clone boards (MR.ONE "lite") carry the old UNO straps but are wired as a DOS
     hw_type = HW_TYPE_DOS;
+    hw_variant = HW_VARIANT_UNO_STRAPS;
     current_board = &board_dos;
   }
 

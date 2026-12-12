@@ -465,6 +465,13 @@ class Updater:
         self._check_thread = threading.Thread(target=self._run_checks, name='updater-metadata', daemon=True)
         self._check_thread.start()
 
+  def _clear_failed_count(self) -> None:
+    """The source answered a CHECK, so the Download row should stop reporting a failed check."""
+    try:
+      self.params.put("UpdateFailedCount", 0, block=True)
+    except Exception:
+      cloudlog.exception("updater could not clear UpdateFailedCount after a successful check")
+
   def _run_checks(self):
     while not self._closed.is_set():
       with self._request_lock:
@@ -477,6 +484,7 @@ class Updater:
         if commit is not None and self.get_commit_hash(BASEDIR) != commit:
           raise FastUpdateError('Installed revision changed; refresh and try again')
         self.check_for_update(branch)
+        self._clear_failed_count()
         if (download_after and self.wake_automatic is not None and not self.params.get_bool('DoReboot') and
             download_permitted(self.params, manual=False) and self.update_available and not self.latest_update_ready):
           self.wake_automatic()
@@ -905,6 +913,15 @@ def recover_fast_state(params):
     params.put('UpdaterFastState', state, block=True)
 
 
+def stored_failed_count(params, fallback: int) -> int:
+  """UpdateFailedCount as stored, or the loop's own count when the stored value cannot be read."""
+  try:
+    return max(0, int(params.get("UpdateFailedCount") or 0))
+  except Exception:
+    cloudlog.exception("updater could not read UpdateFailedCount")
+    return fallback
+
+
 def main() -> None:
   params = Params()
 
@@ -927,7 +944,7 @@ def main() -> None:
       params.put("InstallDate", t, block=True)
 
     updater = Updater()
-    update_failed_count = max(0, params.get("UpdateFailedCount") or 0)
+    update_failed_count = stored_failed_count(params, 0)
     wait_helper = WaitTimeHelper(metadata=updater.request_check)
     wait_helper.idle_tick = lambda: updater.maybe_install(lambda: not wait_helper.ready_event.is_set())
     updater.wake_automatic = wait_helper.wake_automatic
@@ -944,6 +961,9 @@ def main() -> None:
     first_run = True
     while True:
       requested, request_generation, fast_target = wait_helper.current_request()
+      # Every pass stores its count; a successful CHECK (Updater._run_checks) clears it, so start from the stored value.
+      update_failed_count = stored_failed_count(params, update_failed_count)
+      count_before_request = update_failed_count
 
       # Attempt an update
       exception = None
@@ -1020,6 +1040,9 @@ def main() -> None:
       except Exception as e:
         cloudlog.exception("uncaught updated exception, shouldn't happen")
         exception = str(e)
+        if fast_requested and isinstance(e, FastUpdateIncompatible):
+          # Fast Update refused this target (it needs a full update); the updater did not fail to reach it.
+          update_failed_count = count_before_request
         if requested != UserRequest.VERSIONS:
           OVERLAY_INIT.unlink(missing_ok=True)
 

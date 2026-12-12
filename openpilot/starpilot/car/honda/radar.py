@@ -280,7 +280,8 @@ def _xcp_target_qualifies(
   # already locked on this target: exit thresholds (hysteresis, entry thresholds unchanged). hyst_release=None: instant camera-point release (>5 m nearer);
   # the caller (RadarD.update_tracks) passes the persistent camera/vision release decision instead
   released = (xd - pd) > LEAD_STAB_XCP_HYST_NEAR_RELEASE_M if hyst_release is None else hyst_release
-  stab_exit = LEAD_STAB_XCP_HYST and is_locked and not released
+  # no exit widening without XCP lateral (yRel == 0.0 means lateral invalid): test_xcp_locked_closing_requires_nonzero_yrel_and_inlane_py
+  stab_exit = LEAD_STAB_XCP_HYST and is_locked and not released and xy != 0.0
   if dy > XCP_ASSIST_MAX_DY_M + (LEAD_STAB_XCP_DY_EXIT_ADD_M if stab_exit else 0.0):
     return False, math.inf
   op_tid = t.get("op_track_id")

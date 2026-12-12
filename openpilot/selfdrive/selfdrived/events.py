@@ -242,7 +242,7 @@ def soft_disable_alert(alert_text_2: str) -> AlertCallbackType:
 
 def _eps_fault_text() -> str:
   """The modified-EPS interlock fault named by card (opendbc honda eps_fault_text), "" when there is none."""
-  from opendbc.car.honda.eps_fault_text import read_fault_text
+  from opendbc.car.honda.meps.fault_text import read_fault_text
   return read_fault_text()
 
 

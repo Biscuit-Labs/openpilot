@@ -23,11 +23,11 @@ A fault sets carState.steerFaultTemporary. Only checksum- and counter-valid fram
 angle_ready is True only when nothing faults; CarController sends angle payloads only then.
 """
 from opendbc.car.carlog import carlog
-from opendbc.car.honda.angle_profiles import angle_profile
-from opendbc.car.honda.honda_meps_angle_mode import angle_mode
+from opendbc.car.honda.meps.angle_profiles import angle_profile
+from opendbc.car.honda.meps.angle_mode import angle_mode
 from opendbc.car.honda.meps import stock_status
 from opendbc.car.honda.meps.protocol import KNOWN_BUILDS, MODE_ANGLE, decode_layout4, is_layout4, protocol_of
-from opendbc.car.honda.modified_eps import modified_eps
+from opendbc.car.honda.meps.modified_eps import modified_eps
 from opendbc.car.honda.values import CAR
 
 STATUS_TIMEOUT_FRAMES = 50   # carState updates (100 Hz): 0.5 s, 25 periods of the 50 Hz frame

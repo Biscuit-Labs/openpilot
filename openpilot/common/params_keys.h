@@ -444,7 +444,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"JetlinkProgress", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"Version", {PERSISTENT, STRING}},
 
-    // Honda angle mode (opendbc/car/honda/honda_meps_angle_mode.py, modified_eps.py)
+    // Honda angle mode (opendbc/car/honda/meps/angle_mode.py, modified_eps.py)
     {"HondaEpsAngleRateLimit", {PERSISTENT, INT, "170"}},  // deg/s ceiling on desired wheel-angle slew (EPS slew ~170); 0 disables
     {"HondaMepsAngleMode", {PERSISTENT, BOOL, "1"}},  // modified-EPS angle mode (EPS build 0x15): steer by angle; read at car start. Was HondaClarityAngleMode (migrated once, honda_eps_settings)
     {"HondaAccordT2FAngleEps", {PERSISTENT, BOOL, "0"}},  // 9th-gen Accord: the T2F EPS runs the angle image (39990+T2F+L310); declared, the EPS has no CAN diagnostics

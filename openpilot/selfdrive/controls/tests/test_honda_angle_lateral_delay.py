@@ -1,5 +1,5 @@
 """Honda angle mode keeps vfn's 0.1 s model-curvature smoothing (honda_angle_timing); torque mode (stock EPS) takes the default."""
-from opendbc.car.honda.honda_meps_angle_mode import apply_angle_mode
+from opendbc.car.honda.meps.angle_mode import apply_angle_mode
 from opendbc.car.honda.tests.test_modified_eps import eps, params
 from opendbc.car.honda.values import CAR
 from openpilot.selfdrive.controls.lib.honda_angle_timing import LAT_SMOOTH_SECONDS, lateral_smooth_seconds

@@ -32,7 +32,7 @@ import numpy as np
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from opendbc.car.structs import car
-from opendbc.car.honda.modified_eps import lane_change_nudge_torque
+from opendbc.car.honda.meps.modified_eps import lane_change_nudge_torque
 from openpilot.cereal.messaging import PubMaster, SubMaster
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.cereal.visionipc import VisionStreamType

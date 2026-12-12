@@ -221,7 +221,7 @@ static float honda_angle_interp(const float *xs, const float *ys, int n, float x
   return ret;
 }
 
-// the angle profiles' vehicle models (index = profile - 1), the same rows as opendbc car/honda/angle_profiles.py
+// the angle profiles' vehicle models (index = profile - 1), the same rows as opendbc car/honda/meps/angle_profiles.py
 static const AngleSteeringParams HONDA_ANGLE_VM_PARAMS[] = {
   // measured on-center SR and understeer per platform, cautious side (angle_profiles.py); a platform shares a row only
   // when its limit stays within 0.90-1.00 of its own model (test_angle_profiles.py)

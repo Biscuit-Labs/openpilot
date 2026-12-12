@@ -1,4 +1,4 @@
-"""Startup choice for the Honda angle-mode EPS build (opendbc car/honda/honda_meps_angle_mode.py).
+"""Startup choice for the Honda angle-mode EPS build (opendbc car/honda/meps/angle_mode.py).
 
 HondaMepsAngleMode (Night Star / Galaxy row "Angle Mode", default on) is read once, in card's pre-create hook, before
 the car interface, its controller and the first CarParams exist: steerControlType cannot change while driving, so a
@@ -12,7 +12,7 @@ An EPS that cannot be queried (the 9th-gen Accord's T2F EPS, no CAN diagnostics)
 owner declares the angle image with HondaAccordT2FAngleEps (default off), and the 0x6A4 build interlock still decides
 whether anything steers.
 """
-from opendbc.car.honda.honda_meps_angle_mode import ANGLE_MODE_PARAM, DECLARED_EPS_PARAM, apply_angle_mode, declare_angle_eps
+from opendbc.car.honda.meps.angle_mode import ANGLE_MODE_PARAM, DECLARED_EPS_PARAM, apply_angle_mode, declare_angle_eps
 
 DEFAULT = True
 

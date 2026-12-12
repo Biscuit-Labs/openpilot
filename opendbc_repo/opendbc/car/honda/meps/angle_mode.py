@@ -4,7 +4,7 @@
 "unknown_build") and nothing steers. The EPS owns the whole driver-override law, so openpilot never sends YIELD.
 
 Chosen at startup by the setting ANGLE_MODE_PARAM (Night Star / Galaxy row "Angle Mode", default on): card's startup
-hook (openpilot starpilot/car/honda/honda_meps_angle_mode.py) calls apply_angle_mode, which on a car with an angle-mode EPS
+hook (openpilot starpilot/car/honda/angle_mode_settings.py) calls apply_angle_mode, which on a car with an angle-mode EPS
 image sets HondaFlags.MEPS_ANGLE_MODE and steerControlType = angle. Off: the angle image runs its stock torque mode
 with the stock tune (torque frames; the v3 front end reads any non-angle frame as stock mode). On an EPS that is not a v3
 build, the 0x6A4 interlock never reports ready and no 0x6A2 arrives, so nothing steers (panda: 0x6A2 is an RX check).
@@ -41,7 +41,7 @@ import numpy as np
 from opendbc.car import DT_CTRL
 from opendbc.car import structs
 from opendbc.car.lateral import ISO_LATERAL_ACCEL
-from opendbc.car.honda.angle_profiles import AngleProfile, angle_profile, own_geometry, safety_param_bits, vm_angle_limit
+from opendbc.car.honda.meps.angle_profiles import AngleProfile, angle_profile, own_geometry, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, is_angle_image
 
 ANGLE_MODE_PARAM = "HondaMepsAngleMode"   # BOOL, default "1" (params_keys.h); read once at startup

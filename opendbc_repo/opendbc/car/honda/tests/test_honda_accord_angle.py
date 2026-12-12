@@ -54,7 +54,7 @@ def test_angle_fw_selects_angle_control(fw):
   CP = accord_cp(fw)
   assert CP.steerControlType == CarParams.SteerControlType.angle
   assert CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW
-  assert CP.safetyConfigs[0].safetyParam & HondaSafetyFlags.ACCORD_ANGLE
+  assert CP.safetyConfigs[0].safetyParam & HondaSafetyFlags.ANGLE
   assert CP.steerActuatorDelay == pytest.approx(P.ANGLE_STEER_ACTUATOR_DELAY)
   # the angle fw carries a ',' but is not a torque-modified EPS: it must not hit the MODIFIED_EPS_FW dashcam fallback
   assert not CP.dashcamOnly
@@ -68,7 +68,7 @@ def test_angle_fw_on_another_honda_is_not_angle_control():
                                False, False, False)
   assert CP.steerControlType == CarParams.SteerControlType.torque
   assert not CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW
-  assert not CP.safetyConfigs[0].safetyParam & HondaSafetyFlags.ACCORD_ANGLE
+  assert not CP.safetyConfigs[0].safetyParam & HondaSafetyFlags.ANGLE
 
 
 def test_mixed_eps_read_is_not_angle_control():
@@ -76,7 +76,7 @@ def test_mixed_eps_read_is_not_angle_control():
   CP = CarInterface.get_params(CAR.HONDA_ACCORD, gen_empty_fingerprint(), car_fw, False, False, False)
   assert CP.steerControlType == CarParams.SteerControlType.torque
   assert not CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW
-  assert not CP.safetyConfigs[0].safetyParam & HondaSafetyFlags.ACCORD_ANGLE
+  assert not CP.safetyConfigs[0].safetyParam & HondaSafetyFlags.ANGLE
   assert CP.dashcamOnly  # upstream: a ',' EPS outside MODIFIED_EPS_FW
 
 
@@ -97,7 +97,7 @@ def test_other_fw_keeps_torque_control(fw):
   CP = accord_cp(fw)
   assert CP.steerControlType == CarParams.SteerControlType.torque
   assert not CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW
-  assert not CP.safetyConfigs[0].safetyParam & HondaSafetyFlags.ACCORD_ANGLE
+  assert not CP.safetyConfigs[0].safetyParam & HondaSafetyFlags.ANGLE
   assert not CarController({Bus.pt: DBC[CAR.HONDA_ACCORD][Bus.pt]}, CP).angle_mode
 
 

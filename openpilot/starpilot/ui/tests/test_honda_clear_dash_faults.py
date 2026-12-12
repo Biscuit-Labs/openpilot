@@ -87,7 +87,7 @@ class HondaClearDashFaultsTests(unittest.TestCase):
     self.assertIs(self.params.get_default_value(KEY), False)
     self._use(honda_params(CAR.HONDA_CLARITY, True))
     request = row_change(self._row())
-    self.assertIsNotNone(request)
+    assert request is not None
     self.assertFalse(self.owner.apply(request), "needs the confirmation")
     self.assertTrue(self.owner.apply(replace(request, confirmation=True)))
     self.assertTrue(self.params.get_bool(KEY))
@@ -96,7 +96,9 @@ class HondaClearDashFaultsTests(unittest.TestCase):
   def test_change_is_refused_when_the_car_changed(self):
     from opendbc.car.honda.values import CAR
     self._use(honda_params(CAR.HONDA_CLARITY, True))
-    request = replace(row_change(self._row()), confirmation=True)
+    request = row_change(self._row())
+    assert request is not None
+    request = replace(request, confirmation=True)
     self._use(honda_params(CAR.HONDA_CIVIC_BOSCH, True))
     self.assertFalse(self.owner.apply(request))
     self.assertFalse(self.params.get_bool(KEY))

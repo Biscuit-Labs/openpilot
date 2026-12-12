@@ -110,14 +110,15 @@ class HondaSafetyFlags(IntFlag):
   RADARLESS = 8
   BOSCH_CANFD = 16
   BOSCH_CANFD_MVL = 64
-  ACCORD_ANGLE = 4096
+  # angle steering (honda.h HONDA_PARAM_ANGLE): with an angle profile (angle_profiles.py, param bits 15:13 and 8) the
+  # modified-EPS angle mode (HondaFlags.MEPS_ANGLE_MODE), on Nidec or Bosch; with no profile on classic Bosch, the Accord
+  # angle-loop EPS firmware (HondaFlags.EPS_ANGLE_LOOP_FW). Independent of every other option, which panda and stock_aol
+  # compare with the angle bits masked out.
+  ANGLE = 4096
   CLASSIC_LONG_AOL = 2048  # Exact marked DEBUG classic Bosch alpha owner.
   ALT_RADAR_AOL = 1024  # Exact marked DEBUG alpha owner; physical EPS/gear token.
   NIDEC_PEDAL_AOL = 512  # Model1 only; distinct from model20 STOCK_TJA.
   STOCK_TJA = 512  # Marked MDX4G AOL; EPS status1 is healthy TJA lockout.
-  # Nidec Clarity angle-mode EPS (HondaFlags.MEPS_ANGLE_MODE): panda bounds the 0xE4 angle target (honda.h). Independent
-  # of every other Nidec option, which panda and stock_aol compare with this bit masked out.
-  MEPS_ANGLE = 4096
 
 
 class HondaFlags(IntFlag):
@@ -143,33 +144,17 @@ class HondaFlags(IntFlag):
   BOSCH_TJA_CONTROL = 4096
   EPS_MODIFIED = 8192
   GAS_INTERCEPTOR = 16384
-  # exact EPS firmware profiles with traced variable-gear-ratio tables (same bits as vfn).
-  VGR_CLARITY_TRW_A020 = 32768
-  VGR_CIVIC_TBA_C020 = 65536
-  VGR_INSIGHT_TXM_A040 = 131072
-  VGR_CRV_TLA_A040 = 262144
-  VGR_CIVIC_TBA_C120 = 524288
+  EPS_ANGLE_LOOP_FW = 32768  # the Accord EPS reports the angle-loop firmware (is_accord_eps_angle_loop_fw)
+  EPS_FW_UNREAD = 65536  # Accord with no EPS fw response: the firmware family is unknown, so do not steer
   # some Nidec hybrids (Clarity) report brake hold on BRAKE_HOLD_HYBRID_ALT (0x223) instead of VSA_STATUS
-  HYBRID_ALT_BRAKEHOLD = 1048576
-  # measured on the road: the RDX's TJB-A220 image has no angle table (see steer_ratio.py); vfn uses 1048576, which
-  # 7.0 gives HYBRID_ALT_BRAKEHOLD
-  VGR_RDX_TJB_A220 = 2097152
-  # the Ridgeline's T6Z-A110 rack is constant-ratio and its image has no angle table (see steer_ratio.py)
-  VGR_RIDGELINE_T6Z_A110 = 4194304
-  # the Odyssey's THR-A020 rack is constant-ratio by Honda's spec and its image has no angle table (see steer_ratio.py)
-  VGR_ODYSSEY_THR_A020 = 8388608
-  # Clarity angle-mode EPS build (rwd-xray lab/clarity/CLARITY_ANGLE_MODE_20261117): openpilot sends an angle target in
-  # 0xE4 instead of a torque, only once 0x6A4 reports mode 3 on an angle build (honda_meps_angle_mode.py). Chosen at startup.
-  MEPS_ANGLE_MODE = 16777216
-  # the Accord EPS reports the angle-loop firmware (is_accord_eps_angle_loop_fw); also selects its rack map (steer_ratio.py)
-  EPS_ANGLE_LOOP_FW = 33554432  # 16777216 is MEPS_ANGLE_MODE
-  # an angle EPS image the owner declares (honda_meps_angle_mode.declare_angle_eps) because the EPS cannot be queried: the
+  HYBRID_ALT_BRAKEHOLD = 131072
+  # modified-EPS angle mode (meps/): openpilot sends an angle target in 0xE4 instead of a torque, only once 0x6A4
+  # reports an angle build in mode 3 (meps/angle_mode.py). Chosen at startup.
+  MEPS_ANGLE_MODE = 262144
+  # an angle EPS image the owner declares (meps/angle_mode.declare_angle_eps) because the EPS cannot be queried: the
   # 9th-gen Accord's T2F EPS has no CAN diagnostics. Stands in for the '+' firmware version; the 0x6A4 build interlock
   # still decides whether anything steers.
-  EPS_DECLARED = 67108864
-  # Accord with no EPS fw response: the firmware family is unknown, so do not steer (StarPilot 7.1.0; their 65536 is
-  # VGR_CIVIC_TBA_C020 here)
-  EPS_FW_UNREAD = 134217728
+  EPS_DECLARED = 524288
 
 
 # Accord EPS angle-loop firmware families: 39990-TVA,A16 (the A160 compile: A16A, A16B, A16C ...) or 39990-TVA,A34

@@ -166,12 +166,15 @@ class CarController(CarControllerBase):
     # lane change and cancels it after. The toggle is attached from openpilot (bcan_blinker_settings)
     self.bcan_blinker = BcanBlinker() if CP.flags & HondaFlags.HAS_BSM else None
     self.bcan_blinker_settings = None
+    # Nidec with openpilot longitudinal: clear the radar's fault fields in our ACC_HUD (hondacan.create_acc_hud). The toggle
+    # is attached from openpilot (dash_fault_settings); without it the fields are copied as before
+    self.dash_fault_settings = None
     self.last_button_frame = 0
     self.icbm_last_car_counter = -1
     self.icbm_sync_phase = 0
     self.tja_control = bool(CP.flags & HondaFlags.BOSCH_TJA_CONTROL)
-    # angle mode (protocol v3, build 0x15, meps/protocol.py): a profile car (angle_profiles.py) is linear from the
-    # start, with the sender's limits from panda's row for it
+    # angle mode (protocol v3, meps/protocol.py): rack-linear, with the sender's limits from panda's row for the car
+    # (angle_profiles.py)
     self.angle_sender = AngleModeSender(angle_profile(CP)) if angle_mode(CP) else None
     self.apply_angle_raw = 0
     self.modified_eps_settings = None   # openpilot attaches the angle-mode settings (Min Steer Speed, rate limit)
@@ -277,11 +280,13 @@ class CarController(CarControllerBase):
       accel = actuators.accel
       gas, brake = compute_gas_brake(actuators.accel, CS.out.vEgo, self.CP)
       if self.keep_pcm_acc:
-        brake = self.standstill_hold.update(brake, CS.out.standstill, actuators.longControlState == LongCtrlState.stopping)
+        brake = self.standstill_hold.update(brake, CS.out.standstill, actuators.longControlState == LongCtrlState.stopping,
+                                            CS.out.vEgo)
     else:
       accel = 0.0
       gas, brake = 0.0, 0.0
       self.standstill_hold.latched = False
+      self.standstill_hold.floor = 0.0
 
     # *** rate limit steer ***
     if _projection is not None:
@@ -300,7 +305,6 @@ class CarController(CarControllerBase):
       # no angle build announced has no angle sender: that is the stock torque path below.
       limited_torque = 0.0
       mset = current_settings(self.modified_eps_settings)
-      self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
       lkas_active = bool(CC.latActive and not below_min_steer_speed(CS.out.vEgo, mset.min_steer_speed_mph))
     else:
       limited_torque = rate_limit(torque_cmd, self.last_torque, -self.params.STEER_DELTA_DOWN * DT_CTRL,
@@ -346,7 +350,6 @@ class CarController(CarControllerBase):
       # law. Targets go out only while 0x6A4 reports the v3 build ready (angle_ready); any other firmware ignores these frames
       # (request 0) and eps_cal_status faults it, so nothing steers.
       settings = current_settings(self.modified_eps_settings)
-      self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
       self.apply_angle_raw, sent = self.angle_sender.update(
         lkas_active, actuators.steeringAngleDeg, CS.out.steeringAngleDeg, CS.out.vEgo, angle_ready,
         CS.out.steeringRateDeg, ENGAGE_FADE_S, rate_limit_deg_s=settings.angle_rate_limit_deg_s)
@@ -468,7 +471,9 @@ class CarController(CarControllerBase):
       if self.CP.openpilotLongitudinalControl:
         # On Nidec, this also controls longitudinal positive acceleration
         can_sends.append(hondacan.create_acc_hud(self.packer, self.CAN.pt, self.CP, CC.enabled, pcm_speed, pcm_accel,
-                                                 hud_control, hud_v_cruise, CS.is_metric, CS.acc_hud))
+                                                 hud_control, hud_v_cruise, CS.is_metric, CS.acc_hud,
+                                                 clear_dash_faults=(self.dash_fault_settings is not None and
+                                                                    self.dash_fault_settings.current())))
 
       steering_available = CS.out.cruiseState.available and CS.out.vEgo > max(self.params.STEER_GLOBAL_MIN_SPEED, self.CP.minSteerSpeed)
       # the cluster shows outline lanes once the driver has turned the wheel for 0.5 s and fills them 1 s after letting

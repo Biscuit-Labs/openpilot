@@ -540,15 +540,15 @@ def _advance(test, dt_us=10_000):
 
 class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecHybridSafety):
   """
-    Clarity on the angle-mode EPS build (safety bit MEPS_ANGLE), protocol v3: 0xE4 bytes 0-1 are an angle target
-    (0x14A raw, 0.1 deg) in an angle frame (byte 2 bits 3:2 = 3 with the request bit 0; 0x4C DRIVE, YIELD 0x0C is blocked); STANDBY
-    (0x0D, target 0) while not steering; byte 3 always 0. Every Nidec hybrid test still runs; the angle rule only
-    tightens 0xE4.
+    Clarity on the angle-mode EPS build (safety bit ANGLE, its row 11), protocol v3: 0xE4 bytes 0-1 are an angle target
+    (the rack-linear 0x6A2 raw, 0.1 deg) in an angle frame (byte 2 bits 3:2 = 3 with the request bit 0; 0x4C DRIVE, YIELD
+    0x0C is blocked); STANDBY (0x0D, target 0) while not steering; byte 3 always 0. 0x6A2 EPS_LINEAR_ANGLE is the RX check
+    and the only measured angle. Every Nidec hybrid test still runs; the angle rule only tightens 0xE4.
   """
   DBC = "honda_clarity_hybrid_2018_can_generated"
-  SAFETY_PARAM = HondaSafetyFlags.MEPS_ANGLE
-  LINEAR = False          # linear-angle EPS (0x6A2, build 0x0C on): see TestHondaNidecClarityLinearAngleSafety
-  ANGLE_MAX_CAN = 5001    # panda's cap + 1 (0.1 deg)
+  PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_CLARITY]
+  SAFETY_PARAM = HondaSafetyFlags.ANGLE | safety_param_bits(PROFILE)
+  ANGLE_MAX_CAN = 5785    # panda's cap + 1 (0.1 deg)
 
   # EPS jump threshold (honda.h), speed m/s -> 0.1 deg per frame
   JUMP = ([0., 5., 8., 10., 12., 15., 20., 25., 30.], [40, 40, 31, 25, 19, 10, 10, 10, 10])
@@ -571,22 +571,31 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
     # what CarController sends from the sender's output (meps/protocol.py): DRIVE while steering, else STANDBY (never YIELD)
     return self._v3_msg(raw if sent else 0, 0x4C if sent else 0x0D)
 
+  def _lin_msg(self, raw, counter=None, corrupt=False):
+    values = {"LINEAR_ANGLE": -raw / 10., "PUBLISHED_ANGLE": -raw / 10.}
+    if counter is not None:
+      values["COUNTER"] = counter
+    fix = (lambda m: (m[0], m[1][:7] + bytes([m[1][7] ^ 0x01]), m[2])) if corrupt else None
+    return self.packer.make_can_msg_safety("EPS_LINEAR_ANGLE", self.PT_BUS, values, fix_checksum=fix)
+
   def _set_meas(self, raw, checksum_ok=True):
     for _ in range(6):
-      corrupt = None if checksum_ok else (lambda m: (m[0], m[1][:7] + bytes([m[1][7] ^ 0x01]), m[2]))
-      self._rx(self.packer.make_can_msg_safety("STEERING_SENSORS", self.PT_BUS, {"STEER_ANGLE": -raw / 10.}, fix_checksum=corrupt))
+      self._rx(self._lin_msg(raw, corrupt=not checksum_ok))
+
+  def _set_published(self, raw):
+    for _ in range(6):
+      self._rx(self.packer.make_can_msg_safety("STEERING_SENSORS", self.PT_BUS, {"STEER_ANGLE": -raw / 10.}))
 
   def _set_speed(self, v_ms):
     for _ in range(6):
       self._rx(self._speed_msg(v_ms * 3.6))
 
   def _meas_msg(self, raw):
-    # one measured-angle frame: 0x14A here, 0x6A2 on a linear-angle EPS
-    return self.packer.make_can_msg_safety("STEERING_SENSORS", self.PT_BUS, {"STEER_ANGLE": -raw / 10.})
+    return self._lin_msg(raw)
 
   def _std(self, v_ms):
-    from opendbc.car.honda import honda_meps_angle_mode as cam
-    return cam.std_angle_limit(v_ms, self.LINEAR)
+    # the vehicle-model 3.6 m/s^2 angle, deg (lateral.h get_angle_from_curvature), capped at 578.4
+    return vm_angle_limit(v_ms, self.PROFILE)
 
   def _v3_msg(self, target, b2):
     # protocol v3: byte 2 = DRIVE 0x4C or STANDBY 0x0D (any other value is for the blocked cases), request 0, byte 3 0
@@ -625,13 +634,11 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
 
   def _alim(self, v_ms):
     from opendbc.car.honda import honda_meps_angle_mode as cam
-    return cam.angle_limit(v_ms, self.LINEAR)
+    return cam.angle_limit(v_ms, self.PROFILE)
 
   def _sender(self):
     from opendbc.car.honda import honda_meps_angle_mode as cam
-    sender = cam.AngleModeSender()
-    sender.linear = self.LINEAR
-    return sender
+    return cam.AngleModeSender(self.PROFILE)
 
   def _lim(self, v_ms):
     # panda's 3.6 m/s^2 angle at speed - 1 m/s (0.1 deg), the same function the sender uses at its own speed
@@ -689,8 +696,8 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
         self.assertTrue(self._tx(self._angle_msg(sign * step)))
 
   def test_jerk_step_is_the_standard_rate(self):
-    # 3.6 m/s^3 = the 3.6 m/s^2 angle per second; at 21 m/s (panda speed 20) that is 31.8 deg/s, 0.318 deg per frame
-    self.assertEqual(self._step(21.), 4)
+    # 3.6 m/s^3 = the 3.6 m/s^2 angle per second; at 21 m/s (panda speed 20) that is 28.7 deg/s, 0.287 deg per frame
+    self.assertEqual(self._step(21.), 3)
     self.assertEqual(self._step(3.), 41)    # low speed: the EPS jump threshold (4 deg/frame) is tighter
 
   def test_lateral_accel_limit(self):
@@ -710,12 +717,14 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
         self.assertFalse(self._tx(self._v3_msg(-lim - 2, b2)), (v, lim))   # moving back in, still beyond
 
   def test_limit_numbers(self):
-    # 0.9 x angle_ref AMAX: 31.8 deg at 20 m/s, 18.4 at 30; 1/v^2 outside 5-30 m/s; capped at 500 deg
-    self.assertEqual(self._lim(21.), 318)
-    self.assertEqual(self._lim(31.), 184)
-    self.assertEqual(self._lim(41.), int(183.6 * 900 / 1600 + 1))
-    self.assertEqual(self._lim(5.), int(3411 * 25 / 16 + 1) if 3411 * 25 / 16 < 5000 else 5001)
-    self.assertEqual(self._lim(2.), 5001)
+    # row 11 (the Clarity's measured SR 17.38, wheelbase 2.75, slip -0.00049; near its old table rule 5-30 m/s, see
+    # test_angle_profiles.py): 29.4 deg at 20 m/s, 15.7 at 30, 103.1 at 10, 397.9 at 5; capped at 578.4 deg
+    self.assertEqual(self.PROFILE.index, 11)
+    self.assertEqual(self._lim(21.), 294)
+    self.assertEqual(self._lim(31.), 158)
+    self.assertEqual(self._lim(11.), 1031)
+    self.assertEqual(self._lim(6.), 3980)
+    self.assertEqual(self._lim(2.), 5785)
 
   def test_held_target_as_the_limit_shrinks(self):
     lim10 = self._lim(10.)
@@ -753,7 +762,7 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
     self.safety.set_timer(1_000_000 + 50_001)
     self.assertFalse(self._tx(self._angle_msg(100)))
     self.assertTrue(self._tx(self._angle_msg(0, False, False)))
-    # a 0x14A with a bad checksum fails its RX check: it neither refreshes nor moves the measured angle
+    # a 0x6A2 with a bad checksum fails its RX check: it neither refreshes nor moves the measured angle
     self._set_meas(500, checksum_ok=False)
     self.safety.set_controls_allowed(True)
     self.assertFalse(self._tx(self._angle_msg(500)))
@@ -820,7 +829,7 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
     self.assertTrue(self._tx(self._v3_msg(0, 0x4C)))
 
   def test_first_target_window_is_the_recent_wheel_samples(self):
-    # from the wheel = within one step of any of the last 6 0x14A samples (the standard's inactive check window)
+    # from the wheel = within one step of any of the last 6 0x6A2 samples (the standard's inactive check window)
     v = 21.
     step = self._step(v)
     self._start(0, v)
@@ -832,7 +841,7 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
 
   def test_sender_engage_with_the_wheel_moving(self):
     # review Q-1: the request rises while the wheel is turning; openpilot sees the angle 1-2 frames late (carState is
-    # 10-20 ms older than the newest 0x14A). After 0.3 s the wheel follows what passes. Every frame must pass.
+    # 10-20 ms older than the newest 0x6A2). After 0.3 s the wheel follows what passes. Every frame must pass.
     for v in (10., 20., 30.):
       for rate in (20., 60.):
         for lag in (1, 2):
@@ -842,7 +851,7 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
             if i < 30:
               wheel += rate * 0.01
             hist = [wheel] + hist[:2]
-            # one 0x14A per 10 ms frame, as on the car
+            # one 0x6A2 per 10 ms frame, as on the car
             self._rx(self._meas_msg(round(10 * wheel)))
             raw, req = sender.update(True, 0., hist[lag], v, True, rate if i < 30 else 0., 0.)
             _advance(self)
@@ -855,7 +864,7 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
     # down (STANDBY frames, which pass) until the wheel comes inside, then engages at the wheel
     for v, start in ((8., 180.), (7., 230.), (12., 80.)):
       lim = self._std(v)
-      start = max(start, 1.05 * lim)          # beyond the limit in this class's units (unchanged for 0x14A)
+      start = max(start, 1.05 * lim)          # beyond the limit in this class's units
       self.assertGreater(start, lim)
       self._start(0, v)
       sender, wheel, engaged = self._sender(), start, False
@@ -889,92 +898,31 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
     self._set_speed(10.)
     self.assertFalse(self._tx(self._angle_msg(0)))
 
-
-class TestHondaNidecClarityLinearAngleSafety(TestHondaNidecClarityAngleSafety):
-  """
-    Clarity on a linear-angle EPS build (0x0C on): the first valid 0x6A2 EPS_LINEAR_ANGLE latches linear mode; the target
-    and the measured angle are the rack-linear angle and the limits are the same physical limits in linear units. Every
-    test of the 0x14A rule runs again here with the measured angle sent on 0x6A2.
-  """
-  LINEAR = True
-  ANGLE_MAX_CAN = 5785
-
-  def _lin_msg(self, raw, counter=None, corrupt=False):
-    values = {"LINEAR_ANGLE": -raw / 10., "PUBLISHED_ANGLE": -raw / 10.}
-    if counter is not None:
-      values["COUNTER"] = counter
-    fix = (lambda m: (m[0], m[1][:7] + bytes([m[1][7] ^ 0x01]), m[2])) if corrupt else None
-    return self.packer.make_can_msg_safety("EPS_LINEAR_ANGLE", self.PT_BUS, values, fix_checksum=fix)
-
-  def _set_meas(self, raw, checksum_ok=True):
-    for _ in range(6):
-      self._rx(self._lin_msg(raw, corrupt=not checksum_ok))
-
-  def _meas_msg(self, raw):
-    return self._lin_msg(raw)
-
-  def _set_true(self, raw):
-    for _ in range(6):
-      self._rx(self.packer.make_can_msg_safety("STEERING_SENSORS", self.PT_BUS, {"STEER_ANGLE": -raw / 10.}))
-
-  def test_limit_numbers(self):
-    # the published limits through the firmware VGR map: 31.5 deg at 20 m/s (published 31.8), 18.2 at 30 (18.4),
-    # 390 at 5 (341); the 500 deg published cap is 578.4 linear
-    # then scaled by the car-to-car spread (1 + 0.00049 v^2) / (1 + 0.00062 v^2): -4 % at 20 m/s, -7.5 % at 30
-    self.assertEqual(self._lim(21.), 302)
-    self.assertEqual(self._lim(31.), 168)
-    self.assertEqual(self._lim(6.), 3889)
-    self.assertEqual(self._lim(2.), 5783)                # 578.3 deg at 1 m/s, just under the 578.4 cap
-
-  def test_limit_above_the_table(self):
-    # past the linear table's last knot (80 m/s at panda speed) the limit continues as 1/v^2 from it
-    for v in (85., 101.):
-      lim = self._lim(v)
-      self._start(lim, v)
-      self.assertTrue(self._tx(self._angle_msg(lim)), (v, lim))
-      self.assertFalse(self._tx(self._angle_msg(lim + 1)), (v, lim))
-
-  def test_latched_linear_ignores_the_published_angle(self):
+  def test_published_angle_does_not_feed(self):
+    # 0x14A (the published, VGR angle) never stands in for 0x6A2: it neither moves nor refreshes the measured window
     self._start(0, 10.)
-    self._set_true(900)                                 # 0x14A no longer moves the measured window
+    self._set_published(900)
     self.assertFalse(self._tx(self._angle_msg(900)))
     self.assertTrue(self._tx(self._angle_msg(0, False, False)))
     self.assertTrue(self._tx(self._angle_msg(0)))
-
-  def test_stale_linear_angle_blocks_even_with_0x14a(self):
     self._start(100, 10.)
     self.safety.set_timer(1_000_000 + 50_000)
     self.assertTrue(self._tx(self._angle_msg(100)))
     self.safety.set_timer(1_000_000 + 50_001)
-    self._set_true(100)                                 # a fresh 0x14A does not stand in for 0x6A2
+    self._set_published(100)
     self.assertFalse(self._tx(self._angle_msg(100)))
 
-  def test_bad_checksum_never_latches(self):
-    v = 6.
-    from opendbc.car.honda import honda_meps_angle_mode as cam
-    pub = int(cam.std_angle_limit(v - 1.) * 10 + 1)     # the published-rule limit (0x14A mode)
-    self.safety.set_timer(1_000_000)
-    self.safety.set_controls_allowed(True)
-    self._set_speed(v)
-    for _ in range(6):
-      self._rx(self._lin_msg(pub + 50, corrupt=True))   # never valid: no latch
-    self._set_true(pub + 50)
-    self.assertTrue(self._tx(self._angle_msg(0, False, False)))
-    self.assertFalse(self._tx(self._angle_msg(pub + 50)))   # still the published rule: beyond its limit
-    self._set_meas(pub + 50)                            # a valid 0x6A2 latches: the linear limit is wider here
-    self.assertTrue(self._tx(self._angle_msg(0, False, False)))
-    self.assertTrue(self._tx(self._angle_msg(pub + 50)))
+  def test_angle_bit_needs_the_linear_angle(self):
+    # with the angle bit, 0x6A2 is an RX check: a bad checksum fails it, and an EPS that never sends it never steers
+    self.assertTrue(self._rx(self._lin_msg(0)))
+    self.assertFalse(self._rx(self._lin_msg(0, corrupt=True)))
 
-  def test_out_of_sequence_counter_does_not_refresh(self):
+  def test_profile_zero_never_steers(self):
+    # the angle bit with profile 0 on Nidec has no row (profile 0 is the Accord angle-loop rule, Bosch only): no DRIVE frame
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, HondaSafetyFlags.ANGLE)
     self._start(0, 10.)
-    self.safety.set_timer(1_000_000 + 40_000)
-    self._rx(self._lin_msg(0, counter=0))
-    self._rx(self._lin_msg(0, counter=2))               # skipped one: not a fresh sample
-    self.safety.set_timer(1_000_000 + 60_000)
-    self.assertFalse(self._tx(self._angle_msg(0)))      # the last in-sequence sample is 60 ms old
-    self._rx(self._lin_msg(0, counter=3))
+    self.assertFalse(self._tx(self._angle_msg(0)))
     self.assertTrue(self._tx(self._angle_msg(0, False, False)))
-    self.assertTrue(self._tx(self._angle_msg(0)))
 
 
 class TestHondaNidecPcmAltSafety(TestHondaNidecPcmSafety):
@@ -1143,7 +1091,7 @@ class TestHondaBoschAltBrakeLinearAngleSafety(_HondaAngleStandardTests, HondaPcm
   """
   DBC = "acura_rdx_2020_can_generated"
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_CRV_5G]
-  SAFETY_PARAM = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.ANGLE | safety_param_bits(PROFILE)
   ANGLE_MAX_CAN = 5785
   JUMP = TestHondaNidecClarityAngleSafety.JUMP
 
@@ -1233,16 +1181,16 @@ class TestHondaBoschAltBrakeLinearAngleSafety(_HondaAngleStandardTests, HondaPcm
       self.assertFalse(self._tx(self._angle_msg(0)))
 
   def test_profile_without_a_row_never_steers(self):
-    # Bosch angle mode is always a profile: the unallocated 11..15 have no row (rows 1..10 exist)
-    for profile in (11, 15):
-      param = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.MEPS_ANGLE | ((profile & 7) << ANGLE_PROFILE_SHIFT) | (256 if profile & 8 else 0)
+    # Bosch angle mode is always a profile: the unallocated 12..15 have no row (rows 1..11 exist)
+    for profile in (12, 15):
+      param = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.ANGLE | ((profile & 7) << ANGLE_PROFILE_SHIFT) | (256 if profile & 8 else 0)
       self.safety.set_safety_hooks(self.SAFETY_MODEL, param)
       self._start(0, 10.)
       self.assertFalse(self._tx(self._angle_msg(0)), profile)
       self.assertTrue(self._tx(self._angle_msg(0, False, False)), profile)
     # the angle bit with no profile on a classic Bosch base config is the Accord angle-loop rule (ACCORD_ANGLE, the same
     # bit): not our angle mode, so no protocol v3 frame at all, not even STANDBY
-    self.safety.set_safety_hooks(self.SAFETY_MODEL, HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.MEPS_ANGLE)
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.ANGLE)
     self.safety.set_timer(1_000_000)
     self.safety.set_controls_allowed(True)
     self._set_speed(10.)
@@ -1264,7 +1212,7 @@ class TestHondaBoschRdxCarryAngleSafety(TestHondaBoschAltBrakeLinearAngleSafety)
     0x18F carry frames.
   """
   PROFILE = ANGLE_PROFILES[HONDA_CAR.ACURA_RDX_3G]
-  SAFETY_PARAM = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.ANGLE | safety_param_bits(PROFILE)
 
   def _f18f(self, p, marker=True, corrupt=False):
     # STEER_STATUS, 7 bytes, built raw: P bits 2:0 in byte 4, 6:3 in byte 5 high nibble, 7 in byte 6 bit 6; marker byte 6 bit 7
@@ -1427,7 +1375,7 @@ class TestHondaNidecProfileAngleSafety(_HondaAngleStandardTests, TestHondaNidecP
     model), on the Nidec hooks. Uses row 1 as the example profile. Every Nidec PCM test still runs.
   """
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_CRV_5G]
-  SAFETY_PARAM = HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.ANGLE | safety_param_bits(PROFILE)
   ANGLE_MAX_CAN = 5785
   JUMP = TestHondaNidecClarityAngleSafety.JUMP
   _angle_msg = TestHondaBoschAltBrakeLinearAngleSafety._angle_msg
@@ -1461,7 +1409,7 @@ class TestHondaNidecCivicLinearAngleSafety(TestHondaNidecProfileAngleSafety):
   """
   DBC = "honda_civic_touring_2016_can_generated"
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_CIVIC]
-  SAFETY_PARAM = HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.ANGLE | safety_param_bits(PROFILE)
 
   def test_limit_numbers(self):
     # row 2 (measured understeer, 11-23): 24.5 deg at 20 m/s, 12.9 at 30, 86.9 at 10; capped at 578.4 deg
@@ -1492,14 +1440,14 @@ class _HondaBoschSh2aLinearAngleBase(_HondaAngleStandardTests, HondaPcmEnableBas
     self.assertEqual(self._lim(2.), 5785)
 
   def test_profile_without_a_row_never_steers(self):
-    # Bosch angle mode is always a profile: the unallocated 11..15 have no row (rows 1..10 exist)
-    for profile in (11, 15):
-      self.safety.set_safety_hooks(self.SAFETY_MODEL, HondaSafetyFlags.MEPS_ANGLE | ((profile & 7) << ANGLE_PROFILE_SHIFT) | (256 if profile & 8 else 0))
+    # Bosch angle mode is always a profile: the unallocated 12..15 have no row (rows 1..11 exist)
+    for profile in (12, 15):
+      self.safety.set_safety_hooks(self.SAFETY_MODEL, HondaSafetyFlags.ANGLE | ((profile & 7) << ANGLE_PROFILE_SHIFT) | (256 if profile & 8 else 0))
       self._start(0, 10.)
       self.assertFalse(self._tx(self._angle_msg(0)), profile)
       self.assertTrue(self._tx(self._angle_msg(0, False, False)), profile)
     # the angle bit with no profile on a classic Bosch base config is the Accord angle-loop rule: no protocol v3 frame at all
-    self.safety.set_safety_hooks(self.SAFETY_MODEL, HondaSafetyFlags.MEPS_ANGLE)
+    self.safety.set_safety_hooks(self.SAFETY_MODEL, HondaSafetyFlags.ANGLE)
     self.safety.set_timer(1_000_000)
     self.safety.set_controls_allowed(True)
     self._set_speed(10.)
@@ -1510,14 +1458,14 @@ class _HondaBoschSh2aLinearAngleBase(_HondaAngleStandardTests, HondaPcmEnableBas
 class TestHondaBoschCivicLinearAngleSafety(_HondaBoschSh2aLinearAngleBase):
   """Civic Bosch (TGG-A120, TBA-C020, TBA-C120) on build 0x0C/0x0D, row 3 (its own measured model: 16.0 paramsd, K_us 0.00068 - 1 sigma)."""
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_CIVIC_BOSCH]
-  SAFETY_PARAM = HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.ANGLE | safety_param_bits(PROFILE)
   LIMITS = ((21., 279), (31., 156), (11., 945))
 
 
 class TestHondaBoschCrv5gLinearAngleSafety(_HondaBoschSh2aLinearAngleBase):
   """CR-V 5G (TLA-A040, TLA-A220) on build 0x0C/0x0D, row 1 (its own measured model, shared by the RDX and the Insight)."""
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_CRV_5G]
-  SAFETY_PARAM = HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.ANGLE | safety_param_bits(PROFILE)
   LIMITS = ((21., 293), (31., 169), (11., 961))
 
 
@@ -1525,7 +1473,7 @@ class TestHondaBoschInsightLinearAngleSafety(_HondaBoschSh2aLinearAngleBase):
   """Insight (TXM-A040) on build 0x0C/0x0D, row 1 (the CR-V's measured model; the Insight's own 17.66/-0.00074 is 0.91-1.00 of it)."""
   DBC = "honda_insight_ex_2019_can_generated"
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_INSIGHT]
-  SAFETY_PARAM = HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.ANGLE | safety_param_bits(PROFILE)
   LIMITS = ((21., 293), (31., 169), (11., 961))
 
 
@@ -1557,7 +1505,7 @@ class TestHondaBoschAccordLinearAngleSafety(_HondaAngleStandardTests, HondaPcmEn
   """
   DBC = "honda_civic_hatchback_ex_2017_can_generated"
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_ACCORD]
-  SAFETY_PARAM = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.ANGLE | safety_param_bits(PROFILE)
   ANGLE_MAX_CAN = 5785
   JUMP = TestHondaNidecClarityAngleSafety.JUMP
   for _n in ("_angle_msg", "_raw_e4", "_v3_msg", "_set_meas", "_meas_msg", "_set_speed", "_start", "_lim", "_std", "_step",
@@ -1668,7 +1616,7 @@ class TestHondaBoschAccordLongLinearAngle(unittest.TestCase):
     (radar disabled). The angle rule is the same; the Bosch longitudinal tests run in TestHondaBoschLongSafety.
   """
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_ACCORD]
-  SAFETY_PARAM = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.BOSCH_LONG | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.BOSCH_LONG | HondaSafetyFlags.ANGLE | safety_param_bits(PROFILE)
   PT_BUS = 1
 
   def setUp(self):
@@ -1719,7 +1667,7 @@ class TestHondaNidecFitAngleSafety(_HondaAngleStandardTests, TestHondaNidecPcmAl
     check, the vehicle model) on the Nidec hooks with alt SCM messages. Every Nidec alt PCM test still runs.
   """
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_FIT]
-  SAFETY_PARAM = HondaSafetyFlags.NIDEC_ALT | HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.NIDEC_ALT | HondaSafetyFlags.ANGLE | safety_param_bits(PROFILE)
   ANGLE_MAX_CAN = 5785
   JUMP = TestHondaNidecClarityAngleSafety.JUMP
   _angle_msg = TestHondaBoschAltBrakeLinearAngleSafety._angle_msg
@@ -1756,7 +1704,7 @@ class TestHondaNidecRidgelineAngleSafety(TestHondaNidecProfileAngleSafety):
     Profile 5 (HONDA_RIDGELINE, V850 T6Z-A110 angle build 0x0C): the profile rule on the Nidec hooks with the Ridgeline row
   """
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_RIDGELINE]
-  SAFETY_PARAM = HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.ANGLE | safety_param_bits(PROFILE)
   LIMITS = {21.: 383, 31.: 220, 11.: 1266, 2.: 5785}
 
   def test_limit_numbers(self):
@@ -1772,7 +1720,7 @@ class TestHondaNidecPilotAngleSafety(TestHondaNidecRidgelineAngleSafety):
     Profile 6 (HONDA_PILOT, V850 TG7-A070 angle build 0x0C; measured geometry from one public route)
   """
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_PILOT]
-  SAFETY_PARAM = HondaSafetyFlags.MEPS_ANGLE | safety_param_bits(PROFILE)
+  SAFETY_PARAM = HondaSafetyFlags.ANGLE | safety_param_bits(PROFILE)
   LIMITS = {21.: 388, 31.: 248, 11.: 1148, 2.: 5785}
 
   def test_limit_numbers(self):

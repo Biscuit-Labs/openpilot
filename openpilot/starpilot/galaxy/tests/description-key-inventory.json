@@ -59,6 +59,7 @@
   "HondaAngleUndersteerCorrection",
   "HondaBcanTurnSignals",
   "HondaBoschLaunchTune",
+  "HondaClearDashFaults",
   "HondaEpsAngleRateLimit",
   "HondaMepsAngleMode",
   "HondaMinSteerSpeed",

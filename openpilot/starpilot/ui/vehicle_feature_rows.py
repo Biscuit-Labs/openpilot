@@ -68,6 +68,14 @@ def vehicle_rows(self, *, parked, configurable, system_long) -> list[FeatureRow]
                          "Lets openpilot hold the turn signal for a whole lane change and cancel it after. " +
                          "Needs a body harness with B-CAN gateway; 10th-gen Accord tested.")
     rows.append(replace(row, available=row.available and self._readable("HondaBcanTurnSignals"), capability=bcan_capability))
+  dash_faults_capability = self._honda_clear_dash_faults_capability()
+  if dash_faults_capability is not None:
+    row = self._bool_row("HondaClearDashFaults", "Clear Dashboard Faults",
+                         configurable and parked and self.authority("parked_preferences"),
+                         "Stops openpilot from passing the radar's collision-mitigation and brake-system fault lamps to the dash, " +
+                         "for a failed or missing LKAS camera. The faults stay stored and are not repaired, and the factory collision " +
+                         "mitigation braking may not work while they are set. Nidec with openpilot longitudinal only.")
+    rows.append(replace(row, available=row.available and self._readable("HondaClearDashFaults"), capability=dash_faults_capability))
   understeer_capability = self._honda_angle_understeer_capability()
   if understeer_capability is not None:
     row = self._bool_row("HondaAngleUndersteerCorrection", "Understeer Correction Above 300°",

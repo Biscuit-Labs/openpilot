@@ -225,6 +225,7 @@ class TestDistancePersonalityClaim(unittest.TestCase):
     drive.logged_comm_issue = None
     drive.sensor_packets = []
     drive.camera_packets = []
+    drive.cabin_camera, drive.cabin_camera_ignored, drive.ignore = NS(update=lambda sm: False), False, set()
     drive.cruise_mismatch_counter = 0
     drive.last_steering_pressed_frame = 0
     drive.gps_location_service = 'gpsLocationExternal'

@@ -3,7 +3,8 @@ import os
 import time
 import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
-from openpilot.common.realtime import config_realtime_process
+from openpilot.common.realtime import config_realtime_process, DT_DMON
+from openpilot.selfdrive.monitoring.cabin_camera import CabinCameraTracker
 from openpilot.selfdrive.monitoring.policy import DriverMonitoring, monitoring_settings_for
 from openpilot.starpilot.aol.runtime import monitoring_lateral_engaged
 from openpilot.starpilot.aol.intent import read_settings as read_aol_settings
@@ -41,8 +42,26 @@ def dmonitoringd_thread():
                         allow_manumatic=bool(allow_manumatic), settings=monitoring_settings_for(params))
   demo_mode=False
 
+  cabin_camera = CabinCameraTracker()
+  next_camera_less_step = time.monotonic()
+
   # 20Hz <- dmonitoringmodeld
   while True:
+    if cabin_camera.update(sm):
+      # no driver camera, so no driverStateV2 to wait on: step and publish on a 20Hz timer. Update once per step, since
+      # the SubMaster checks every input against the 20Hz rate of the poll service.
+      now = time.monotonic()
+      if now < next_camera_less_step:
+        time.sleep(next_camera_less_step - now)
+      next_camera_less_step = max(next_camera_less_step + DT_DMON, time.monotonic() - DT_DMON)
+      sm.update(0)
+      valid = sm.all_checks([s for s in required if s != 'driverStateV2'])
+      if valid:
+        aol_engaged = aol_replay and monitoring_lateral_engaged(sm, now_ns=time.monotonic_ns())
+        DM.run_step_without_camera(sm, aol_lateral_engaged=aol_engaged)
+      pm.send('driverMonitoringState', DM.get_state_packet(valid=valid))
+      continue
+
     sm.update()
     if not sm.updated['driverStateV2']:
       # iterate when model has new output

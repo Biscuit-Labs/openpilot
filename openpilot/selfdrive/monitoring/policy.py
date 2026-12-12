@@ -525,6 +525,27 @@ class DriverMonitoring:
     dm.wheeltouchPolicyState.driverInteracting = self.driver_interacting
     return dat
 
+  def _wrong_gear(self, gear_shifter) -> bool:
+    allowed_gears = (
+      (car.CarState.GearShifter.drive, car.CarState.GearShifter.low, car.CarState.GearShifter.manumatic)
+      if self.allow_manumatic else
+      (car.CarState.GearShifter.drive, car.CarState.GearShifter.low)
+    )
+    return gear_shifter not in allowed_gears
+
+  def run_step_without_camera(self, sm, aol_lateral_engaged=False):
+    # no driver camera (cabin_camera.py): wheel-touch policy only, no face ever detected
+    car_speed = sm['carState'].vEgo
+    self.face_detected = False
+    self.is_model_uncertain = False
+    self._set_policy(MonitoringPolicy.wheeltouch)
+    self._update_events(
+      driver_engaged=sm['carState'].steeringPressed or sm['carState'].gasPressed,
+      op_engaged=sm['selfdriveState'].enabled or aol_lateral_engaged,
+      lowspeed=car_speed < self.settings._ALERT_MIN_SPEED,
+      wrong_gear=self._wrong_gear(sm['carState'].gearShifter),
+    )
+
   def run_step(self, sm, demo=False, aol_lateral_engaged=False):
     if demo:
       car_speed = 30
@@ -538,12 +559,7 @@ class DriverMonitoring:
     else:
       car_speed = sm['carState'].vEgo
       enabled = sm['selfdriveState'].enabled or aol_lateral_engaged
-      allowed_gears = (
-        (car.CarState.GearShifter.drive, car.CarState.GearShifter.low, car.CarState.GearShifter.manumatic)
-        if self.allow_manumatic else
-        (car.CarState.GearShifter.drive, car.CarState.GearShifter.low)
-      )
-      wrong_gear = sm['carState'].gearShifter not in allowed_gears
+      wrong_gear = self._wrong_gear(sm['carState'].gearShifter)
       lowspeed = car_speed < self.settings._ALERT_MIN_SPEED
       driver_engaged = sm['carState'].steeringPressed or sm['carState'].gasPressed
       brake_disengage_prob = sm['modelV2'].meta.disengagePredictions.brakeDisengageProbs[0] # brake disengage prob in next 2s

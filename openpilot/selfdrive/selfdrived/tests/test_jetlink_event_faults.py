@@ -63,6 +63,7 @@ def events_drive():
   drive.logged_comm_issue = drive.not_running_prev = None
   drive.rk = NS(lagging=False)
   drive.camera_packets = drive.sensor_packets = []
+  drive.cabin_camera, drive.cabin_camera_ignored, drive.ignore = NS(update=lambda sm: False), False, set()
   drive.gps_location_service = 'gpsLocationExternal'
   drive.distance_traveled = 0.
   drive.tesla_stock_consumer = NS(binding=None)

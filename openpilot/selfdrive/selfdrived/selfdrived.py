@@ -80,6 +80,7 @@ from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroa
 from openpilot.starpilot.car.toyota.gap_personality import admitted_personality, enabled as dashboard_gap_enabled
 from openpilot.common.version import get_build_metadata
 from openpilot.common.hardware import HARDWARE
+from openpilot.selfdrive.monitoring.cabin_camera import CabinCameraTracker
 
 REPLAY = "REPLAY" in os.environ
 SIMULATION = "SIMULATION" in os.environ
@@ -223,6 +224,9 @@ class SelfdriveD:
     radar_notifications = ['radarTracks'] if radar_recovery_capability(self.CP) is not None else []
     ignore += radar_notifications
     ignore = set(ignore)
+    self.ignore = ignore  # shared with the SubMaster: the cabin camera joins it while a tici has none
+    self.cabin_camera = CabinCameraTracker()
+    self.cabin_camera_ignored = False
     self.sm = messaging.SubMaster(['deviceState', 'pandaStates', 'peripheralState', 'modelV2', 'extrinsicsCalibration',
                                    'carOutput', 'driverMonitoringState', 'longitudinalPlan', 'deviceMotion', 'lateralDelay',
                                    'managerState', 'vehicleParameters', 'radarState', 'lateralTorqueParameters',
@@ -321,6 +325,18 @@ class SelfdriveD:
       self.events.add(EventName.carUnrecognized, static=True)
     elif self.CP.passive:
       self.events.add(EventName.dashcamMode, static=True)
+
+  def required_camera_packets(self) -> list[str]:
+    """The cameras that must be alive. A tici that has published no cabin frame (cabin_camera.py) needs only the road
+    cameras, and the cabin camera stays out of the SubMaster's checks until its first frame."""
+    camera_less = self.cabin_camera.update(self.sm)
+    if camera_less and not self.cabin_camera_ignored and 'cabinCameraState' not in self.ignore:
+      self.ignore.add('cabinCameraState')
+      self.cabin_camera_ignored = True
+    elif not camera_less and self.cabin_camera_ignored:
+      self.ignore.discard('cabinCameraState')
+      self.cabin_camera_ignored = False
+    return [p for p in self.camera_packets if not (camera_less and p == 'cabinCameraState')]
 
   def update_process_health(self) -> bool:
     not_running = driving_process_failures(self.sm['managerState'].processes) - {'ui'}
@@ -617,11 +633,12 @@ class SelfdriveD:
     if self.big_model_active and big_failed:
       self.events.add(EventName.bigModelFailed)
 
+    camera_packets = self.required_camera_packets()
     if not self.update_process_health():
       if not SIMULATION and not self.rk.lagging:
-        if not self.sm.all_alive(self.camera_packets):
+        if not self.sm.all_alive(camera_packets):
           self.events.add(EventName.cameraMalfunction)
-        elif not self.sm.all_freq_ok(self.camera_packets):
+        elif not self.sm.all_freq_ok(camera_packets):
           self.events.add(EventName.cameraFrameRate)
     if not REPLAY and self.rk.lagging:
       self.events.add(EventName.selfdrivedLagging)

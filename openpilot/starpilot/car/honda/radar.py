@@ -234,9 +234,9 @@ LEAD_STAB_STOP_BOUND: bool = True    # rule R2: stopped behind a vision-confirme
 #     (m/s) or LEAD_STAB_KIN_STEP_A (m/s2) starts a linear ramp over LEAD_STAB_KIN_BLEND_FRAMES cycles from the last published value to the
 #     source value (tracking it every cycle, never frozen), so a true step is fully published after BLEND_FRAMES * 0.05 s (0.4 s). Only these four
 #     kinematic fields change; dRel, yRel, the point and the lead itself are untouched (D-041/D-042: a bound-free smoothing, nothing deleted or coasted).
-# Replay only (default off): keep a locked XCP match alive past the dd/dy exit gates while its op_track_id link to the camera track was seen
+# Replay evidence only; ON by default on atmv3 (no Params toggle): keep a locked XCP match alive past the dd/dy exit gates while its op_track_id link to the camera track was seen
 # within LEAD_STAB_XCP_LINK_GRACE_S (OoLogan R1 t=242.3: slot 34 measured, camera point 8-12 m nearer, gates dropped it, vRel fell back to the camera list).
-LEAD_STAB_XCP_LINK_KEEP: bool = False
+LEAD_STAB_XCP_LINK_KEEP: bool = True
 LEAD_STAB_XCP_LINK_GRACE_S = 1.0
 LEAD_STAB_XCP_LINK_KIN_AGE_MS = 150.0
 LEAD_STAB_XCP_LINK_DD_ABS_M = 12.5

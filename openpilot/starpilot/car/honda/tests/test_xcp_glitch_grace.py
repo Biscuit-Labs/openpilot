@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections import deque
 from types import SimpleNamespace
 
+import pytest
+
 from opendbc.car.honda.bosch_a_radar import BOSCH_A_FREQ_HZ
 from openpilot.starpilot.car.honda.radar import BoschALeadPolicy
 
@@ -18,6 +20,14 @@ class _DummyKalman:
 def _dummy_radar():
   return SimpleNamespace(ready=True, v_ego=20.0, v_ego_hist=deque([20.0], maxlen=4), tracks={},
                          kalman_params=_DummyKalman(1.0 / BOSCH_A_FREQ_HZ))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_glitch_gate_from_link_keep(monkeypatch):
+  # LINK_KEEP is now on by default; these fixtures carry op_track_id == trackId, so it would keep the match past the dv gate for its own 1.0 s
+  # link grace and mask the glitch-hold timing under test. Pin it off here so the file keeps testing the dv gate alone.
+  import openpilot.starpilot.car.honda.radar as radar_mod
+  monkeypatch.setattr(radar_mod, "LEAD_STAB_XCP_LINK_KEEP", False)
 
 
 def _make_sm(mono_ns: int, *, frame: int = 1):

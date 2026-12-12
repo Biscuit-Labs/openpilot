@@ -405,17 +405,22 @@ def _xcp_link_keep_ok(t: dict[str, Any], point, vision_ds: list[float] | None = 
   if not (math.isfinite(xd) and math.isfinite(xy) and math.isfinite(xv)) or xy == 0.0 or bool(t.get("coasting", False)):
     return False
   pd = float(point.dRel)
+  tol = max(LEAD_STAB_XCP_LINK_AGREE_ABS_M, LEAD_STAB_XCP_LINK_AGREE_FRAC * xd)
+  vd = min(vision_ds, key=lambda d: abs(d - pd)) if vision_ds else None
+  same_obj = abs(xd - pd) <= tol or (vd is not None and abs(pd - vd) <= tol)
+  if xv - float(point.vRel) > XCP_ASSIST_MAX_DV_MPS and same_obj:
+    return False  # XCP reads less closing than a bank point at its range (or vision-confirmed): drop the link, fall back to the more-closing value
   if xd < pd - LEAD_STAB_XCP_LINK_NEARER_M:
     return False
   if abs(xd - pd) > max(LEAD_STAB_XCP_LINK_DD_ABS_M, LEAD_STAB_XCP_LINK_DD_FRAC * xd):
     return False
   if abs(xy - float(point.yRel)) > LEAD_STAB_XCP_LINK_DY_M:
     return False
-  tol = max(LEAD_STAB_XCP_LINK_AGREE_ABS_M, LEAD_STAB_XCP_LINK_AGREE_FRAC * xd)
-  vd = min(vision_ds, key=lambda d: abs(d - pd)) if vision_ds else None
   if vd is not None and xd - vd > tol:
     return False  # vision says nearer: a kept link never lengthens the range
-  return abs(float(point.yRel)) <= LEAD_STAB_XCP_LINK_INPATH_Y_M or (vd is not None and abs(xd - vd) <= tol)
+  if vd is None:
+    return abs(float(point.yRel)) <= XCP_ASSIST_LOCKED_CLOSING_MAX_ABS_Y_M  # no vision: the normal 1.5 m in-lane bound
+  return abs(float(point.yRel)) <= LEAD_STAB_XCP_LINK_INPATH_Y_M or abs(xd - vd) <= tol
 
 
 def _xcp_near_release_cond(xd: float, pd: float, vision_ds: list[float]) -> bool:

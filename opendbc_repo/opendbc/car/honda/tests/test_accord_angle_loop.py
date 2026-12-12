@@ -215,7 +215,7 @@ def test_measured_map_is_served_unless_understeer_correction_is_on():
   assert vgr_linear_to_physical(20.0, corrected) == pytest.approx(vgr_linear_to_physical(20.0, measured), abs=0.05)
   assert vgr_linear_to_physical(400.0, corrected) > vgr_linear_to_physical(400.0, measured) + 10.0
   # the setting reaches no other Honda map
-  for flag in (HondaFlags.VGR_CLARITY_TRW_A020, 0):
+  for flag in (HondaFlags.MEPS_ANGLE_MODE, HondaFlags.EPS_MODIFIED, 0):
     assert get_honda_vgr_inverse(flag, understeer_correction=True) == get_honda_vgr_inverse(flag)
 
 

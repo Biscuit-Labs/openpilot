@@ -636,8 +636,8 @@ int main() {
     assert(aol_capable(accord_angle, 20U, VEHICLE_REGISTRY) && aol_runtime_enabled(false, accord_angle, VEHICLE_REGISTRY));
   }
 
-  // Clarity angle mode adds the panda angle-rule bit (4096) to the Nidec word: 544 | 4096 = 4640 (the owner's pedal
-  // Clarity). Nidec accepts word | 4096 exactly when it accepts word. A Bosch angle car adds 4096 and its profile in bits
+  // Clarity angle mode adds the panda angle bit (4096) and its row 11 (3 << 13 | bit 8) to the Nidec word: 544 | 4096 |
+  // 0x6000 | 256 = 29472 (the owner's pedal Clarity; 4640 before the row). Nidec accepts word | 4096 exactly when it accepts word. A Bosch angle car adds 4096 and its profile in bits
   // 15:13 (11-24: the CR-V A220/A040 testers' 0x3001 / 0x3823); Bosch accepts those exactly when it accepts the word.
   // With the angle bit set, param bit 8 is profile bit 3 (rows 8..15: the 10th-gen Accord's row 8, the 9th-gen Accord's
   // row 9), so both brands judge the word without it (honda_param_without_angle); without the angle bit it stays (above).

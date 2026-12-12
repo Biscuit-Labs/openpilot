@@ -173,8 +173,8 @@ class CarController(CarControllerBase):
     self.icbm_last_car_counter = -1
     self.icbm_sync_phase = 0
     self.tja_control = bool(CP.flags & HondaFlags.BOSCH_TJA_CONTROL)
-    # angle mode (protocol v3, build 0x15, meps/protocol.py): a profile car (angle_profiles.py) is linear from the
-    # start, with the sender's limits from panda's row for it
+    # angle mode (protocol v3, meps/protocol.py): rack-linear, with the sender's limits from panda's row for the car
+    # (angle_profiles.py)
     self.angle_sender = AngleModeSender(angle_profile(CP)) if angle_mode(CP) else None
     self.apply_angle_raw = 0
     self.modified_eps_settings = None   # openpilot attaches the angle-mode settings (Min Steer Speed, rate limit)
@@ -305,7 +305,6 @@ class CarController(CarControllerBase):
       # no angle build announced has no angle sender: that is the stock torque path below.
       limited_torque = 0.0
       mset = current_settings(self.modified_eps_settings)
-      self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
       lkas_active = bool(CC.latActive and not below_min_steer_speed(CS.out.vEgo, mset.min_steer_speed_mph))
     else:
       limited_torque = rate_limit(torque_cmd, self.last_torque, -self.params.STEER_DELTA_DOWN * DT_CTRL,
@@ -351,7 +350,6 @@ class CarController(CarControllerBase):
       # law. Targets go out only while 0x6A4 reports the v3 build ready (angle_ready); any other firmware ignores these frames
       # (request 0) and eps_cal_status faults it, so nothing steers.
       settings = current_settings(self.modified_eps_settings)
-      self.angle_sender.linear = CS.linear_angle.latched or self.angle_sender.profile is not None
       self.apply_angle_raw, sent = self.angle_sender.update(
         lkas_active, actuators.steeringAngleDeg, CS.out.steeringAngleDeg, CS.out.vEgo, angle_ready,
         CS.out.steeringRateDeg, ENGAGE_FADE_S, rate_limit_deg_s=settings.angle_rate_limit_deg_s)

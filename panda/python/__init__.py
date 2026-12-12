@@ -430,7 +430,8 @@ class Panda:
       handle.controlWrite(Panda.REQUEST_IN, 0xb2, i, 0, b'')
 
     # flash over EP2
-    STEP = 0x200
+    # 16-byte chunks on the F4: MR.ONE comma 3 clone bootstubs drop larger EP2 writes
+    STEP = 0x10 if mcu_type == McuType.F4 else 0x200
     logger.info("flash: flashing")
     for i in range(0, len(code), STEP):
       handle.bulkWrite(2, code[i:i + STEP])
@@ -630,6 +631,12 @@ class Panda:
         result.startswith(b"\xff\x00\xc1\x3e\xde\xad\xd0\x0d") and
         self._handle.bootstub_hw_type in self.SUPPORTED_DEVICES):
       return self._handle.bootstub_hw_type
+    # MR.ONE comma 3 clone boards: their bootstubs report 0x05 (the old UNO id) for the internal F4 panda, or 0x00 on
+    # UNO-strapped boards; both are wired as a DOS. Without this a reflash can't reconnect and leaves the panda in it.
+    if result == b'\x05':
+      return Panda.HW_TYPE_DOS
+    if result == Panda.HW_TYPE_UNKNOWN and self.bootstub and isinstance(self._handle, PandaUsbHandle):
+      return Panda.HW_TYPE_DOS
     return result
 
   def get_packets_versions(self):

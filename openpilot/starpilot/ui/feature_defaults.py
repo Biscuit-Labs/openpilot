@@ -45,6 +45,7 @@ BOOL_DEFAULTS = {
   "ForceAutoTuneOff": False, "AlwaysOnLateral": True, "NostalgiaMode": False,
   # This fork's own switches.
   "ICBM": False, "Blendful": False, SET_SPEED_ASSIST_KEY: False, ENGAGE_AT_SET_SPEED_KEY: False, "HondaBoschLaunchTune": False,
+  "HondaClearDashFaults": False,
 }
 FLOAT_SPECS = {
   **dict.fromkeys((*BOOST_STRENGTH_KEYS.values(), BOOST_KEYS["traffic"]), (0.0, MAX_BOOST_PERCENT, 5.0, "%")),

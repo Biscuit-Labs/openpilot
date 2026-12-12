@@ -453,6 +453,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},  // mph; angle mode sends no steering below this
     // B-CAN turn signals in the car controller (opendbc/car/honda/bcan_blinker.py)
     {"HondaBcanTurnSignals", {PERSISTENT, BOOL, "0"}},
+    // Nidec with openpilot longitudinal: our ACC_HUD sends the radar's fault fields as 0 (opendbc/car/honda/hondacan.py)
+    {"HondaClearDashFaults", {PERSISTENT, BOOL, "0"}},
     // Reveals the hidden Testing Mode row in the device Developer settings (five quick taps on the software version)
     {"DeveloperOptionsUnlocked", {PERSISTENT, BOOL, "0"}},
     // Testing Mode: driver monitoring uses the 24-hour timing, on by default (selfdrive/monitoring/policy.py)

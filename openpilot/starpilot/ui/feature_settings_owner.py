@@ -555,6 +555,27 @@ class FeatureSettingsOwner:
     return commit_exact(self.params, key="HondaBcanTurnSignals", max_bytes=128, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".honda-bcan-turn-signals-").verified
 
+  def _honda_clear_dash_faults_capability(self):
+    from openpilot.starpilot.car.honda.clear_dash_faults import clear_dash_faults_capable
+    cp = self.vehicle_params()
+    try:
+      if cp is None or not clear_dash_faults_capable(cp):
+        return None
+      return (str(cp.carFingerprint), int(cp.flags),
+              tuple((str(config.safetyModel), int(config.safetyParam)) for config in cp.safetyConfigs))
+    except (AttributeError, TypeError, ValueError):
+      return None
+
+  def _apply_honda_clear_dash_faults(self, request):
+    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
+      return False
+    def authorized():
+      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
+              request.capability is not None and request.capability == self._honda_clear_dash_faults_capability() and
+              self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
+    return commit_exact(self.params, key="HondaClearDashFaults", max_bytes=128, raw=b"1" if request.value == "On" else b"0",
+                        expected=request.expected, authorized=authorized, temp_prefix=".honda-clear-dash-faults-").verified
+
   def _honda_angle_understeer_capability(self):
     from opendbc.car.honda.values import HondaFlags
     cp = self.vehicle_params()
@@ -1079,6 +1100,7 @@ class FeatureSettingsOwner:
           self.gm_ev_preset.capability() is not None or self.volt_radar.capability() is not None or
           self.panda_wake.capability() is not None or FordRearFogFeature(self).capability() is not None or
           self._honda_bcan_turn_signals_capability() is not None or
+          self._honda_clear_dash_faults_capability() is not None or
           self._honda_angle_understeer_capability() is not None or
           self._honda_bosch_launch_tune_capability() is not None or
           preap_radar_capability(self.vehicle_params()) is not None):
@@ -1654,6 +1676,8 @@ class FeatureSettingsOwner:
       return self._apply_auto_hold(request)
     if key == "HondaBcanTurnSignals":
       return self._apply_honda_bcan_turn_signals(request)
+    if key == "HondaClearDashFaults":
+      return self._apply_honda_clear_dash_faults(request)
     if key == "HondaAngleUndersteerCorrection":
       return self._apply_honda_angle_understeer(request)
     if key == "HondaBoschLaunchTune":

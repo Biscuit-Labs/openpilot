@@ -1,4 +1,4 @@
-"""Steering Prediction Time (NrdrClarityAngleLookaheadMs, port of nrdr 25f309ef). Exercises modeld's actual frame-input
+"""Steering Prediction Time (HondaAngleLookaheadMs, port of nrdr 25f309ef). Exercises modeld's actual frame-input
 block (extracted from main() by AST) without a GPU or a vehicle: with the setting off, on any other brand, in torque
 mode, or on a plan-only model, every model input must equal what the runner built before the port (the block with its
 original lat_action_t line restored)."""
@@ -9,7 +9,7 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
-from openpilot.selfdrive.modeld.clarity_lookahead import KEY, clarity_manual_lookahead, lateral_model_times, timed_action_head
+from openpilot.selfdrive.modeld.honda_angle_lookahead import KEY, angle_manual_lookahead, lateral_model_times, timed_action_head
 
 MODELD = Path(__file__).resolve().parents[1] / "modeld.py"
 NEW_LINE = "lat_delay, lat_action_t = lateral_model_times(manual_lookahead, timed_action_head(model), lat_delay, frame_delay, action_delay)"
@@ -33,17 +33,17 @@ MEPS_ANGLE = NS(brand="honda", carFingerprint="HONDA_CLARITY", steerControlType=
 
 
 @pytest.mark.parametrize("ms", [0, None, -5, 1, 7, True, 405, 5, 225, 400, 5.0, "225"])
-def test_horizon_only_for_a_valid_setting_on_an_angle_clarity(ms):
+def test_horizon_only_for_a_valid_setting_on_an_angle_honda(ms):
   params = Params({KEY: ms})
-  assert clarity_manual_lookahead(params, MEPS_ANGLE) == (ms / 1000 if type(ms) is int and ms in (5, 225, 400) else None)
+  assert angle_manual_lookahead(params, MEPS_ANGLE) == (ms / 1000 if type(ms) is int and ms in (5, 225, 400) else None)
   civic = NS(**(vars(MEPS_ANGLE) | {"carFingerprint": "HONDA_CIVIC_BOSCH"}))   # any angle-mode Honda, the Clarity like the fleet
-  assert clarity_manual_lookahead(params, civic) == (ms / 1000 if type(ms) is int and ms in (5, 225, 400) else None)
+  assert angle_manual_lookahead(params, civic) == (ms / 1000 if type(ms) is int and ms in (5, 225, 400) else None)
   for field, value in (("brand", "toyota"), ("steerControlType", "torque")):
-    assert clarity_manual_lookahead(params, NS(**(vars(MEPS_ANGLE) | {field: value}))) is None
+    assert angle_manual_lookahead(params, NS(**(vars(MEPS_ANGLE) | {field: value}))) is None
 
 
 def test_unknown_key_is_off():
-  assert clarity_manual_lookahead(MissingKeyParams(), MEPS_ANGLE) is None
+  assert angle_manual_lookahead(MissingKeyParams(), MEPS_ANGLE) is None
 
 
 def test_timed_action_head():
@@ -102,7 +102,7 @@ def test_frame_inputs_unchanged_unless_the_horizon_applies():
     new, old = outs
     applies = manual is not None and kind == "timed"
     if not applies:
-      # setting off / not an angle Clarity (manual None), or a plan-only model: every input and the action horizon equal
+      # setting off / not an angle Honda (manual None), or a plan-only model: every input and the action horizon equal
       assert new["inputs"].keys() == old["inputs"].keys()
       for k in old["inputs"]:
         np.testing.assert_array_equal(new["inputs"][k], old["inputs"][k], err_msg=f"{kind} {runner} {manual} {k}")

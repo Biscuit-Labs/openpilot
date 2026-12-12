@@ -717,13 +717,13 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
         self.assertFalse(self._tx(self._v3_msg(-lim - 2, b2)), (v, lim))   # moving back in, still beyond
 
   def test_limit_numbers(self):
-    # row 11 (SR 16.98, wheelbase 2.75, slip -0.00049; inside the Clarity's old table rule 5-30 m/s, see
-    # test_angle_profiles.py): 28.7 deg at 20 m/s, 15.3 at 30, 100.7 at 10, 388.8 at 5; capped at 578.4 deg
+    # row 11 (the Clarity's measured SR 17.38, wheelbase 2.75, slip -0.00049; near its old table rule 5-30 m/s, see
+    # test_angle_profiles.py): 29.4 deg at 20 m/s, 15.7 at 30, 103.1 at 10, 397.9 at 5; capped at 578.4 deg
     self.assertEqual(self.PROFILE.index, 11)
-    self.assertEqual(self._lim(21.), 288)
-    self.assertEqual(self._lim(31.), 154)
-    self.assertEqual(self._lim(11.), 1008)
-    self.assertEqual(self._lim(6.), 3888)
+    self.assertEqual(self._lim(21.), 294)
+    self.assertEqual(self._lim(31.), 158)
+    self.assertEqual(self._lim(11.), 1031)
+    self.assertEqual(self._lim(6.), 3980)
     self.assertEqual(self._lim(2.), 5785)
 
   def test_held_target_as_the_limit_shrinks(self):

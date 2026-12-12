@@ -21,7 +21,8 @@ from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, angle_param_mask, s
 from opendbc.car.honda.values import CAR, HondaFlags
 
 ADDR = 0x6A4
-FRAMES = json.load(open(os.path.join(os.path.dirname(__file__), "honda_meps_v3_status_frames.json")))
+with open(os.path.join(os.path.dirname(__file__), "honda_meps_v3_status_frames.json")) as _f:
+  FRAMES = json.load(_f)
 MODIFIED = b'39990-TRW,A020\x00\x00'          # the Clarity's torque PTM image
 ANGLE_IMAGE = b'39990+TRW+A020\x00\x00'       # its angle image: the only one that runs angle mode, as on the rest of the fleet
 PROFILE = ANGLE_PROFILES[CAR.HONDA_CLARITY]    # panda's row 11

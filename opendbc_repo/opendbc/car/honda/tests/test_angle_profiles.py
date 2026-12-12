@@ -47,16 +47,18 @@ _CLARITY_LIM = [578.36, 578.30, 546.10, 486.34, 434.20, 390.11, 156.61, 102.65, 
                 15.45, 13.35, 11.64, 10.22, 8.05, 6.52, 4.53, 2.56]
 
 
-def test_clarity_row_inside_its_old_rule():
-  # 5-30 m/s: never looser than the rule it replaced, at most 10 % tighter, at the table's knots (between knots the table
-  # interpolated linearly, which overstated its own 3.6 m/s^2: 1/v^2 is convex). Past 30 m/s the old table stopped growing
-  # (its EPS clamp table ends at 30 m/s), the row is the vehicle model's 3.6 m/s^2, and the EPS clamp (the table / 0.9, no
-  # spread) stays wider up to 40 m/s.
+def test_clarity_row_near_its_old_rule():
+  # the row is the Clarity's measured geometry (SR 17.38), like every row, not a fit under the rule it replaced. 5-30 m/s,
+  # at the table's knots (between knots the table interpolated linearly, which overstated its own 3.6 m/s^2: 1/v^2 is
+  # convex): within -10 % / +3 % of that rule (+2.3 % at 5-12 m/s, where the measured ratio is above the old fit). Past
+  # 30 m/s the old table stopped growing (its EPS clamp table ends at 30 m/s) and the row is the vehicle model's
+  # 3.6 m/s^2. Everywhere from 5 to 40 m/s the EPS's own clamp (the table / 0.9, no spread) stays wider.
   from opendbc.car.honda.values import CAR
   row = ANGLE_PROFILES[CAR.HONDA_CLARITY]
+  assert row.steer_ratio == OWN_GEOMETRY[CAR.HONDA_CLARITY].steer_ratio == 17.38
   for v, lim in zip(_CLARITY_V, _CLARITY_LIM, strict=True):
     if 5. <= v <= 30.:
       old = lim * (1 + 0.00049 * v * v) / (1 + 0.00062 * v * v)
-      assert 0.90 <= vm_angle_limit(v, row) / old <= 1.0, v
+      assert 0.90 <= vm_angle_limit(v, row) / old <= 1.03, v
   for v in np.linspace(5., 40., 71):
     assert vm_angle_limit(v, row) <= float(np.interp(v, _CLARITY_V, _CLARITY_LIM)) / 0.9, v

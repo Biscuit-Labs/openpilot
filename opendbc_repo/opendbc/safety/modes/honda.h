@@ -235,7 +235,7 @@ static const AngleSteeringParams HONDA_ANGLE_VM_PARAMS[] = {
   {.slip_factor = -0.0008, .steer_ratio = 16.40, .wheelbase = 2.83},    // 8: HONDA_ACCORD (TVA angle build 0x15)
   {.slip_factor = -0.0006125, .steer_ratio = 15.435, .wheelbase = 2.78},  // 9: HONDA_ACCORD_9G (T2F EPS, declared: no CAN diagnostics)
   {.slip_factor = -0.00077, .steer_ratio = 16.79, .wheelbase = 2.75},    // 10: ACURA_RDX_3G (TJB carry build: angle from 0x18F)
-  {.slip_factor = -0.00049, .steer_ratio = 16.98, .wheelbase = 2.75},    // 11: HONDA_CLARITY
+  {.slip_factor = -0.00049, .steer_ratio = 17.38, .wheelbase = 2.75},    // 11: HONDA_CLARITY
 };
 #define HONDA_ANGLE_VM_PROFILES (sizeof(HONDA_ANGLE_VM_PARAMS) / sizeof(HONDA_ANGLE_VM_PARAMS[0]))
 

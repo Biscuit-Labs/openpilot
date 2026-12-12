@@ -8,7 +8,8 @@ the engage is the sender's effort fade over ENGAGE_FADE_S (the target walks in f
 instead of at the trajectory rate), the scenarios run on the linear angle (fresh 0x6A2, so the linear limits: 50.8 deg
 vs 51.8 deg at 15 m/s), and the override scenario holds the plan through the press (2026-11-28: build 0x15 owns the override law, the frames never YIELD,
 the recording was regenerated for that). Regenerated again when the Clarity moved to its vehicle-model row (angle_profiles.py
-row 11): the limit at 15 m/s is 47.4 deg (was 50.8), the beyond-the-limit engage starts one frame later. Only the scenarios with nothing to send (inactive, the waits, the fault stand-by frames) agree in bytes 0-1. The
+row 11): the limit at 15 m/s is 47.4 deg (was 50.8), the beyond-the-limit engage starts one frame later; and again when
+row 11 took the Clarity's measured steer ratio 17.38 (was 16.98): 48.5 deg at 15 m/s. Only the scenarios with nothing to send (inactive, the waits, the fault stand-by frames) agree in bytes 0-1. The
 behaviour itself is covered by test_honda_meps_angle_mode.py and test_honda_meps_v3.py; this file pins it against change.
 
 Regenerate (only after a deliberate behaviour change, and review the diff): MEPS_GOLDEN_REGEN=1 pytest test_honda_meps_golden.py

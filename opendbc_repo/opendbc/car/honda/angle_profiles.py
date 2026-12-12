@@ -57,7 +57,7 @@ PANDA_ROWS: dict[int, AngleProfile] = {
   # ACURA_RDX_3G's own. Its own row (not row 1) because panda reads this row's measured angle from the 0x18F carry
   # (honda.h HONDA_ANGLE_PROFILE_CARRY, meps/carry_18f.py): the RDX gateway drops 0x6A2
   10: AngleProfile(10, -0.00077, 16.79, 2.75),
-  11: AngleProfile(11, -0.00049, 16.98, 2.75),    # HONDA_CLARITY's own
+  11: AngleProfile(11, -0.00049, 17.38, 2.75),    # HONDA_CLARITY's own
 }
 
 # MEASURED (owner 11-23): on-center SR and understeer K_us from each platform's routes, in the EPS's linear unit
@@ -85,11 +85,12 @@ OWN_GEOMETRY: dict[str, OwnGeometry] = {
   CAR.HONDA_ACCORD_9G: OwnGeometry(15.435, 2.78, -0.0006125),
   # TRW A020. Until 12-11 the Clarity had its own panda rule: the EPS's 4.0 m/s^2 clamp table (angle_ref AMAX, held as
   # 1/v^2 past its 30 m/s knot) at 0.9, converted to the linear unit, scaled for car-to-car spread with the measured K_us of
-  # the owner's car (0.00062, 1295 segments) and a second Clarity (0.00049, one highway route). This row is the largest
-  # SR x WB that stays inside that rule from 5 to 30 m/s with the cautious K_us 0.00049: 0.92-0.99 of it there. Past 30 m/s
-  # it is the vehicle model's 3.6 m/s^2 where the old table had stopped growing (+3 % at 35 m/s, +17 % at 40); the EPS's
-  # own clamp is still wider up to ~42 m/s, and openpilot's 3.0 m/s^2 request stays inside it above that.
-  CAR.HONDA_CLARITY: OwnGeometry(16.98, 2.75, -0.00049),
+  # the owner's car (0.00062, 1295 segments) and a second Clarity (0.00049, one highway route). This row is measured like
+  # every other: slip = the cautious K_us 0.00049; SR 17.38 = paramsd's learned ratio on the owner's car, the smaller-angle
+  # of the two measurements (the yaw-derived centre ratio is 17.58, 9 routes 09-29). Against the old rule, 5-30 m/s:
+  # 0.94-1.02 at its knots (+2.3 % at 5-12 m/s); past 30 m/s the old table had stopped growing (+6 % at 35 m/s, +20 % at
+  # 40). The EPS's own clamp is wider up to ~42 m/s, and openpilot's 3.0 m/s^2 request stays inside it above that.
+  CAR.HONDA_CLARITY: OwnGeometry(17.38, 2.75, -0.00049),
 }
 
 CAR_ROWS: dict[str, int] = {

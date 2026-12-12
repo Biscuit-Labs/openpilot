@@ -1,4 +1,4 @@
-"""MR.ONE comma 3 clone (tici, constant 5120 mV car voltage): power down stays off unless DisablePowerDown is set."""
+"""MR.ONE C3XL clone (tici, constant 5120 mV car voltage): power down stays off unless DisablePowerDown is set."""
 import pytest
 
 import openpilot.system.hardware.power_monitoring as pmod

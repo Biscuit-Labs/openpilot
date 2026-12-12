@@ -39,7 +39,7 @@ def register_at_startup() -> str | None:
       return UNREGISTERED_DONGLE_ID
   dongle_id = result.stdout.strip().rsplit("\n", 1)[-1]
   return None if dongle_id == "None" else dongle_id
-IMEI_MAX_ATTEMPTS = 10  # devices with no modem (MR.ONE comma 3 clones) never report one
+IMEI_MAX_ATTEMPTS = 10  # devices with no modem (MR.ONE C3XL clones) never report one
 
 def is_registered_device() -> bool:
   dongle = Params().get("DongleId")

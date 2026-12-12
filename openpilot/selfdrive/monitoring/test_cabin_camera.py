@@ -1,4 +1,5 @@
-"""A tici with no cabin camera (MR.ONE comma 3 clone): wheel-touch monitoring and road-camera checks only."""
+"""A C3XL clone (tici with a DOS panda, no cabin camera): wheel-touch monitoring and road-camera checks only.
+A real comma 3 (TRES panda) is never camera-less."""
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,8 +15,17 @@ MonitoringPolicy = log.DriverMonitoringState.MonitoringPolicy
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _sm(cabin=0, driver_state=0):
-  return SimpleNamespace(recv_frame={'cabinCameraState': cabin, 'driverStateV2': driver_state})
+PandaType = log.PandaState.PandaType
+
+
+class _SM(dict):
+  def __init__(self, cabin=0, driver_state=0, pandas=None):
+    super().__init__(pandaStates=[SimpleNamespace(pandaType=t) for t in (pandas or [])])
+    self.recv_frame = {'cabinCameraState': cabin, 'driverStateV2': driver_state, 'pandaStates': 1 if pandas else 0}
+
+
+def _sm(cabin=0, driver_state=0, pandas=(PandaType.dos,)):
+  return _SM(cabin, driver_state, list(pandas))
 
 
 @pytest.mark.parametrize("device", ["tizi", "mici", "pc"])
@@ -23,8 +33,17 @@ def test_other_devices_always_have_a_cabin_camera(device):
   assert not CabinCameraTracker(device).update(_sm())
 
 
-def test_a_tici_runs_camera_less_until_its_first_cabin_frame():
+@pytest.mark.parametrize("pandas", [(PandaType.tres,), (PandaType.tres, PandaType.redPanda), ()])
+def test_a_real_comma_3_always_needs_its_cabin_camera(pandas):
+  # a real comma 3 has a TRES: with no cabin frame (a dead driver camera) it stays camera-required -> cameraMalfunction
   tracker = CabinCameraTracker("tici")
+  for _ in range(5):
+    assert not tracker.update(_sm(pandas=pandas))
+
+
+def test_a_c3xl_clone_runs_camera_less_until_its_first_cabin_frame():
+  tracker = CabinCameraTracker("tici")
+  assert not tracker.update(_sm(pandas=()))  # no pandaStates yet: camera required
   assert tracker.update(_sm()) and tracker.update(_sm())
   assert not tracker.update(_sm(cabin=12))
   assert not tracker.update(_sm())  # a camera seen once stays required

@@ -17,7 +17,7 @@ MAX_TIME_OFFROAD_S = 30*3600
 MIN_ON_TIME_S = 3600
 DELAY_SHUTDOWN_TIME_S = 300 # Wait at least DELAY_SHUTDOWN_TIME_S seconds after offroad_time to shutdown.
 VOLTAGE_SHUTDOWN_MIN_OFFROAD_TIME_S = 60
-# MR.ONE comma 3 clones (device type tici) have no car voltage sense: their panda reports a constant 5120 mV, which reads
+# MR.ONE C3XL clones (device type tici) have no car voltage sense: their panda reports a constant 5120 mV, which reads
 # as a flat battery, and the clone does not wake again after a power down (MR.ONE's own software turns it off). With that
 # reading and DisablePowerDown never set, power down stays off; a real comma 3 reads the car's ~12-14 V and is unchanged.
 NO_VOLTAGE_SENSE_MV = 5120

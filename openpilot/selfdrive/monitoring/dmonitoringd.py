@@ -34,7 +34,10 @@ def dmonitoringd_thread():
   aol_replay = (os.getenv('AOL_REPLAY_RUNTIME') == '1' or feature_requested(params, 'aol') or
                 read_aol_settings(params).lkas_arm_requested)
   required = ['driverStateV2', 'extrinsicsCalibration', 'carState', 'selfdriveState', 'modelV2']
-  sm = messaging.SubMaster(required + (['aolAxisState', 'aolSafetyWire'] if aol_replay else []), poll='driverStateV2')
+  # pandaStates only tells a C3XL clone (DOS panda) from a real comma 3 (cabin_camera.py); it is not a required input
+  sm = messaging.SubMaster(required + ['pandaStates'] + (['aolAxisState', 'aolSafetyWire'] if aol_replay else []),
+                           poll='driverStateV2', ignore_alive=['pandaStates'], ignore_avg_freq=['pandaStates'],
+                           ignore_valid=['pandaStates'])
 
   allow_manumatic = _read_allow_manumatic(params)
   cp_checked = allow_manumatic is not None

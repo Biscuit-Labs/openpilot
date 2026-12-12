@@ -96,7 +96,7 @@ class TestRegistration(OpenpilotTestCase):
     assert register_at_startup() == "DONGLE_ID_123"
 
 def test_registration_gives_up_on_a_missing_modem(mocker):
-  # MR.ONE comma 3 clones have no modem: get_imei keeps raising, registration continues without an IMEI
+  # MR.ONE C3XL clones have no modem: get_imei keeps raising, registration continues without an IMEI
   from openpilot.system.athena import registration
   get_imei = mocker.patch.object(registration.HARDWARE, "get_imei", side_effect=RuntimeError("no modem"))
   mocker.patch.object(registration.time, "sleep")

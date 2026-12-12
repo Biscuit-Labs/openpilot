@@ -159,7 +159,7 @@ def configure_controller(CI, params):
     controller.reverse_cruise_input = ToyotaCruisePreference(cp, params)
   if controller is not None and cp.brand == "honda" and getattr(controller, "angle_sender", None) is not None:
     # the angle-mode settings source (Min Steer Speed, Steering Angle Rate Limit)
-    from openpilot.starpilot.car.honda.modified_eps import ModifiedEpsPreferences
+    from openpilot.starpilot.car.honda.modified_eps_settings import ModifiedEpsPreferences
     controller.modified_eps_settings = ModifiedEpsPreferences(params)
 
   if controller is not None and cp.brand == "honda" and getattr(controller, "bcan_blinker", None) is not None:

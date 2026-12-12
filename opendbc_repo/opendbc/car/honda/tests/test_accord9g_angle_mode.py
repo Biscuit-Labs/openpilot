@@ -2,7 +2,7 @@
 -0.0006125, the same numbers as the image's own clamp), Nidec with alt SCM messages, and the angle image 39990+T2F+L310.
 
 The T2F EPS has no CAN diagnostics, so there is no firmware version to read: the owner declares the angle image
-(honda_meps_angle_mode.DECLARED_EPS_PARAM, default off) and the 0x6A4 build interlock decides whether anything steers. Row 9
+(angle_mode.DECLARED_EPS_PARAM, default off) and the 0x6A4 build interlock decides whether anything steers. Row 9
 (row 8 is the 10th-gen Accord's) is past the old 3-bit field: profile bit 3 travels in safety param bit 8 (256), an angle bit
 only with the angle bit set, so row 9 = bit 8 + 1 << 13.
 
@@ -11,9 +11,9 @@ DBC, and every 0xE4 through panda's own safety code (libsafety, hondaNidec, the 
 import pytest
 
 from opendbc.car import structs
-from opendbc.car.honda import honda_meps_angle_mode as cam
+from opendbc.car.honda.meps import angle_mode as cam
 from opendbc.car.honda import stock_aol
-from opendbc.car.honda.angle_profiles import (ANGLE_PROFILE_HI_BIT, ANGLE_PROFILES, OWN_GEOMETRY, angle_param_mask,
+from opendbc.car.honda.meps.angle_profiles import (ANGLE_PROFILE_HI_BIT, ANGLE_PROFILES, OWN_GEOMETRY, angle_param_mask,
                                               own_angle_limit, safety_param_bits, vm_angle_limit)
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.tests.test_modified_eps import params

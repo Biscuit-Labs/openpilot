@@ -8,7 +8,7 @@ import numpy as np
 
 from opendbc.can import CANPacker
 from opendbc.car import Bus, gen_empty_fingerprint, structs
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, CAR_ROWS, safety_param_bits, vm_angle_limit
+from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES, CAR_ROWS, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.hondacan import honda_checksum
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.nidec_interceptor import create_command

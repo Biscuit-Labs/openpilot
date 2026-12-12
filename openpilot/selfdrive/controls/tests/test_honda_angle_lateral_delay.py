@@ -4,13 +4,13 @@ from opendbc.car.honda.tests.test_modified_eps import eps, params
 from opendbc.car.honda.values import CAR
 from openpilot.selfdrive.controls.lib.honda_angle_timing import LAT_SMOOTH_SECONDS, lateral_smooth_seconds
 
-PTM = b'39990-TRW,A020\x00\x00'
+PTM = b'39990+TRW+A020\x00\x00'  # the Clarity's angle PTM image: only an angle image runs angle mode
 
 
 def clarity(angle):
-  cp = apply_angle_mode(params(CAR.HONDA_CLARITY, [eps(PTM)]), angle)
-  cp.carFw = [eps(PTM)]
-  return cp
+  cp = params(CAR.HONDA_CLARITY, [eps(PTM)])
+  cp.carFw = [eps(PTM)]   # car_helpers sets it before the startup hook, which reads the image from it
+  return apply_angle_mode(cp, angle)
 
 
 def test_torque_mode_takes_the_default_smoothing():

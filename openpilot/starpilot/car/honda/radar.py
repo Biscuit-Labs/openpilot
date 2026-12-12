@@ -158,6 +158,15 @@ XCP_ASSIST_LOCKED_CLOSING_MIN_DD_M = 3.0
 XCP_ASSIST_LOCKED_CLOSING_DD_RATIO = 0.12
 XCP_ASSIST_LOCKED_CLOSING_MIN_VREL_MPS = -1.0
 XCP_ASSIST_LOCKED_MIN_VLEAD_MPS = -0.5
+# Bank-glitch grace (C-015, replay evidence only): a locked XCP match that has been held >= LOCK_S keeps assisting for HOLD_S after the
+# bank first reads MORE closing than XCP by > XCP_ASSIST_MAX_DV_MPS (up to the locked-closing 8 m/s, range gap up to MAX_DD_M), instead of
+# being dropped at once and reseeded from the glitching bank KF (that reseed pinned aLeadK at -3.0 for 0.55 s on 0000011f seg 13; it does
+# NOT cover 0000011a seg 4, where XCP was lost before the gate). After HOLD_S the plain dv gate resumes, so a bank that persists wins; the
+# worst delay on a real lead brake that only the bank sees is HOLD_S. Nothing is deleted or coasted. Needs fresh XCP (kin-age gate above)
+# on the same slot; otherwise unchanged.
+XCP_ASSIST_GLITCH_LOCK_S = 1.0
+XCP_ASSIST_GLITCH_HOLD_S = 0.5
+XCP_ASSIST_GLITCH_MAX_DD_M = 8.0
 XCP_ASSIST_KF_JERK_Q_OVER_R = 30.0
 XCP_ASSIST_KF_MIN_DT_S = 0.02
 XCP_ASSIST_KF_MAX_DT_S = 0.20
@@ -220,6 +229,35 @@ LEAD_STAB_DWELL: bool = True         # leadOne source change (vision/camera/xcp)
 LEAD_STAB_DWELL_FRAMES = 3
 LEAD_STAB_DWELL_NEARER_M = 2.0  # ... unless the new source's dRel is nearer than the published one by more than this
 LEAD_STAB_STOP_BOUND: bool = True    # rule R2: stopped behind a vision-confirmed lead, dRel never farther than stable vision x - RADAR_TO_CAMERA
+#   LEAD_STAB_KIN_BLEND (replay prototype, not road tested; R1 replay 242.1-242.2 s): dRel is blended on a lead-source handoff but
+#     vRel/vLead/vLeadK/aLeadK were not, so a stale vRel (-3.1) catching up to the new source (-4.5) published one 0.05 s step and aLeadK jumped
+#     -1.27 -> -3.00 (the clamp). For LEAD_STAB_KIN_ARM_FRAMES cycles after any source change, a published step larger than LEAD_STAB_KIN_STEP_V
+#     (m/s) or LEAD_STAB_KIN_STEP_A (m/s2) starts a linear ramp over LEAD_STAB_KIN_BLEND_FRAMES cycles from the last published value to the
+#     source value (tracking it every cycle, never frozen), so a true step is fully published after BLEND_FRAMES * 0.05 s (0.4 s). Only these four
+#     kinematic fields change; dRel, yRel, the point and the lead itself are untouched (D-041/D-042: a bound-free smoothing, nothing deleted or coasted).
+# Replay evidence only; ON by default on atmv3 (no Params toggle): keep a locked XCP match alive past the dd/dy exit gates while its
+# op_track_id link to the camera track was seen
+# within LEAD_STAB_XCP_LINK_GRACE_S (OoLogan R1 t=242.3: slot 34 measured, camera point 8-12 m nearer, gates dropped it, vRel fell back to the camera list).
+LEAD_STAB_XCP_LINK_KEEP: bool = True
+LEAD_STAB_XCP_LINK_GRACE_S = 1.0
+LEAD_STAB_XCP_LINK_KIN_AGE_MS = 150.0
+LEAD_STAB_XCP_LINK_DD_ABS_M = 12.5
+LEAD_STAB_XCP_LINK_DD_FRAC = 0.25
+LEAD_STAB_XCP_LINK_DY_M = 2.8
+LEAD_STAB_XCP_LINK_NEARER_M = 2.0
+# Camera-frame review (OoLogan R1): in-lane, kept XCP ~ vision (keep is good); on adjacent/curve tracks the kept XCP range ran 6-12 m long
+# (t=241.78: semi truck yRel~-4.7, vision ~51 m, op track ~55 m, kept XCP ~63 m, closing). A kept link must never look farther than vision, and
+# off-path (|yRel| > INPATH_Y_M) it is kept only while vision agrees within max(AGREE_ABS_M, AGREE_FRAC * xcp range).
+LEAD_STAB_XCP_LINK_INPATH_Y_M = 1.8
+LEAD_STAB_XCP_LINK_AGREE_ABS_M = 3.0
+LEAD_STAB_XCP_LINK_AGREE_FRAC = 0.08
+LEAD_STAB_KIN_BLEND: bool = True
+LEAD_STAB_KIN_BLEND_FRAMES = 8
+LEAD_STAB_KIN_ARM_FRAMES = 12
+LEAD_STAB_KIN_STEP_V = 0.5
+LEAD_STAB_KIN_STEP_A = 0.75
+LEAD_STAB_KIN_NEARER_M = 2.0   # a source/lead whose published dRel is nearer than the last by more than this passes at once (never delay a closer lead)
+_KIN_KEYS = ('vRel', 'vLead', 'vLeadK', 'aLeadK')
 LEAD_STAB_STOP_V_EGO = 1.0
 LEAD_STAB_STOP_PROB = 0.8
 LEAD_STAB_STOP_DY_M = 1.5
@@ -240,6 +278,7 @@ def _xcp_target_qualifies(
   locked_slot_key: tuple[Any, Any] | None = None,
   hyst_release: bool | None = None,
   refuse_key: tuple[Any, Any] | None = None,
+  dv_grace: bool = False,
 ) -> tuple[bool, float]:
   """Check XCP Array B assist gates, lateral validity, track ID, and range/velocity consistency."""
   if t.get("stage") != "measured":
@@ -311,6 +350,13 @@ def _xcp_target_qualifies(
     and locked_lat_valid
     and non_stationary_closing
   )
+  glitch = (
+    dv_grace
+    and is_locked
+    and locked_lat_valid
+    and non_stationary_closing
+    and XCP_ASSIST_MAX_DV_MPS < (xv - pv) <= XCP_ASSIST_LOCKED_CLOSING_MAX_DV_MPS
+  )
   if allow_scale_alias:
     dd = min(dd_raw, abs((xd - XCP_TRAILER_OFFSET_M) - pd))
     max_dd = max(2.5, 0.12 * pd)
@@ -324,6 +370,8 @@ def _xcp_target_qualifies(
     max_dd = max(2.5, 0.08 * pd)
     if stab_exit:
       max_dd = max(max_dd, LEAD_STAB_XCP_DD_EXIT_ABS_M, LEAD_STAB_XCP_DD_EXIT_FRAC * pd)
+  if glitch:
+    max_dd = max(max_dd, XCP_ASSIST_GLITCH_MAX_DD_M)
   if dd > max_dd:
     return False, math.inf
   dv = abs(xv - pv)
@@ -333,9 +381,46 @@ def _xcp_target_qualifies(
   elif is_locked and locked_lat_valid and (pv - xv) > 0.0 and non_stationary_closing:
     if (pv - xv) > XCP_ASSIST_LOCKED_CLOSING_MAX_DV_MPS:
       return False, math.inf
+  elif glitch:
+    pass
   elif dv > XCP_ASSIST_MAX_DV_MPS:
     return False, math.inf
   return True, dd * dd + (2.0 * dy) ** 2 + (0.5 * dv) ** 2
+
+
+def _xcp_link_keep_ok(t: dict[str, Any], point, vision_ds: list[float] | None = None) -> bool:
+  """LEAD_STAB_XCP_LINK_KEEP: may a locked, link-recent XCP target stay matched although the normal exit gates fail (replay only)."""
+  if t.get("stage") != "measured":
+    return False
+  try:
+    if float(t.get("kin_age_ms", 9999.0)) >= LEAD_STAB_XCP_LINK_KIN_AGE_MS:
+      return False
+    if bool(t.get("ghost", False)) or (int(t.get("flags", 0)) & 0x1020) != 0:
+      return False
+    xd = float(t["dRel_m"])
+    xy = float(t["yRel_m"])
+    xv = float(t["vRel_mps"])
+  except (KeyError, TypeError, ValueError):
+    return False
+  if not (math.isfinite(xd) and math.isfinite(xy) and math.isfinite(xv)) or xy == 0.0 or bool(t.get("coasting", False)):
+    return False
+  pd = float(point.dRel)
+  tol = max(LEAD_STAB_XCP_LINK_AGREE_ABS_M, LEAD_STAB_XCP_LINK_AGREE_FRAC * xd)
+  vd = min(vision_ds, key=lambda d: abs(d - pd)) if vision_ds else None
+  same_obj = abs(xd - pd) <= tol or (vd is not None and abs(pd - vd) <= tol)
+  if xv - float(point.vRel) > XCP_ASSIST_MAX_DV_MPS and same_obj:
+    return False  # XCP reads less closing than a bank point at its range (or vision-confirmed): drop the link, fall back to the more-closing value
+  if xd < pd - LEAD_STAB_XCP_LINK_NEARER_M:
+    return False
+  if abs(xd - pd) > max(LEAD_STAB_XCP_LINK_DD_ABS_M, LEAD_STAB_XCP_LINK_DD_FRAC * xd):
+    return False
+  if abs(xy - float(point.yRel)) > LEAD_STAB_XCP_LINK_DY_M:
+    return False
+  if vd is not None and xd - vd > tol:
+    return False  # vision says nearer: a kept link never lengthens the range
+  if vd is None:
+    return abs(float(point.yRel)) <= XCP_ASSIST_LOCKED_CLOSING_MAX_ABS_Y_M  # no vision: the normal 1.5 m in-lane bound
+  return abs(float(point.yRel)) <= LEAD_STAB_XCP_LINK_INPATH_Y_M or abs(xd - vd) <= tol
 
 
 def _xcp_near_release_cond(xd: float, pd: float, vision_ds: list[float]) -> bool:
@@ -427,8 +512,11 @@ class Track:
     self.xcp_hold_frames = 0
     self.last_xcp_match: dict[str, Any] | None = None
     self.xcp_slot_key: tuple[Any, Any] | None = None
+    self.xcp_link_ns = 0  # LINK_KEEP: last time the locked target's op_track_id equalled this track id
     self.xcp_released_key: tuple[Any, Any] | None = None  # EB1: slot key of the XCP target released by the near-release logic (None = no mark)
     self.xcp_rel_since_ns = 0  # when the near-release condition began holding continuously (0 = not holding)
+    self.xcp_lock_ns = 0       # when the current XCP slot lock began (0 = none)
+    self.xcp_dv_onset_ns = 0   # when the bank first read > XCP_ASSIST_MAX_DV_MPS more closing than the locked XCP (0 = not now)
     self.xcp_kin_sig: Any = None
     self.xcp_v_lead: float = float(v_lead)
 
@@ -693,6 +781,48 @@ class XcpRangeAuthority:
     self._t = 0.0
     self.stop_bound = [False, False]                           # for replay/debug: the stop bound reduced dRel this cycle
     self.dwell_hold = [False, False]                           # for replay/debug: this cycle's lead is held by the dwell
+    self.kb: list[dict[str, Any]] = [self._fresh_kin(), self._fresh_kin()]  # LEAD_STAB_KIN_BLEND state
+    self.d_src = [0.0, 0.0]
+    self.kin_ramp = [False, False]                             # for replay/debug: this cycle's vRel/vLead/vLeadK/aLeadK are mid-ramp
+
+  @staticmethod
+  def _fresh_kin() -> dict[str, Any]:
+    return {'src': 'none', 'arm': 0, 'n': LEAD_STAB_KIN_BLEND_FRAMES, 'start': None, 'last': None}
+
+  def _kin_blend(self, index: int, lead: dict[str, Any]) -> dict[str, Any]:
+    """LEAD_STAB_KIN_BLEND: ramp vRel/vLead/vLeadK/aLeadK across a lead-source handoff (see the constants block)."""
+    self.kin_ramp[index] = False
+    st = self.kb[index]
+    if not LEAD_STAB_KIN_BLEND or not lead.get('present', False):
+      self.kb[index] = self._fresh_kin()
+      return lead
+    src = self.src[index]
+    if st['src'] != src and st['src'] != 'none':
+      st['arm'] = LEAD_STAB_KIN_ARM_FRAMES
+    st['src'] = src
+    target = {k: float(lead[k]) for k in _KIN_KEYS}
+    last, last_d = st['last'], st.get('last_d')
+    st['last_d'] = float(lead['dRel'])
+    if last is None or (last_d is not None and self.d_src[index] < last_d - LEAD_STAB_KIN_NEARER_M):
+      st['last'], st['n'] = target, LEAD_STAB_KIN_BLEND_FRAMES  # first sight, or clearly nearer: publish the source as is, abandon any ramp
+      return lead
+    if st['n'] >= LEAD_STAB_KIN_BLEND_FRAMES and st['arm'] > 0 and (
+        max(abs(target[k] - last[k]) for k in ('vRel', 'vLead', 'vLeadK')) > LEAD_STAB_KIN_STEP_V
+        or abs(target['aLeadK'] - last['aLeadK']) > LEAD_STAB_KIN_STEP_A):
+      st['n'], st['start'] = 0, dict(last)
+    if st['arm'] > 0:
+      st['arm'] -= 1
+    if st['n'] >= LEAD_STAB_KIN_BLEND_FRAMES:
+      st['last'] = target
+      return lead
+    st['n'] += 1
+    f = st['n'] / LEAD_STAB_KIN_BLEND_FRAMES
+    out = {k: st['start'][k] + (target[k] - st['start'][k]) * f for k in _KIN_KEYS}
+    st['last'] = out
+    self.kin_ramp[index] = True
+    lead = dict(lead)
+    lead.update(out)
+    return lead
 
   def _end(self, index: int, why: str) -> None:
     if self.bridge[index] is not None:
@@ -799,6 +929,7 @@ class XcpRangeAuthority:
       track = tracks.get(int(lead.get('radarTrackId', -1)))
       src = 'xcp' if self.active[index] or (track is not None and track.xcp_active) else 'camera'
     d_x = float(lead['dRel'])
+    self.d_src[index] = d_x  # LEAD_STAB_KIN_BLEND: the source's own range, before the dRel blend
     held_prev = self.last_pub[index]
     if LEAD_STAB_DWELL and index == 0 and held_prev is not None and self.pub_src[index] != 'none' and src != self.pub_src[index]:
       d_prev = float(held_prev['dRel'])
@@ -862,7 +993,8 @@ class XcpRangeAuthority:
       h.append((self._t, float(model_leads[0].x[0])))
       while h and self._t - h[0][0] > LEAD_STAB_STOP_WINDOW_S:
         h.popleft()
-    return [self._blend(index, self._bridge_lead(index, lead, tracks, snapshot, v_ego), tracks, model_leads, model_v_ego) for index, lead in enumerate(output)]
+    return [self._kin_blend(index, self._blend(index, self._bridge_lead(index, lead, tracks, snapshot, v_ego), tracks, model_leads, model_v_ego))
+            for index, lead in enumerate(output)]
 
 
 def weak_lead_distance_ratio(track: Track, lead: capnp._DynamicStructReader, model_v_ego: float) -> float:
@@ -1205,6 +1337,9 @@ class BoschALeadPolicy:
     locked_slot_keys: dict[int, tuple[Any, Any]] | None = None,
     release_ids: set[int] | None = None,
     refuse_keys: dict[int, tuple[Any, Any]] | None = None,
+    dv_grace_ids: set[int] | None = None,
+    link_keep_ids: set[int] | None = None,
+    vision_ds: list[float] | None = None,
   ) -> dict[int, dict[str, Any]]:
     if xcp_snapshot is None or not points:
       return {}
@@ -1241,7 +1376,19 @@ class BoschALeadPolicy:
           t, point, v_ego, locked_slot_key=locked_sk,
           hyst_release=None if release_ids is None else identifier in release_ids,
           refuse_key=refuse_keys.get(identifier) if refuse_keys else None,
+          dv_grace=bool(dv_grace_ids) and identifier in dv_grace_ids,
         )
+        if (
+          not ok
+          and LEAD_STAB_XCP_LINK_KEEP
+          and link_keep_ids
+          and identifier in link_keep_ids
+          and locked_sk is not None
+          and (t.get("slot"), t.get("rtid", t.get("radar_track_id"))) == locked_sk
+          and not (refuse_keys and refuse_keys.get(identifier) == locked_sk)
+          and _xcp_link_keep_ok(t, point, vision_ds)
+        ):
+          ok, cost = True, 1e6  # kept link: last resort, any normally-qualifying target wins
         if not ok:
           continue
         op_tid = t.get("op_track_id")
@@ -1309,11 +1456,34 @@ class BoschALeadPolicy:
       if xcp_snapshot is not None
       else None
     )
+    vision_ds: list[float] = []
+    if xcp_snapshot is not None and (LEAD_STAB_XCP_HYST or LEAD_STAB_XCP_LINK_KEEP):
+      vision_ds = [float(ld.x[0]) - RADAR_TO_CAMERA for ld in sm['modelV2'].leadsV3 if float(ld.prob) >= CAMERA_PROB_MIN]
+    link_keep_ids: set[int] | None = None
+    keep_hold_ids: set[int] = set()
+    if LEAD_STAB_XCP_LINK_KEEP and xcp_snapshot is not None and locked_slot_keys:
+      link_keep_ids = set()
+      cands = [t for t in (xcp_snapshot.get("targets") or ()) if isinstance(t, dict)]
+      for ident, lk in locked_slot_keys.items():
+        tr = self.tracks.get(ident)
+        if tr is None:
+          continue
+        tgt = None
+        for t in cands:
+          if (t.get("slot"), t.get("rtid", t.get("radar_track_id"))) == lk:
+            try:
+              if t.get("op_track_id") is not None and int(t["op_track_id"]) == int(ident):
+                tr.xcp_link_ns = now_ns
+            except (TypeError, ValueError):
+              pass
+            tgt = t
+            break
+        if tr.xcp_link_ns > 0 and now_ns - tr.xcp_link_ns <= LEAD_STAB_XCP_LINK_GRACE_S * 1e9:
+          link_keep_ids.add(ident)
+          if ident in points and tgt is not None and _xcp_link_keep_ok(tgt, points[ident], vision_ds):
+            keep_hold_ids.add(ident)  # held by the link: the near-release logic below must not drop it
     release_ids: set[int] | None = None
     refuse_keys: dict[int, tuple[Any, Any]] | None = None
-    vision_ds: list[float] = []
-    if LEAD_STAB_XCP_HYST and xcp_snapshot is not None:
-      vision_ds = [float(ld.x[0]) - RADAR_TO_CAMERA for ld in sm['modelV2'].leadsV3 if float(ld.prob) >= CAMERA_PROB_MIN]
     if LEAD_STAB_XCP_HYST and xcp_snapshot is not None:
       release_ids = set()
       if LEAD_STAB_XCP_RELEASED_NO_REENTRY:
@@ -1338,14 +1508,27 @@ class BoschALeadPolicy:
           cond = _xcp_near_release_cond(float(lm["dRel_m"]), float(points[ident].dRel), vision_ds)
         except (KeyError, TypeError, ValueError):
           cond = False
+        if ident in keep_hold_ids:
+          tr.xcp_rel_since_ns = 0
+          continue
         if _xcp_release_persist(tr, cond, now_ns):
           release_ids.add(ident)
           if LEAD_STAB_XCP_RELEASED_NO_REENTRY and refuse_keys is not None:
             tr.xcp_released_key = tr.xcp_slot_key
             refuse_keys[ident] = tr.xcp_slot_key
+    dv_grace_ids = {
+      ident
+      for ident, tr in self.tracks.items()
+      if tr.xcp_active
+      and tr.xcp_lock_ns > 0
+      and now_ns - tr.xcp_lock_ns >= XCP_ASSIST_GLITCH_LOCK_S * 1e9
+      and (tr.xcp_dv_onset_ns == 0 or now_ns - tr.xcp_dv_onset_ns <= XCP_ASSIST_GLITCH_HOLD_S * 1e9)
+    }
     matches = (
       self._match_xcp_targets_one_to_one(
-        points, xcp_snapshot, self.v_ego, locked_slot_keys=locked_slot_keys, release_ids=release_ids, refuse_keys=refuse_keys
+        points, xcp_snapshot, self.v_ego, locked_slot_keys=locked_slot_keys, release_ids=release_ids, refuse_keys=refuse_keys,
+        dv_grace_ids=dv_grace_ids, link_keep_ids=link_keep_ids,
+        vision_ds=vision_ds,
       )
       if xcp_snapshot is not None
       else {}
@@ -1373,6 +1556,11 @@ class BoschALeadPolicy:
         xcp_match = matches.get(identifier)
         if xcp_match is not None:
           slot_key = (xcp_match.get("slot"), xcp_match.get("rtid", xcp_match.get("radar_track_id")))
+          try:
+            if xcp_match.get("op_track_id") is not None and int(xcp_match["op_track_id"]) == int(identifier):
+              track.xcp_link_ns = now_ns  # LINK_KEEP: link seen on this very match
+          except (TypeError, ValueError):
+            pass
           kin_poll_ts_int = _parse_ns_int(xcp_match.get("kin_updated_ns"))
           kin_chg_ts_int = _parse_ns_int(xcp_match.get("kin_changed_ns"))
           kin_ts_int = kin_chg_ts_int if kin_chg_ts_int > 0 else kin_poll_ts_int
@@ -1389,6 +1577,14 @@ class BoschALeadPolicy:
             track.xcp_rel_since_ns = 0
             if track.xcp_released_key != slot_key:
               track.xcp_released_key = None
+            track.xcp_lock_ns = now_ns
+            track.xcp_dv_onset_ns = 0
+          else:
+            dv_bank_closer = v_rel_raw - float(point.vRel)
+            if dv_bank_closer <= 0.5 * XCP_ASSIST_MAX_DV_MPS:
+              track.xcp_dv_onset_ns = 0
+            elif dv_bank_closer > XCP_ASSIST_MAX_DV_MPS and track.xcp_dv_onset_ns == 0:
+              track.xcp_dv_onset_ns = now_ns
           flat_heartbeat = (
             not handoff
             and kin_sig == track.xcp_kin_sig
@@ -1446,6 +1642,8 @@ class BoschALeadPolicy:
             track.last_xcp_match = None
             track.xcp_slot_key = None
             track.xcp_rel_since_ns = 0
+            track.xcp_lock_ns = 0
+            track.xcp_dv_onset_ns = 0
             track.xcp_kin_sig = None
             track.xcp_last_kin_ts_ns = 0
             track.update(point.dRel, point.yRel, point.vRel, v_lead_base, measured_base, False)

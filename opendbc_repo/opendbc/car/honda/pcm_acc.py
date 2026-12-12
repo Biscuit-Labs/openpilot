@@ -23,7 +23,6 @@ from opendbc.car.honda.values import CAR, HondaFlags
 # at ~107-145. 0.33 is ~102 through the hybrid brake map (carcontroller.hybrid_brake_command).
 STANDSTILL_HOLD_BRAKE = 0.33
 
-# stock ACC_HUD PCM_GAS while braking or coasting with PCM_SPEED 0, median by speed, made monotonic
 # Speed under which a car in the stopping state counts as stopped for the hold. openpilot enters stopping below 0.3 m/s
 # (LongControl should_stop), and the hybrid creeps at ~0.2 m/s once the request has faded, never reaching the
 # standstill flag: 00000150--9a29173277--20 crept 12 s at 33 on the hybrid field, no hold, until the driver braked.
@@ -33,6 +32,7 @@ STOPPED_SPEED = 0.3
 # car drops under STOPPED_SPEED (that step was an abrupt lurch at the end of every stop).
 STANDSTILL_HOLD_RAMP_S = 1.5
 
+# stock ACC_HUD PCM_GAS while braking or coasting with PCM_SPEED 0, median by speed, made monotonic
 PCM_GAS_BP = [v * CV.MPH_TO_MS for v in (0., 2., 4., 6.5, 10., 18., 22., 27., 35.)]
 PCM_GAS_V = [38., 38., 48., 62., 66., 66., 74., 94., 98.]
 

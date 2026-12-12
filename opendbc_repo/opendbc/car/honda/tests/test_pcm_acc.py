@@ -148,7 +148,7 @@ def test_hold_floor_ramps_in_without_a_step():
   hold, floor = pcm_acc.StandstillHold(), pcm_acc.STANDSTILL_HOLD_BRAKE
   outs = [hold.update(0.05, True, True) for _ in range(300)]
   assert outs[0] < 0.06                                 # no step to the floor on the first stopped frame
-  assert all(b - a <= floor * 0.01 / pcm_acc.STANDSTILL_HOLD_RAMP_S + 1e-9 for a, b in zip(outs, outs[1:]))
+  assert all(b - a <= floor * 0.01 / pcm_acc.STANDSTILL_HOLD_RAMP_S + 1e-9 for a, b in zip(outs, outs[1:], strict=False))
   assert outs[-1] == floor
   hold.update(0.05, False, False)                       # released: the ramp restarts at the next stop
   assert hold.update(0.05, True, True) < 0.06

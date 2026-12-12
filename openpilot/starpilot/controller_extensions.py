@@ -167,6 +167,12 @@ def configure_controller(CI, params):
     from openpilot.starpilot.car.honda.bcan_turn_signals import BcanTurnSignalsPreference
     controller.bcan_blinker_settings = BcanTurnSignalsPreference(params)
 
+  if controller is not None and cp.brand == "honda" and hasattr(controller, "dash_fault_settings"):
+    # one settings source for the Clear Dashboard Faults toggle (opendbc/car/honda/hondacan.py create_acc_hud)
+    from openpilot.starpilot.car.honda.clear_dash_faults import ClearDashFaultsPreference, clear_dash_faults_capable
+    if clear_dash_faults_capable(cp):
+      controller.dash_fault_settings = ClearDashFaultsPreference(params)
+
   if (controller is not None and cp.brand == "honda" and getattr(controller, "nidec_interceptor", None) is not None and
       controller.nidec_interceptor.learn):
     from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams

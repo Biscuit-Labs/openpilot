@@ -166,6 +166,9 @@ class CarController(CarControllerBase):
     # lane change and cancels it after. The toggle is attached from openpilot (bcan_blinker_settings)
     self.bcan_blinker = BcanBlinker() if CP.flags & HondaFlags.HAS_BSM else None
     self.bcan_blinker_settings = None
+    # Nidec with openpilot longitudinal: clear the radar's fault fields in our ACC_HUD (hondacan.create_acc_hud). The toggle
+    # is attached from openpilot (dash_fault_settings); without it the fields are copied as before
+    self.dash_fault_settings = None
     self.last_button_frame = 0
     self.icbm_last_car_counter = -1
     self.icbm_sync_phase = 0
@@ -468,7 +471,9 @@ class CarController(CarControllerBase):
       if self.CP.openpilotLongitudinalControl:
         # On Nidec, this also controls longitudinal positive acceleration
         can_sends.append(hondacan.create_acc_hud(self.packer, self.CAN.pt, self.CP, CC.enabled, pcm_speed, pcm_accel,
-                                                 hud_control, hud_v_cruise, CS.is_metric, CS.acc_hud))
+                                                 hud_control, hud_v_cruise, CS.is_metric, CS.acc_hud,
+                                                 clear_dash_faults=(self.dash_fault_settings is not None and
+                                                                    self.dash_fault_settings.current())))
 
       steering_available = CS.out.cruiseState.available and CS.out.vEgo > max(self.params.STEER_GLOBAL_MIN_SPEED, self.CP.minSteerSpeed)
       # the cluster shows outline lanes once the driver has turned the wheel for 0.5 s and fills them 1 s after letting

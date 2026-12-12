@@ -166,6 +166,6 @@ def test_known_eps_stock_owner_card_publication(identity, version, monkeypatch):
   firmware = (structs.CarParams.CarFw(ecu=structs.CarParams.Ecu.eps, address=0x18DA30F1,
                                      subAddress=0, fwVersion=version, brand="honda"),)
   word = 1 if identity == CAR.HONDA_CRV_5G else 0
-  if identity == CAR.HONDA_CLARITY and version[5:6] == b"+":   # only the '+' angle image runs angle mode (default on): it adds panda's angle rule bit
-    word |= int(HondaSafetyFlags.ANGLE)
+  if identity == CAR.HONDA_CLARITY and version[5:6] == b"+":   # only the '+' angle image runs angle mode (default on): panda's angle bit and the Clarity's row
+    word |= int(HondaSafetyFlags.ANGLE) | safety_param_bits(ANGLE_PROFILES[identity])
   exercise_startup(identity, False, False, True, word, monkeypatch, firmware)

@@ -209,16 +209,13 @@ static void honda_angle_reset(bool enabled) {
   honda_angle_eps_latch = false;
 }
 
+// x >= xs[0]: the only table (the jump threshold) starts at 0 m/s and its speed is clamped to at least 1 m/s
 static float honda_angle_interp(const float *xs, const float *ys, int n, float x) {
   float ret = ys[n - 1];
-  if (x <= xs[0]) {
-    ret = ys[0];
-  } else {
-    for (int i = 0; i < (n - 1); i++) {
-      if (x < xs[i + 1]) {
-        ret = ys[i] + ((ys[i + 1] - ys[i]) * (x - xs[i]) / (xs[i + 1] - xs[i]));
-        break;
-      }
+  for (int i = 0; i < (n - 1); i++) {
+    if (x < xs[i + 1]) {
+      ret = ys[i] + ((ys[i + 1] - ys[i]) * (x - xs[i]) / (xs[i + 1] - xs[i]));
+      break;
     }
   }
   return ret;

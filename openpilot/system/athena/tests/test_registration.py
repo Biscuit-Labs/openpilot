@@ -94,3 +94,25 @@ class TestRegistration(OpenpilotTestCase):
     run.side_effect = None
     run.return_value = subprocess.CompletedProcess([], 0, stdout="DONGLE_ID_123\n")
     assert register_at_startup() == "DONGLE_ID_123"
+
+def test_registration_gives_up_on_a_missing_modem(mocker):
+  # MR.ONE comma 3 clones have no modem: get_imei keeps raising, registration continues without an IMEI
+  from openpilot.system.athena import registration
+  get_imei = mocker.patch.object(registration.HARDWARE, "get_imei", side_effect=RuntimeError("no modem"))
+  mocker.patch.object(registration.time, "sleep")
+  mocker.patch.object(registration, "get_key_pair", return_value=("RS256", "private", "public"))
+  mocker.patch.object(registration.jwt, "encode", return_value="token")
+  provider = mocker.Mock()
+  provider.name = "comma"
+  mocker.patch.object(registration, "active_provider", return_value=provider)
+  mocker.patch.dict(registration.os.environ, {"STARPILOT_CLOUD_DISABLED": "0"})
+  resp = mocker.Mock(status_code=200, text='{"dongle_id": "0123456789abcdef"}')
+  api = mocker.patch.object(registration, "api_get", return_value=resp)
+  params = mocker.Mock()
+  params.get.return_value = None
+  mocker.patch.object(registration, "Params", return_value=params)
+  mocker.patch.object(registration, "set_offroad_alert")
+  mocker.patch.object(registration.Path, "is_file", return_value=False)
+  assert registration.register() == "0123456789abcdef"
+  assert get_imei.call_count == registration.IMEI_MAX_ATTEMPTS
+  assert api.call_args.kwargs["imei"] == ""

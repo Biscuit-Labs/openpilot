@@ -39,6 +39,7 @@ def register_at_startup() -> str | None:
       return UNREGISTERED_DONGLE_ID
   dongle_id = result.stdout.strip().rsplit("\n", 1)[-1]
   return None if dongle_id == "None" else dongle_id
+IMEI_MAX_ATTEMPTS = 10  # devices with no modem (MR.ONE comma 3 clones) never report one
 
 def is_registered_device() -> bool:
   dongle = Params().get("DongleId")
@@ -78,14 +79,19 @@ def register(show_spinner=False) -> str | None:
       spinner = Spinner()
       spinner.update("registering device")
 
-    # Block until we get the imei
+    # Wait for the imei, but give up after a bounded number of attempts (devices without a modem)
     serial = HARDWARE.get_serial()
     start_time = time.monotonic()
     imei: str | None = None
+    imei_attempts = 0
     while imei is None:
       try:
         imei = HARDWARE.get_imei()
       except Exception:
+        imei_attempts += 1
+        if imei_attempts >= IMEI_MAX_ATTEMPTS:
+          cloudlog.error("Unable to get imei, continuing without it")
+          break
         cloudlog.exception("Error getting imei, trying again...")
         time.sleep(1)
 
@@ -100,7 +106,7 @@ def register(show_spinner=False) -> str | None:
                                     cast(str, private_key), algorithm=jwt_algo)
         cloudlog.info("getting pilotauth")
         resp = api_get("v2/pilotauth/", method='POST', timeout=15,
-                       imei=imei, imei2="", serial=serial, public_key=public_key, register_token=register_token)
+                       imei=imei or "", imei2="", serial=serial, public_key=public_key, register_token=register_token)
 
         if resp.status_code in (402, 403):
           cloudlog.info(f"Unable to register device, got {resp.status_code}")

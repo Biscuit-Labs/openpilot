@@ -17,6 +17,10 @@ MAX_TIME_OFFROAD_S = 30*3600
 MIN_ON_TIME_S = 3600
 DELAY_SHUTDOWN_TIME_S = 300 # Wait at least DELAY_SHUTDOWN_TIME_S seconds after offroad_time to shutdown.
 VOLTAGE_SHUTDOWN_MIN_OFFROAD_TIME_S = 60
+# MR.ONE comma 3 clones (device type tici) have no car voltage sense: their panda reports a constant 5120 mV, which reads
+# as a flat battery, and the clone does not wake again after a power down (MR.ONE's own software turns it off). With that
+# reading and DisablePowerDown never set, power down stays off; a real comma 3 reads the car's ~12-14 V and is unchanged.
+NO_VOLTAGE_SENSE_MV = 5120
 
 class PowerMonitoring:
   def __init__(self):
@@ -28,6 +32,7 @@ class PowerMonitoring:
     self.car_voltage_mV = 12e3                  # Low-passed version of peripheralState voltage
     self.car_voltage_instant_mV = 12e3          # Last value of peripheralState voltage
     self.integration_lock = threading.Lock()
+    self.is_tici = HARDWARE.get_device_type() == "tici"
     self._saved_power_policy = PowerPolicy()
     self._power_policy_read_at = float("-inf")
 
@@ -111,6 +116,12 @@ class PowerMonitoring:
       self._power_policy_read_at = now
     return self._saved_power_policy
 
+  def power_down_disabled(self) -> bool:
+    saved = self.params.get("DisablePowerDown")
+    if saved is None:
+      return self.is_tici and int(self.car_voltage_instant_mV) == NO_VOLTAGE_SENSE_MV
+    return bool(saved)
+
   # See if we need to shutdown
   def should_shutdown(self, ignition: bool, in_car: bool, offroad_timestamp: float | None, started_seen: bool):
     if offroad_timestamp is None:
@@ -128,7 +139,7 @@ class PowerMonitoring:
     should_shutdown |= low_voltage_shutdown
     should_shutdown |= (self.car_battery_capacity_uWh <= 0)
     should_shutdown &= not ignition
-    should_shutdown &= (not self.params.get_bool("DisablePowerDown"))
+    should_shutdown &= not self.power_down_disabled()
     should_shutdown &= in_car
     should_shutdown &= offroad_time > DELAY_SHUTDOWN_TIME_S
     should_shutdown |= self.params.get_bool("ForcePowerDown")

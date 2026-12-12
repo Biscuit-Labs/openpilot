@@ -97,7 +97,7 @@ def test_xcp_glitch_grace_off_when_lock_never_reached(monkeypatch):
   import openpilot.starpilot.car.honda.radar as radar_mod
   monkeypatch.setattr(radar_mod, "XCP_ASSIST_GLITCH_LOCK_S", 1e9)
   out = _glitch_run([-5.0] * 6 + [-1.0] * 6)
-  assert not out[0][0]                                       # old behaviour: drop, reseed from the glitching bank KF
+  assert not out[0][0]                                       # old behavior: drop, reseed from the glitching bank KF
 
 
 def test_xcp_more_closing_than_bank_path_unchanged():

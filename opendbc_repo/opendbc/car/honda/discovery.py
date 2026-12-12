@@ -46,6 +46,6 @@ def eps_needs_obd(candidates, car_fw) -> bool:
   """A classic Bosch Honda whose EPS did not answer on the normal bus is read again through the OBD port.
 
   The Accord's EPS answers only there (its firmware family decides between angle and torque steering), and other EPSes
-  behind a gateway (RDX 3G) may too; the EPS image decides modified-EPS (PTM) detection and the VGR map. A normal-bus
+  behind a gateway (RDX 3G) may too; the EPS image decides modified-EPS (PTM) detection and the Accord angle-loop map. A normal-bus
   read that names any Honda but carries no EPS firmware is not complete. No candidate at all keeps the normal wiring."""
   return bool(candidates) and not any(fw.ecu == "eps" and not fw.logging for fw in car_fw)

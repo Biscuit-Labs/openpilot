@@ -47,6 +47,17 @@ class TestLegacyRecordings(unittest.TestCase):
     self.assertEqual(deleter.deleter_step(), (True, str(expected)))
     self.assertFalse(expected.exists())
 
+  def test_stale_legacy_locks_are_cleared_so_the_deleter_reclaims_them(self):
+    # an older branch crashed mid-segment in realdata_konik: its rlog.lock stays, and the deleter skips locked segments
+    from openpilot.system.loggerd.uploader import clear_legacy_locks
+    stale = self.segment(self.konik, route='000000e8--abcdef1234', age=1, locked=True)
+    writing = self.segment(self.current, route='00000004--15a87c3085', age=100, locked=True)
+    clear_legacy_locks()
+    self.assertFalse((stale / 'rlog.lock').exists())
+    self.assertTrue((writing / 'rlog.lock').exists())  # the current root is left to clear_locks at startup
+    self.delete(stale)
+    self.assertTrue(writing.exists())
+
   def test_old_legacy_recording_is_reclaimed_before_new_current_recording(self):
     old = self.segment(self.konik, route='000000e8--abcdef1234', age=1)
     new = self.segment(self.current, route='00000004--15a87c3085', age=100)

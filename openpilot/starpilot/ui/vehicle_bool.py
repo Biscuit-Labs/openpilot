@@ -7,7 +7,8 @@ VEHICLE_BOOL_KEYS = frozenset((MUTE_CLUSTER_TAKEOVER, "KonaRadarTesting", "Alpha
                               "GMPedalLongitudinal", "DisableOpenpilotLongitudinal", "LongPitch", "VoltSNG", "SNGHack", "GMAutoHold", "VoltOnePedalMode",
                               "TeslaCoopSteering", "TeslaAOLDisengageOnBrake", "TeslaSpeedSync",
                               "RemoteStartBootsComma", "HKGRemoteStartBootsComma", "IgnoreIgnitionLine", "TeslaWakeOnCAN",
-                              "HondaBcanTurnSignals", "HondaAngleUndersteerCorrection", "HondaBoschLaunchTune"))
+                              "HondaBcanTurnSignals", "HondaAngleUndersteerCorrection", "HondaBoschLaunchTune",
+                              "HondaClearDashFaults"))
 
 
 def confirmation_question(request):
@@ -70,6 +71,9 @@ def confirmation_question(request):
             "Tesla's set speed to match it.")
   if request.key == "HondaBcanTurnSignals":
     return f"{verb} B-CAN turn signals? The body BCM holds the lamp for the lane change and cancels it after. This refreshes during the drive."
+  if request.key == "HondaClearDashFaults":
+    return (f"{verb} clearing the dashboard fault lamps? This hides the collision-mitigation and brake-system lamps " +
+            "openpilot passes on from the radar. It does not repair the camera or clear its stored faults.")
   if request.key == "HondaAngleUndersteerCorrection":
     return (f"{verb} understeer correction above 300° after the next startup? " +
             "Only needed if the car turns less than openpilot asks in tight turns; racks differ.")

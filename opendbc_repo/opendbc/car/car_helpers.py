@@ -16,7 +16,8 @@ from opendbc.car.ford.discovery import (normal_bus0_selection as ford_normal_bus
                                        normal_bus0_queries as ford_normal_bus0_queries, normal_bus_query_brand)
 from opendbc.car.volvo.discovery import normal_bus_topology as volvo_normal_bus_topology
 from opendbc.car.hyundai.discovery import normal_bus_topology
-from opendbc.car.honda.discovery import nidec_bus0_topology
+from opendbc.car.honda.discovery import (eps_needs_obd as honda_eps_needs_obd, nidec_bus0_topology,
+                                         normal_bus_topology as honda_normal_bus_topology)
 from opendbc.car.honda.values import CAR as HONDA, HondaFlags
 from opendbc.car.tesla.discovery import normal_bus0_topology as tesla_normal_bus0_topology
 from opendbc.car.values import BRANDS
@@ -184,6 +185,7 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
           gm_probe=gm_normal_bus0_topology if _gm_fw_uses_normal_bus0() else None,
           volvo_probe=volvo_normal_bus_topology if not fw_versions.FW_QUERY_CONFIGS['volvo'].requests else None,
           tesla_probe=tesla_normal_bus0_topology if _tesla_fw_uses_normal_bus0() else None) or
+          ('honda' if honda_normal_bus_topology(normal_bus_packets) else None) or
           ('honda_nidec' if nidec_bus0_topology(normal_bus_packets) else None)) is not None:
 
         set_obd_multiplexing(False)
@@ -203,6 +205,16 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
         else:
           car_fw = get_fw_versions(can_recv, can_send, set_obd_multiplexing,
                                    query_brand=normal_brand, normal_bus_only=True)
+        if normal_brand == 'honda':
+          # Classic Bosch (Insight, Civic, CR-V, ...): the same OBD switch latches interruptRateCan2 on every boot, and
+          # panda_faults.py gives an Alpha Long classic-Bosch car no exemption, so it could never engage (Insight,
+          # 2026-12-11). Port of StarPilot testing 4363daf5: query the normal bus 1 wiring only. Anything short of one
+          # exact classic-Bosch match, or an Accord whose EPS answers only over OBD, falls back to the full scan.
+          exact, matches = match_fw_to_car(car_fw, vin)
+          full_scan = not (exact and len(matches) == 1 and all(
+            candidate in HONDA and HONDA(candidate).config.flags & HondaFlags.BOSCH and
+            not HONDA(candidate).config.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD)
+            for candidate in matches)) or honda_eps_needs_obd(matches, car_fw)
         ecu_rx_addrs = {(fw.responseAddress, fw.subAddress or None, fw.bus) for fw in car_fw if fw.responseAddress > 0}
       else:
         full_scan = True

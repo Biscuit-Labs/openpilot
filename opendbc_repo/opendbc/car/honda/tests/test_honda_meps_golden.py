@@ -27,6 +27,11 @@ from opendbc.car.honda.tests.test_eps_cal_status import v4
 GOLDEN = os.path.join(os.path.dirname(__file__), "honda_meps_golden_frames.json")
 
 
+def _golden():
+  with open(GOLDEN) as f:
+    return json.load(f)["v3"]
+
+
 def _settings(ci, **kw):
   ci.CC.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, **kw)})()
 
@@ -117,12 +122,12 @@ def test_golden_frames_unchanged():
     with open(GOLDEN, "w") as f:
       json.dump({"source": "protocol v3 (0x6A4 layout 4, build 0x15), meps/protocol.py; see the module docstring", "v3": frames}, f, indent=0)
     pytest.skip("regenerated")
-  _compare(json.load(open(GOLDEN))["v3"], frames)
+  _compare(_golden(), frames)
 
 
 def test_golden_frames_follow_the_wire_rules():
   from opendbc.car.honda.meps import protocol as P
-  for name, frames in json.load(open(GOLDEN))["v3"].items():
+  for name, frames in _golden().items():
     for h in frames:
       b = bytes.fromhex(h)
       assert len(b) == 5 and b[3] == 0 and not b[2] & 0x80, (name, h)
@@ -131,7 +136,7 @@ def test_golden_frames_follow_the_wire_rules():
 
 def test_golden_scenarios_exercise_what_they_claim():
   from opendbc.car.honda.meps import protocol as P
-  golden = json.load(open(GOLDEN))["v3"]
+  golden = _golden()
 
   def active(h):
     return P.is_v3_angle(int(h[4:6], 16))

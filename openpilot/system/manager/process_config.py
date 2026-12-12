@@ -69,6 +69,16 @@ def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and not ublox_available()
 
 
+_c3xl_clone = None
+
+def c3xl_clone(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # MR.ONE's C3XL clone only (openpilot/common/hardware/comma/clone.py); never a real comma 3
+  global _c3xl_clone
+  if _c3xl_clone is None:
+    from openpilot.common.hardware.comma.clone import CloneCheck
+    _c3xl_clone = CloneCheck()
+  return _c3xl_clone()
+
 def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
   return True
 
@@ -165,6 +175,7 @@ procs = [
   PythonProcess("journald", "openpilot.system.journald", only_onroad, platform.system() != "Darwin"),
   PythonProcess("micd", "openpilot.system.micd", iscar),
   PythonProcess("timed", "openpilot.system.timed", always_run, enabled=not PC),
+  PythonProcess("buzzerd", "openpilot.common.hardware.comma.buzzerd", c3xl_clone, enabled=COMMA_HARDWARE),
   ModeldProcess("modeld", "openpilot.selfdrive.modeld.modeld", only_onroad),
   PythonProcess("navd", "openpilot.selfdrive.navigation.navd", navigation),
   PythonProcess("mapsd", "openpilot.selfdrive.navigation.mapsd", navigation),

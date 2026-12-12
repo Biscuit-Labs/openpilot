@@ -141,11 +141,21 @@ class Amplifier:
   def set_global_shutdown(self, amp_disabled: bool) -> bool:
     return self.set_configs([self._get_shutdown_config(amp_disabled), ])
 
+  @staticmethod
+  def config_model(model: str) -> str:
+    # MR.ONE's C3XL clone reports "tici" but carries the tizi codec wiring (MR.ONE's own software uses the tizi set).
+    # Only the clone switches (clone.py); a real comma 3 keeps its tici set.
+    if model == "tici":
+      from openpilot.common.hardware.comma.clone import is_c3xl_clone
+      if is_c3xl_clone(model):
+        return "tizi"
+    return model
+
   def initialize_configuration(self, model: str = "tizi") -> bool:
     cfgs = [
       self._get_shutdown_config(True),
       *BASE_CONFIG,
-      *CONFIGS[model],
+      *CONFIGS[self.config_model(model)],
       self._get_shutdown_config(False),
     ]
     return self.set_configs(cfgs)

@@ -1335,7 +1335,7 @@ class BoschALeadPolicy:
     snap = self._replay_xcp_snapshot
     if snap is None:
       recv_frame_map = getattr(sm, "recv_frame", None) if sm is not None else None
-      if isinstance(recv_frame_map, dict) and "xcpRadar" in recv_frame_map:
+      if sm is not None and isinstance(recv_frame_map, dict) and "xcpRadar" in recv_frame_map:
         recv_frame = int(recv_frame_map["xcpRadar"])
         if recv_frame <= 0:
           return None

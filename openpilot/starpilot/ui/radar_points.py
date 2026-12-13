@@ -329,7 +329,7 @@ class RadarPointsRenderer:
 
   def _read_xcp_snapshot(self, now_ns: int, sm=None) -> tuple[tuple[Any, ...] | None, list[tuple[float, float, float, float, int]]]:
     recv_frame_map = getattr(sm, "recv_frame", None) if sm is not None else None
-    if isinstance(recv_frame_map, dict) and XCP_SERVICE in recv_frame_map:
+    if sm is not None and isinstance(recv_frame_map, dict) and XCP_SERVICE in recv_frame_map:
       recv_frame = int(recv_frame_map[XCP_SERVICE])
       if recv_frame <= 0:
         return None, []

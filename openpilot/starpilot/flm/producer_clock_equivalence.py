@@ -21,7 +21,7 @@ PRODUCER_SOURCE_HASHES = (
   # Night Star port: our modeld.py (Blendful, lane change abort, prediction time; lagd's delay since the HondaEPS delay
   # schedule was removed; reprojectd's camera source and the lateral-source param are gone, 2026-12-03; Chronos light_transform
   # warp after calibration, 2026-12-07; StarPilot 7.1.0's VW/Kona/Bolt steering smoothing); same frame clock path
-  ('openpilot', 'selfdrive/modeld/modeld.py', 'bd49649592a622a49299afeed89d065956051c275279dcf493fb6de0a679b06b'),
+  ('openpilot', 'selfdrive/modeld/modeld.py', 'ac14f10505f12617e49588476b23a218bc213d08c461fd148115ca72ef4a93a2'),
   ('openpilot', 'starpilot/car/gm/model_smoothing.py', '1511413c76c32c815b83bb02f3454f743e046a09b8b654187fed3e1042d6949f'),
   ('openpilot', 'starpilot/car/volkswagen/model_smoothing.py', '50bd49cc18ceef6b044ce71a4ab6e31a4ba6f1ecb9b4a6a521ff9c50f05e438d'),
   ('openpilot', 'starpilot/car/hyundai/model_smoothing.py', '28b1b8c64dd2d8e83f1bc71d39de7f797741d0911b39b7184a6e2d7d34d75243'),

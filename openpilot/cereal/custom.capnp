@@ -1648,5 +1648,6 @@ struct StarPilotBlendfulState @0xf7b1a9d3e5c2f486 {
  rightProb @6 :Float32;
  laneWidth @7 :Float32;
  modelMonoTime @8 :UInt64;
+ enabled @9 :Bool;
 }
 

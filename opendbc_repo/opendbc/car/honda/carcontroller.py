@@ -1,7 +1,7 @@
 import math
 
 import numpy as np
-from opendbc.car import ACCEL_MAX_TAKEOFF
+from opendbc.car import ACCEL_MAX_TAKEOFF, ACCELERATION_DUE_TO_GRAVITY
 
 from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL, rate_limit, make_tester_present_msg, structs
@@ -16,6 +16,9 @@ from opendbc.car.honda.meps.modified_eps import below_min_steer_speed, current_s
 from opendbc.car.honda.nidec_interceptor import NidecInterceptor, create_command, qualified as interceptor_qualified
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal, qualified as bosch_long_qualified
 from opendbc.car.honda import pcm_acc
+from opendbc.car.honda.insight_long import InsightCoastLog
+from opendbc.car.honda.bosch_longitudinal import get_honda_bosch_wind_brake_mps2
+from opendbc.car.carlog import carlog
 from opendbc.car.honda.values import CAR, CruiseButtons, HondaFlags, CarControllerParams
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.lateral import apply_steer_angle_limits_vm, get_max_angle_delta_vm
@@ -159,6 +162,9 @@ class CarController(CarControllerBase):
     self.CAN = hondacan.CanBus(CP)
     self.bosch_longitudinal = BoschLongitudinal(CP, self.params) if bosch_long_qualified(CP) else None
     self.bosch_learning_params = None
+    # Insight only, log only (coast entry/exit); never read back into any command
+    self.insight_coast_log = (InsightCoastLog(self.params.BOSCH_GAS_LOOKUP_BP[0])
+                              if CP.carFingerprint == CAR.HONDA_INSIGHT and self.bosch_longitudinal is not None else None)
     self.nidec_interceptor = NidecInterceptor(CP) if interceptor_qualified(CP) else None
     self.interceptor_learning_params = None
     self.accord_mvl_stock = AccordMvlStock() if mvl_stock_qualified(CP) else None
@@ -429,6 +435,14 @@ class CarController(CarControllerBase):
           gas_force = braking = None
           if self.bosch_longitudinal is not None:
             self.accel, self.gas, gas_force, braking = self.bosch_longitudinal.update(CC, CS, accel)
+            if self.insight_coast_log is not None:
+              bl = self.bosch_longitudinal
+              coast_msg = self.insight_coast_log.update(
+                self.frame, CC.longActive, braking, gas_force, self.accel, self.gas,
+                get_honda_bosch_wind_brake_mps2(CS.out.vEgo) * bl.bosch_wind_factor, math.sin(bl.pitch) * ACCELERATION_DUE_TO_GRAVITY,
+                CS.out.vEgo, CS.out.aEgo, bl.pitch, hud_control.setSpeed)
+              if coast_msg is not None:
+                carlog.info(coast_msg)
           else:
             self.accel = float(np.clip(accel, self.params.BOSCH_ACCEL_MIN, ACCEL_MAX_TAKEOFF))
             self.gas = float(np.interp(accel, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))

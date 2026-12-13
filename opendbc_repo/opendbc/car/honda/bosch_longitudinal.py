@@ -15,6 +15,14 @@ LongCtrlState = structs.CarControl.Actuators.LongControlState
 # Cars on the ns live gas learner, each with its own calibration; every other car keeps the shared learner.
 GAS_LEARNER_CALIB = {CAR.HONDA_CIVIC_BOSCH: CIVIC_CALIB, CAR.HONDA_CRV_5G: CRV_CALIB}
 
+# Insight wind-learner tuning on the shared learner (the Insight is NOT on the ns learner above: that would swap its whole
+# learning law, lookup and factor range). Evidence: replay + limited road evidence, one 5.2 h drive by the Insight user.
+# Wind factor: it drifted 1.0 -> 2.36 on that drive (compensation for the hill bias and the gas-map offset, not real wind;
+# pinning it to 1.0 would under-supply gas in replay). Bounded here to [0.5, 1.5] and learned 3x slower: the step is
+# 1 + wind_brake / speed, so a LARGER speed is a slower learner. The decrease ratchet (braking never lowers the wind factor)
+# is unchanged; the clip bounds it. Cars not listed keep speed 1000 (RDX 100) and the clip [0.1, 3.0] exactly.
+WIND_LEARN_TUNE = {CAR.HONDA_INSIGHT: (3000.0, 0.5, 1.5)}  # (learn speed, wind factor lo, hi)
+
 BOSCH_BRAKE_FORCE_ON = -0.12
 BOSCH_BRAKE_FORCE_RELEASE = -0.02
 # Bosch-A stop-and-go brake cycling, measured on the Civic (STATUS 263/265, route 0000001f--39b2448f7d). At 2-4 m/s with a command of
@@ -170,6 +178,12 @@ class BoschLongitudinal:
     self.CP = cp
     self.params = params
     self.pitch = 0.0
+    wind_tune = WIND_LEARN_TUNE.get(cp.carFingerprint)
+    self.wind_bounds = (wind_tune[1], wind_tune[2]) if wind_tune is not None else None
+    if wind_tune is not None:
+      self.wind_learn_speed = wind_tune[0]
+    else:
+      self.wind_learn_speed = 100.0 if cp.carFingerprint in (CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR) else 1000.0
     self.accel = 0.0
     self.gas = 0.0
     self.bosch_braking = False
@@ -219,6 +233,9 @@ class BoschLongitudinal:
       return
     self.bosch_gas_factor = float(gas) if math.isfinite(gas) and 0.01 <= gas <= 3.0 else 1.0
     self.bosch_wind_factor = float(wind) if math.isfinite(wind) and 0.1 <= wind <= 5.0 else 1.0
+    if self.wind_bounds is not None:
+      # a saved factor from before the bound (Insight: up to 2.36) is clipped at load, so the brake ratchet cannot restore it
+      self.bosch_wind_factor = float(np.clip(self.bosch_wind_factor, *self.wind_bounds))
     self.bosch_wind_factor_before_brake = self.bosch_wind_factor
     self.bosch_gas_factor_before_gasmax = self.bosch_gas_factor
     self.bosch_wind_factor_before_gasmax = self.bosch_wind_factor
@@ -301,12 +318,12 @@ class BoschLongitudinal:
           gas_learn_force = gas_pedal_force
           self.bosch_gas_factor = float(np.clip(self.bosch_gas_factor + gas_error / gas_learn_speed * gas_learn_force, 0.1, 3.0))
         if gas_error != 0.0 and (not CS.out.brakePressed) and (CS.out.vEgo > 0.0):
-          wind_learn_speed = 100.0 if self.CP.carFingerprint in (CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR) else 1000.0
-          wind_adjust = 1.0 + wind_brake_mps2 / wind_learn_speed
+          wind_lo, wind_hi = self.wind_bounds if self.wind_bounds is not None else (0.1, 3.0)
+          wind_adjust = 1.0 + wind_brake_mps2 / self.wind_learn_speed
           if gas_error > 0.0:
-            self.bosch_wind_factor = float(np.clip(self.bosch_wind_factor * wind_adjust, 0.1, 3.0))
+            self.bosch_wind_factor = float(np.clip(self.bosch_wind_factor * wind_adjust, wind_lo, wind_hi))
           else:
-            self.bosch_wind_factor = float(np.clip(self.bosch_wind_factor / wind_adjust, 0.1, 3.0))
+            self.bosch_wind_factor = float(np.clip(self.bosch_wind_factor / wind_adjust, wind_lo, wind_hi))
         if gas_pedal_force <= 0.0:
           self.bosch_wind_factor = max(self.bosch_wind_factor, self.bosch_wind_factor_before_brake)
         else:

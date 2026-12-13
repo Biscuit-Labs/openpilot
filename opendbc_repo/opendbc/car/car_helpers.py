@@ -232,14 +232,17 @@ def fingerprint(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_mu
           car_fw = get_fw_versions(can_recv, can_send, set_obd_multiplexing,
                                    query_brand=normal_brand, normal_bus_only=True)
         if normal_brand == 'honda':
+          # Classic Bosch (Insight, Civic, CR-V, ...): the same OBD switch latches interruptRateCan2 on every boot, and
+          # panda_faults.py gives an Alpha Long classic-Bosch car no exemption, so it could never engage (Insight,
+          # 2026-12-11). Port of StarPilot testing 4363daf5: query the normal bus 1 wiring only. Anything short of one
+          # exact classic-Bosch match, or an Accord whose EPS answers only over OBD, falls back to the full scan.
+          exact, matches = match_fw_to_car(car_fw, vin)
           candidates = ({HONDA.HONDA_ACCORD} if known_honda_accord or fixed_fingerprint == HONDA.HONDA_ACCORD
-                        else match_fw_to_car(car_fw, vin)[1])
-          if honda_eps_needs_obd(candidates, car_fw):
-            # The model can be selected manually even when radar and camera firmware alone don't identify it.
-            # Read the EPS over OBD before deciding which steering protocol to use.
-            set_obd_multiplexing(True)
-            vin_rx_addr, vin_rx_bus, vin = get_vin(can_recv, can_send, (0, 1))
-            car_fw = get_fw_versions(can_recv, can_send, set_obd_multiplexing, query_brand='honda')
+                        else matches)
+          full_scan = not (exact and len(matches) == 1 and all(
+            candidate in HONDA and HONDA(candidate).config.flags & HondaFlags.BOSCH and
+            not HONDA(candidate).config.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD)
+            for candidate in matches)) or honda_eps_needs_obd(candidates, car_fw)
         ecu_rx_addrs = {(fw.responseAddress, fw.subAddress or None, fw.bus) for fw in car_fw if fw.responseAddress > 0}
       else:
         full_scan = True

@@ -1,0 +1,205 @@
+"""Gating of Coast Before Braking and Smooth Launch across cars. Static tests only; nothing here is road evidence.
+
+- Coast Before Braking runs only on Bosch-A cars (the brake edge exists only there).
+- Smooth Launch is on for every Bosch-A car with no switch, and is skipped (never stacked) while the Accord launch tune is on.
+- Coast seed: the coast learner collects samples while the coast band is held off, so a non-Civic, non-Accord Bosch-A car holds
+  the band off until its own learner is trusted (TRUST_SAMPLES) and has covered a speed bin. Civic and Accord run it from the start.
+"""
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from opendbc.car import gen_empty_fingerprint, structs
+from opendbc.car.honda import bosch_longitudinal as BL
+from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
+from opendbc.car.honda.bosch_coast_learner import TRUST_SAMPLES
+from opendbc.car.honda.bosch_longitudinal import BOSCH_A_LAUNCH_FACTOR, CLASSIC_BOSCH_CARS, bosch_a_harness, qualified
+from opendbc.car.honda.interface import CarInterface
+from opendbc.car.honda.values import CAR, CarControllerParams
+
+BOSCH_A = sorted(c for c in VERIFIED_BOSCH_A_CARS
+                 if bosch_a_harness(CarInterface.get_params(c, gen_empty_fingerprint(), [], True, False, False)))
+
+
+def make(identity, **kw):
+  cp = CarInterface.get_params(identity, gen_empty_fingerprint(), [], True, False, False)
+  return BL.BoschLongitudinal(cp, CarControllerParams(cp), **kw), cp
+
+
+def frame(state="pid", v=0.0, a=0.0, active=True, gas=False, brake=False):
+  cc = structs.CarControl(longActive=active)
+  cc.actuators.longControlState = state
+  cs = SimpleNamespace(out=SimpleNamespace(vEgo=v, aEgo=a, gasPressed=gas, brakePressed=brake, steeringAngleDeg=0.0))
+  return cc, cs
+
+
+def test_the_bosch_a_list_is_not_empty_and_has_a_non_civic_car():
+  assert CAR.HONDA_CIVIC_BOSCH in BOSCH_A and CAR.HONDA_ACCORD in BOSCH_A and len(BOSCH_A) > 2
+
+
+def _admitted_but_not_bosch_a():
+  out = []
+  for identity in sorted(CLASSIC_BOSCH_CARS):
+    cp = CarInterface.get_params(identity, gen_empty_fingerprint(), [], True, False, False)
+    if qualified(cp) and not bosch_a_harness(cp):
+      out.append(identity)
+  return out
+
+
+def test_coast_is_gated_to_bosch_a_cars_only():
+  others = _admitted_but_not_bosch_a()
+  assert others, "need at least one admitted classic Bosch car outside the Bosch-A harness to test the gate"
+  for identity in others:
+    c, cp = make(identity)
+    assert c.brake_edge is None  # the brake edge, which the coast band needs, exists only on Bosch-A
+    c.set_coast(True)
+    assert not c.coast_enabled and c.coast_learner is None and c.launch_window is None and c.launch_learner is None
+    c.observe_orientation((0.0, 0.0, 0.0))
+    c.update(*frame(v=0.0), 0.5)
+    assert not c.launch_open
+
+
+@pytest.mark.parametrize("identity", BOSCH_A)
+def test_coast_switch_takes_effect_on_every_bosch_a_car(identity):
+  c, cp = make(identity)
+  assert c.brake_edge is not None
+  c.set_coast(True)
+  assert c.coast_enabled
+  c.set_coast(False)
+  assert not c.coast_enabled and not c.coast_in
+
+
+@pytest.mark.parametrize("identity", BOSCH_A)
+def test_smooth_launch_is_on_for_every_bosch_a_car_without_a_switch(identity):
+  c, cp = make(identity)
+  assert c.launch_window is not None and c.launch_learner is not None and not c.launch_tune_enabled
+  c.observe_orientation((0.0, 0.0, 0.0))
+  c.update(*frame(v=0.0), 0.5)
+  assert c.launch_open
+
+
+def _launch_factors(c, monkeypatch=None):
+  c.observe_orientation((0.0, 0.0, 0.0))
+  c.update(*frame(v=0.0), 0.5)
+
+
+def test_accord_smooth_launch_uses_the_learned_launch_gain_on_the_force_input():
+  c, _ = make(CAR.HONDA_ACCORD)
+  c.launch_learner.gain = 1.3
+  c.observe_orientation((0.0, 0.0, 0.0))
+  ref, _ = make(CAR.HONDA_ACCORD)
+  ref.observe_orientation((0.0, 0.0, 0.0))
+  ref.update(*frame("stopping", v=0.0), -0.5)  # a closed window and the default gain factor
+  c.update(*frame(v=0.0), 0.5)
+  ref.update(*frame(v=0.0), 0.5)
+  assert c.launch_open and ref.launch_open
+  assert c.gas > ref.gas  # 1.3 > the default 1.1 on the same force
+
+
+def test_accord_launch_tune_on_skips_smooth_launch_and_never_stacks():
+  c, _ = make(CAR.HONDA_ACCORD)
+  c.set_launch_tune(True)
+  assert c.launch_tune_enabled
+  c.observe_orientation((0.0, 0.0, 0.0))
+  seen_tune = False
+  for _ in range(40):
+    c.update(*frame("stopping", v=0.0), -0.5)
+  for i in range(200):
+    c.update(*frame(v=0.0 if i < 20 else 2.0), 1.0)
+    assert not c.launch_open and not c.launch_window.open
+    seen_tune = seen_tune or c.launch_window_open
+  assert seen_tune  # the tune's own window did run
+  assert c.launch_learner.launches == 0  # and the learner stayed idle
+
+
+def test_accord_launch_tune_off_applies_smooth_launch_and_not_the_tune():
+  c, _ = make(CAR.HONDA_ACCORD)
+  c.set_launch_tune(True)
+  c.set_launch_tune(False)
+  assert not c.launch_tune_enabled
+  c.observe_orientation((0.0, 0.0, 0.0))
+  seen = False
+  for _ in range(40):
+    c.update(*frame("stopping", v=0.0), -0.5)
+  for i in range(200):
+    c.update(*frame(v=0.0 if i < 20 else 2.0), 1.0)
+    assert not c.launch_window_open
+    seen = seen or c.launch_open
+  assert seen
+
+
+def test_tune_toggled_on_mid_window_closes_smooth_launch_at_once():
+  c, _ = make(CAR.HONDA_ACCORD)
+  c.observe_orientation((0.0, 0.0, 0.0))
+  c.update(*frame(v=0.0), 0.5)
+  assert c.launch_open
+  c.set_launch_tune(True)
+  c.update(*frame(v=0.0), 0.5)
+  assert not c.launch_open and not c.launch_window.open
+
+
+def test_launch_tune_is_accord_only():
+  c, _ = make(CAR.HONDA_CRV_5G)
+  c.set_launch_tune(True)
+  assert not c.launch_tune_enabled
+  c.observe_orientation((0.0, 0.0, 0.0))
+  c.update(*frame(v=0.0), 0.5)
+  assert c.launch_open
+
+
+def _drive_coast(c, ticks, v=20.0, a=-0.25):
+  """A driver coast (longitudinal not engaged, no pedals): the coast learner takes samples whether or not the band runs."""
+  c.observe_orientation((0.0, 0.0, 0.0))
+  for _ in range(ticks):
+    c.update(*frame(v=v, a=a, active=False), 0.0)
+
+
+def test_non_civic_car_holds_the_coast_band_until_its_learner_is_trusted():
+  c, _ = make(CAR.HONDA_CRV_5G)
+  c.set_coast(True)
+  assert c.coast_enabled and not c._coast_band_ready()
+  # engaged, braking-free request in the coast zone: nothing coasts while the band is held off
+  c.observe_orientation((0.0, 0.0, 0.0))
+  for _ in range(100):
+    c.update(*frame(v=20.0, a=-0.25), -0.3)
+    assert not c.coast_in and not c.coast_withhold and not c.coast_active
+  # the learner collects while the band is held (this is why a hold-until-samples gate can ever open)
+  samples = c.coast_learner.samples
+  _drive_coast(c, 600)
+  assert 0 < c.coast_learner.samples < TRUST_SAMPLES and c.coast_learner.samples > samples
+  assert not c._coast_band_ready()
+  _drive_coast(c, 2200)
+  assert c.coast_learner.trusted and c.coast_learner.covered_range() is not None
+  assert c._coast_band_ready()
+
+
+def test_a_trusted_stored_learner_still_needs_a_covered_bin_this_drive():
+  c, _ = make(CAR.HONDA_CRV_5G)
+  c.set_coast(True)
+  c.coast_learner.load(0.21, 5.6e-05, TRUST_SAMPLES + 5)
+  assert c.coast_learner.trusted and not c._coast_band_ready()  # stored samples, no bin covered yet this drive
+
+
+def test_the_civic_and_the_accord_run_the_band_from_the_start():
+  for identity in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_ACCORD):
+    c, _ = make(identity)
+    c.set_coast(True)
+    assert not c.coast_learner.trusted and c._coast_band_ready()
+
+
+def test_accord_gets_the_road_measured_coast_table_and_other_cars_the_civic_one():
+  # edward/accord-bosch-a-coast d36751b7e2, sign flipped (his -0.15 is our +0.15 decel)
+  assert BL.BOSCH_A_ACCORD_COAST_BP == [0.0, 8.0, 12.0, 18.0, 25.0]
+  assert BL.BOSCH_A_ACCORD_COAST_DECEL == [0.15, 0.15, 0.18, 0.35, 0.35]
+  for v, decel in ((8.0, 0.15), (12.0, 0.18), (15.0, 0.265), (18.0, 0.35), (30.0, 0.35)):
+    got = BL.get_honda_bosch_coast_force(v, 0.0, None, CAR.HONDA_ACCORD)
+    assert got == pytest.approx(-decel)
+  civic = BL.get_honda_bosch_coast_force(10.0, 0.0, None, CAR.HONDA_CIVIC_BOSCH)
+  assert civic == pytest.approx(-float(np.interp(10.0, BL.BOSCH_A_COAST_BP, BL.BOSCH_A_COAST_DECEL)))
+  assert civic != pytest.approx(BL.get_honda_bosch_coast_force(10.0, 0.0, None, CAR.HONDA_ACCORD))
+  assert BL.get_honda_bosch_coast_force(10.0, 0.0, None) == civic  # no fingerprint: the Civic table, as before
+
+
+def test_the_launch_factor_constant_is_unchanged():
+  assert BOSCH_A_LAUNCH_FACTOR == 1.1

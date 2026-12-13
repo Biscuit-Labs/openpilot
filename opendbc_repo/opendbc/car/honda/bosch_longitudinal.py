@@ -8,12 +8,13 @@ from opendbc.car.common.pid import PIDController
 from opendbc.car.honda.bosch_gas_alpha import ALPHA_MAX, ALPHA_MIN, GasAlphaStore
 from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
-from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, CivicGasLearner, LEARN_VERSION, gas_lookup_accel
+from opendbc.car.honda import odyssey_gas_response
+from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, ODYSSEY_CALIB, CivicGasLearner, LEARN_VERSION, gas_lookup_accel
 from opendbc.car.honda.values import CAR, HondaFlags
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 # Cars on the ns live gas learner, each with its own calibration; every other car keeps the shared learner.
-GAS_LEARNER_CALIB = {CAR.HONDA_CIVIC_BOSCH: CIVIC_CALIB, CAR.HONDA_CRV_5G: CRV_CALIB}
+GAS_LEARNER_CALIB = {CAR.HONDA_CIVIC_BOSCH: CIVIC_CALIB, CAR.HONDA_CRV_5G: CRV_CALIB, CAR.HONDA_ODYSSEY_5G_MMR: ODYSSEY_CALIB}
 
 # Insight wind-learner tuning on the shared learner (the Insight is NOT on the ns learner above: that would swap its whole
 # learning law, lookup and factor range). Evidence: replay + limited road evidence, one 5.2 h drive by the Insight user.
@@ -192,6 +193,12 @@ class BoschLongitudinal:
     calib = GAS_LEARNER_CALIB.get(cp.carFingerprint)
     self.civic_learner = CivicGasLearner(calib=calib) if calib is not None else None
     self.learner_version = LEARN_VERSION if self.civic_learner is not None else None
+    # Odyssey 5G MMR only: the gas-response loop trims the gas in counts, so the learner is frozen while it is on
+    # (two integrators on the same aEgo error would fight). Every other car keeps learn_enabled = True and no loop.
+    self.gas_response = None
+    if odyssey_gas_response.ODYSSEY_GAS_RESPONSE_ENABLED and cp.carFingerprint == CAR.HONDA_ODYSSEY_5G_MMR:
+      self.gas_response = odyssey_gas_response.OdysseyGasResponse()
+      self.civic_learner.learn_enabled = False
     self.learner_start_gas = calib.start_gasfactor if calib is not None else 1.0
     # Bosch-A harness cars only (owner 2026-10-24). The brake_onset.py fit and the edge numbers are from the Civic;
     # on the CR-V 5G they are static only. update() runs every other control frame.
@@ -371,6 +378,8 @@ class BoschLongitudinal:
   def _learn_gas_alpha(self, CC, CS, gas_pedal_force: float, min_gas: float):
     """MVL gasalpha update: alpha += (accel_before_pid - aEgo) / learn_speed / 10, in a force window relative to the
     gas-on threshold, above 1 m/s, long control in pid and no driver gas. Also not while the driver brakes."""
+    if self.gas_response is not None:
+      return  # the Odyssey gas-response loop owns this error; the saved alpha stays applied but stops learning
     if not (CC.longActive and CC.actuators.longControlState == LongCtrlState.pid and not CS.out.gasPressed and
             not CS.out.brakePressed and CS.out.vEgo > GAS_ALPHA_MIN_SPEED):
       return
@@ -409,7 +418,11 @@ class BoschLongitudinal:
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     stopping = self.stopping_flag(actuators.longControlState)
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive)
-    self.bosch_last_gas = self.gas
+    self.bosch_last_gas = self.gas  # the base gas; the response trim below is not fed back into the ramp limit
+    if self.gas_response is not None:
+      self.gas = odyssey_gas_response.apply_gas_response(
+        self.gas_response, self.gas, self.accel, CS.out.aEgo, CC.longActive, self.bosch_braking, CS.out.gasPressed,
+        self.params.BOSCH_GAS_LOOKUP_V[-1])
     self.gas_alpha_store.maybe_save(self.gas_alpha)
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 

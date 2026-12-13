@@ -38,7 +38,8 @@ def test_accord_and_insight_keep_the_shared_learner():
     other = owner(car)
     assert other.civic_learner is None and other.learner_version is None
     other.set_factors(0.01, 5.0)  # the shared learner keeps its own range
-    assert (other.bosch_gas_factor, other.bosch_wind_factor) == (0.01, 5.0)
+    # the Insight's wind factor is bounded to [0.5, 1.5] (test_insight_tuning.py); its gas factor keeps the shared range
+    assert (other.bosch_gas_factor, other.bosch_wind_factor) == (0.01, 1.5 if car == CAR.HONDA_INSIGHT else 5.0)
 
 
 def test_crv_5g_gets_the_learner_with_its_own_calibration_and_no_launch():

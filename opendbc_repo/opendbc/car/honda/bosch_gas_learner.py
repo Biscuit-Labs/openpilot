@@ -70,6 +70,16 @@ CIVIC_CALIB = GasLearnerCalib(CIVIC_PITCH_BIAS, CIVIC_HILL_GAS_GAIN, CIVIC_GAS_L
 # Evidence: static + open-loop replay only.
 CRV_PITCH_BIAS = 0.021  # rad
 CRV_CALIB = GasLearnerCalib(CRV_PITCH_BIAS, 1.0, 150.0, True, gas_hard_lo=0.3, start_gasfactor=0.6)
+# Odyssey 5G MMR: on the shared learner (learn speed 50, clip 0.1-3.0) the factor wound up from 0.14 to 2.95 in about
+# 16 s during the car's response lag, and the gas it then sent implied 2-6x the accel command (overshoot at 50-57 mph,
+# no driver gas; owner reported a gas slam at highway speed). pitch_bias 0.002 rad is the median device pitch on
+# |grade| < 0.5% frames of that one drive (range 0.002-0.004; GPS grade noise caveat, one route only). Open-loop replay of
+# this calibration (start 0.5, floor 0.3, saturation guard on, hill_gain 1.0, learn speed 150) kept the effective factor at
+# 0.32-0.50 and cut the frames where implied gas exceeded the command by > 0.5 m/s^2 from 14.5% to 2.7%. Open risk: the same
+# replay under-delivers by 0.35-1.0 m/s^2 in one hard-accel window, so acceleration may feel weaker. Replay only, open
+# loop; not road-validated. gas_max 2000 is deliberately unchanged.
+ODYSSEY_PITCH_BIAS = 0.002  # rad
+ODYSSEY_CALIB = GasLearnerCalib(ODYSSEY_PITCH_BIAS, 1.0, 150.0, True, gas_hard_lo=0.3, start_gasfactor=0.5)
 
 
 def safe_clamp(v: float, lo: float = HARD_LO) -> float:

@@ -2,8 +2,8 @@
 
 - Coast Before Braking runs only on Bosch-A cars (the brake edge exists only there).
 - Smooth Launch is on for every Bosch-A car with no switch, and is skipped (never stacked) while the Accord launch tune is on.
-- Coast seed: the coast learner collects samples while the coast band is held off, so a non-Civic, non-Accord Bosch-A car holds
-  the band off until its own learner is trusted (TRUST_SAMPLES) and has covered a speed bin. Civic and Accord run it from the start.
+- Coast seed: the coast learner collects samples while the coast band is held off, so every Bosch-A car (Civic and Accord
+  included) holds the band off until its own learner is trusted (TRUST_SAMPLES) and has covered a speed bin. No table fallback.
 """
 from types import SimpleNamespace
 
@@ -181,24 +181,35 @@ def test_a_trusted_stored_learner_still_needs_a_covered_bin_this_drive():
   assert c.coast_learner.trusted and not c._coast_band_ready()  # stored samples, no bin covered yet this drive
 
 
-def test_the_civic_and_the_accord_run_the_band_from_the_start():
-  for identity in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_ACCORD):
+def test_every_car_holds_the_band_until_its_own_learner_is_trusted_no_table_or_seed():
+  # Owner decision 2026-12-13 (ports bob-unify-car 99e416cc44): the Civic and the Accord no longer run coast from the first tick.
+  for identity in BOSCH_A:
     c, _ = make(identity)
     c.set_coast(True)
-    assert not c.coast_learner.trusted and c._coast_band_ready()
+    assert not c.coast_learner.trusted and not c._coast_band_ready()
+    c.observe_orientation((0.0, 0.0, 0.0))
+    for _ in range(100):
+      c.update(*frame(v=20.0, a=-0.25), -0.3)
+      assert not c.coast_in and not c.coast_withhold and not c.coast_active
 
 
-def test_accord_gets_the_road_measured_coast_table_and_other_cars_the_civic_one():
-  # edward/accord-bosch-a-coast d36751b7e2, sign flipped (his -0.15 is our +0.15 decel)
-  assert BL.BOSCH_A_ACCORD_COAST_BP == [0.0, 8.0, 12.0, 18.0, 25.0]
-  assert BL.BOSCH_A_ACCORD_COAST_DECEL == [0.15, 0.15, 0.18, 0.35, 0.35]
-  for v, decel in ((8.0, 0.15), (12.0, 0.18), (15.0, 0.265), (18.0, 0.35), (30.0, 0.35)):
-    got = BL.get_honda_bosch_coast_force(v, 0.0, None, CAR.HONDA_ACCORD)
-    assert got == pytest.approx(-decel)
-  civic = BL.get_honda_bosch_coast_force(10.0, 0.0, None, CAR.HONDA_CIVIC_BOSCH)
+def test_the_accord_has_no_coast_table_and_no_coast_before_its_learner_is_trusted():
+  assert not hasattr(BL, "BOSCH_A_ACCORD_COAST_BP") and not hasattr(BL, "BOSCH_A_ACCORD_COAST_DECEL")
+  assert not hasattr(BL, "_coast_table")
+  c, _ = make(CAR.HONDA_ACCORD)
+  c.set_coast(True)
+  assert c._coast_decel(20.0) is None and not c._coast_band_ready()
+  # trusted learner with a covered bin: the band runs on the learner's own fit
+  from opendbc.car.honda import bosch_coast_learner as BCL
+  c.coast_learner.load(0.25, 5.6e-05, TRUST_SAMPLES)
+  c.coast_learner._bins = [BCL.COVER_SAMPLES] * BCL.N_BINS
+  assert c._coast_band_ready() and c._coast_decel(20.0) is not None
+
+
+def test_coast_force_reference_table_is_civic_only_and_takes_no_fingerprint():
+  civic = BL.get_honda_bosch_coast_force(10.0, 0.0, None)
   assert civic == pytest.approx(-float(np.interp(10.0, BL.BOSCH_A_COAST_BP, BL.BOSCH_A_COAST_DECEL)))
-  assert civic != pytest.approx(BL.get_honda_bosch_coast_force(10.0, 0.0, None, CAR.HONDA_ACCORD))
-  assert BL.get_honda_bosch_coast_force(10.0, 0.0, None) == civic  # no fingerprint: the Civic table, as before
+  assert BL.get_honda_bosch_coast_force(10.0, 0.0, 0.3) == pytest.approx(-0.3)
 
 
 def test_the_launch_factor_constant_is_unchanged():

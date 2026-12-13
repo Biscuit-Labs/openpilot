@@ -361,6 +361,8 @@ class BoschLongitudinal:
   def _learn_gas_alpha(self, CC, CS, gas_pedal_force: float, min_gas: float):
     """MVL gasalpha update: alpha += (accel_before_pid - aEgo) / learn_speed / 10, in a force window relative to the
     gas-on threshold, above 1 m/s, long control in pid and no driver gas. Also not while the driver brakes."""
+    if self.gas_response is not None:
+      return  # the Odyssey gas-response loop owns this error; the saved alpha stays applied but stops learning
     if not (CC.longActive and CC.actuators.longControlState == LongCtrlState.pid and not CS.out.gasPressed and
             not CS.out.brakePressed and CS.out.vEgo > GAS_ALPHA_MIN_SPEED):
       return

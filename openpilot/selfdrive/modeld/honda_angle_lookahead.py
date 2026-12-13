@@ -1,8 +1,9 @@
 """Steering Prediction Time (port of nrdr/openpilot 25f309ef "modeld: allow an absolute steering horizon on angle PTM
 Clarity"): an absolute lateral action horizon for a Honda in angle mode, in place of the runner's timing.
 
-Setting NrdrClarityAngleLookaheadMs (INT, default 0 = "Previous": the runner's own timing), 5-400 ms in steps of 5, the
-same name and semantics as nrdr so the two forks stay portable. Read once when modeld starts (offroad-only).
+Setting HondaAngleLookaheadMs (INT, default 0 = "Previous": the runner's own timing), 5-400 ms in steps of 5, the
+same semantics as nrdr (named NrdrClarityAngleLookaheadMs there and here before 2026-12-12; a saved value is moved over
+once at start, honda_eps_settings). Read once when modeld starts (offroad-only).
 
 Applies only when all of these hold, otherwise every model input is exactly what it was:
   - the car is a Honda steering by angle (Angle Mode on, an angle-capable EPS image), the Clarity like the rest of the fleet
@@ -14,11 +15,11 @@ both become the manual value (nrdr's modeld_v2 variant). nrdr gates on LagdToggl
 branch has no such toggle: in Honda angle mode the model's lateral delay is always lagd's learned delay
 (no delay schedule exists on this branch), so a non-zero setting is the choice to replace it.
 """
-KEY = "NrdrClarityAngleLookaheadMs"
+KEY = "HondaAngleLookaheadMs"
 VALID_MS = range(5, 401, 5)
 
 
-def clarity_manual_lookahead(params, CP) -> float | None:
+def angle_manual_lookahead(params, CP) -> float | None:
   """Final lateral action horizon in seconds, or None to retain the runner's timing."""
   if CP.brand != "honda" or CP.steerControlType != "angle":
     return None

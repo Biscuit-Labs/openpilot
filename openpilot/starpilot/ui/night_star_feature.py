@@ -13,7 +13,7 @@ from openpilot.starpilot.ui.feature_settings_state import FeatureRow
 
 SEATBELT_KEY = "DisableSeatbeltCheck"
 ANGLE_MODE_KEY = "HondaMepsAngleMode"
-LOOKAHEAD_KEY = "NrdrClarityAngleLookaheadMs"   # nrdr's name and semantics (selfdrive/modeld/clarity_lookahead.py)
+LOOKAHEAD_KEY = "HondaAngleLookaheadMs"   # nrdr's semantics (selfdrive/modeld/honda_angle_lookahead.py)
 OFFROAD_ONLY = frozenset((LOOKAHEAD_KEY,))
 CLAMP_ON_READ = frozenset(("HondaEpsAngleRateLimit",))   # a saved value above the maximum is read as the maximum
 CLARITY = "HONDA_CLARITY"

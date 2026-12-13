@@ -51,7 +51,7 @@ from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePo
 from openpilot.starpilot.lateral.auto_lane_change import (
   ClockEpochGuard, auto_evidence, auto_trigger_engaged, paired_clocks_ns, session_policy, steering_capable,
 )
-from openpilot.starpilot.lateral.blendful import Blendful
+from openpilot.starpilot.lateral.blendful import Blendful, custom_model_driving
 from openpilot.starpilot.lateral.blendful_feedback import feedback_message
 from openpilot.starpilot.lateral.lane_change_status_wire import (
   Direction as StatusDirection, LaneChangeStatus, Phase as StatusPhase, encode_optional as encode_lane_status,
@@ -647,8 +647,7 @@ def main(demo=False):
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
     if params_ticks % 60 == 0:
-      model_id = getattr(model, "model_id", None)
-      custom_model = isinstance(model_id, str) and model_id not in (DEFAULT_SMALL, BUNDLED_CURRENT)
+      custom_model = custom_model_driving(model, jetlink_model, (DEFAULT_SMALL, BUNDLED_CURRENT))
       blendful_enabled = params.get_bool("Blendful") and not params.get_bool("LaneCentering") and custom_model
     params_ticks += 1
     lateral_delay = sm["lateralDelay"].lateralDelay

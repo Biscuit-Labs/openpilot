@@ -2,6 +2,7 @@
 
 import tempfile
 import unittest
+from unittest import mock
 from dataclasses import replace
 
 from openpilot.common.params import Params
@@ -76,7 +77,10 @@ class BoschCoastPreferenceTests(unittest.TestCase):
     from opendbc.car.honda.interface import CarInterface
     from opendbc.car import gen_empty_fingerprint
     from openpilot.starpilot.controller_extensions import configure_controller
-    with tempfile.TemporaryDirectory() as temp:
+    # Without a saved learner-version file (CI) BoschLearningParams starts a non-blocking Params write into the
+    # temp dir, which races the directory cleanup. This test is about the coast toggle, so skip that reset.
+    with mock.patch("openpilot.starpilot.car.honda.longitudinal._meta_matches", return_value=True), \
+         tempfile.TemporaryDirectory() as temp:
       params = Params(temp)
 
       def configured():

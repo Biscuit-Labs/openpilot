@@ -216,3 +216,28 @@ def test_odyssey_can_output_differs_only_in_the_gas_command(monkeypatch):
         gas_changed |= "GAS_COMMAND" in diff
   assert gas_changed
   assert differing <= {"GAS_COMMAND", "CHECKSUM"}
+
+
+def alpha_run(c, steps=200):
+  c.pitch = 0.0
+  for _ in range(steps):
+    cc, cs = long_inputs(measured=0.5)  # request -0.3 m/s^2 sits inside the gas_alpha window; the error is -0.8
+    c.update(cc, cs, -0.3)
+  return c.gas_alpha
+
+
+def test_odyssey_gas_alpha_is_frozen_while_the_loop_is_on(monkeypatch):
+  c = odyssey(True, monkeypatch)
+  c.gas_alpha = 0.05
+  assert alpha_run(c) == 0.05
+
+
+def test_gas_alpha_still_learns_on_civic_and_odyssey_without_the_loop(monkeypatch):
+  monkeypatch.setattr(og, "ODYSSEY_GAS_RESPONSE_ENABLED", True)
+  cp = CarInterface.get_params(CAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False)
+  civic = BoschLongitudinal(cp, CarControllerParams(cp))
+  civic.gas_alpha = 0.05
+  assert alpha_run(civic) != 0.05
+  off = odyssey(False, monkeypatch)
+  off.gas_alpha = 0.05
+  assert alpha_run(off) != 0.05

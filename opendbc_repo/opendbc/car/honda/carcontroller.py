@@ -200,6 +200,12 @@ class CarController(CarControllerBase):
     self.gas = 0.0
     self.brake = 0.0
     self.last_torque = 0.0
+    # Steering auto-learner (lateral_model.py, mvl-boston): None unless openpilot attaches one (controller_extensions,
+    # only where honda/steer_learner.supported(CP) and the HondaSteerLearner toggle hold). lat_model_store persists it.
+    self.lat_model = None
+    self.lat_model_store = None
+    self.steer_limit = 1.0
+    self.steer_torque = 0.0
     # frames the driver has been turning the wheel (+) or let go (-), for the cluster lanes
     self.override_frames = 0
 
@@ -312,6 +318,19 @@ class CarController(CarControllerBase):
       limited_torque = 0.0
       mset = current_settings(self.modified_eps_settings)
       lkas_active = bool(CC.latActive and not below_min_steer_speed(CS.out.vEgo, mset.min_steer_speed_mph))
+    elif self.lat_model is not None:
+      # learned feedforward on top of the torque controller's request, then ISO jerk/accel bounds and the wire bound
+      # (lateral_model.update / limit); torque-tune Hondas only (steer_learner.supported)
+      eps_ok = not (CS.out.steerFaultTemporary or CS.out.steerFaultPermanent)   # no STEER_CONTROL_ACTIVE signal in these DBCs
+      self.steer_torque = self.lat_model.update(torque_cmd, self.last_torque, CC.latActive, eps_ok, CS.out.steeringPressed,
+                                                CS.out.vEgo, actuators.curvature, CC.currentCurvature,
+                                                CS.out.steeringAngleDeg, CS.out.steeringRateDeg)
+      self.steer_limit = float(self.lat_model.wire_limit)
+      limited_torque = float(np.clip(self.lat_model.limit(self.steer_torque, self.last_torque, CS.out.vEgo),
+                                     -self.steer_limit, self.steer_limit))
+      if not eps_ok:
+        limited_torque = 0.0
+      lkas_active = CC.latActive
     else:
       limited_torque = rate_limit(torque_cmd, self.last_torque, -self.params.STEER_DELTA_DOWN * DT_CTRL,
                                   self.params.STEER_DELTA_UP * DT_CTRL)
@@ -540,6 +559,13 @@ class CarController(CarControllerBase):
       new_actuators.steeringAngleDeg = self.angle_sender.out_angle
     elif self.angle_mode:
       new_actuators.steeringAngleDeg = apply_angle  # torqueOutputCan above is the 0xE4 field as sent (-10 x deg)
+    elif self.lat_model is not None:
+      # effective torque (request plus only the limiting that happened), not the raw wire: controlsd freezes the
+      # integrator when this differs from the request, and torqued fits latAccelFactor to it (lateral_model, "Reporting")
+      new_actuators.torque = self.lat_model.reported_torque(actuators.torque, self.steer_torque, self.last_torque, self.steer_limit)
+
+    if self.lat_model is not None and self.lat_model_store is not None and self.frame % 6000 == 3000:
+      self.lat_model_store.put(self.lat_model.learned_values())
 
     self.frame += 1
     if _projection is not None:

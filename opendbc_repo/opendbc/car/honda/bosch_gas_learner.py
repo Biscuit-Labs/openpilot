@@ -111,6 +111,8 @@ class CivicGasLearner:
     self._was_engaged = False
     self.learning = False
     self.last_gas_error = 0.0
+    # False freezes every learned and applied factor (an outer loop owns the gas error); the caller sets it.
+    self.learn_enabled = True
 
   def load(self, gasfactor: float, windfactor: float):
     """Saved values start both the learned and the applied factor, so there is no startup transient."""
@@ -127,6 +129,9 @@ class CivicGasLearner:
   def update(self, accel_cmd: float, a_ego: float, gas_pedal_force: float, wind_brake_ms2: float, engaged: bool,
              gas_pressed: bool, brake_pressed: bool, v_ego: float, pitch: float, at_accel_max: bool):
     self.learning = False
+    if not self.learn_enabled:
+      self._was_engaged = False  # re-enabling starts from a fresh delay buffer
+      return self.gasfactor, self.windfactor
     if (engaged and not self._was_engaged) or gas_pressed:
       self._reset_deque(accel_cmd)
     self._was_engaged = engaged

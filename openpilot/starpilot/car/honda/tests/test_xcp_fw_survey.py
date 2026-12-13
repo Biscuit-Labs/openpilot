@@ -324,6 +324,9 @@ def test_run_xcpd_invokes_survey_for_unknown_fw(monkeypatch, tmp_path):
     def sub_sock(self, topic: str, **_kw):
       return topic
 
+    def PubMaster(self, topics: list[str]):
+      return SimpleNamespace(send=lambda *_a, **_k: None)
+
     def recv_one_or_none(self, sock: str):
       if sock == "carState" and not car_state_sent[0]:
         car_state_sent[0] = True

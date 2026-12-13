@@ -23,9 +23,11 @@ def make(identity=CAR.HONDA_CIVIC_BOSCH, coast=True, pitch=0.0):
   cp = CarInterface.get_params(identity, gen_empty_fingerprint(), [], True, False, False)
   controller = BoschLongitudinal(cp, CarControllerParams(cp))
   controller.set_coast(coast)
-  if coast and identity != CAR.HONDA_CIVIC_BOSCH:
-    from opendbc.car.honda.tests.test_bosch_coast import trust_coast_learner
-    trust_coast_learner(controller)
+  if controller.coast_learner is not None:  # coast is off until the learner is trusted and covers a bin
+    from opendbc.car.honda import bosch_coast_learner as BCL
+    controller.coast_learner.load(BCL.DEFAULT_C0, BCL.DEFAULT_C2, BCL.TRUST_SAMPLES)
+    controller.coast_learner._bins = [BCL.COVER_SAMPLES] * BCL.N_BINS
+    controller.coast_learner.update = lambda *a, **k: False  # pin the fit: these tests isolate the soft start and the guard
   controller.brake_onset = None      # isolate the coast band from the onset relief
   controller.low_speed_brake = None
   controller.observe_orientation((0.0, pitch, 0.0))
@@ -48,7 +50,7 @@ def start_ramp(controller, request, hill=0.0):
   assert not controller.update(cc, cs, COAST_ACCEL - hill)[3]
   assert controller.coast_active
   accel, _, force, braking = controller.update(cc, cs, request)
-  start = get_honda_bosch_coast_force(V, controller.civic_learner.windfactor) - (force - request)
+  start = get_honda_bosch_coast_force(V, controller.civic_learner.windfactor, controller._coast_decel(V)) - (force - request)
   return accel, braking, start
 
 
@@ -67,7 +69,7 @@ def test_soft_start_ramps_from_the_coast_force_in_accel_terms(pitch):
   accel, braking, start = start_ramp(controller, request, hill)
   assert braking and request < start and accel == pytest.approx(start)
   # the origin is the coast force minus the hill and wind offset of the request's own force
-  assert start == pytest.approx(get_honda_bosch_coast_force(V, 1.0) - hill - BL.get_honda_bosch_wind_brake_mps2(V), abs=5e-3)
+  assert start == pytest.approx(get_honda_bosch_coast_force(V, 1.0, controller._coast_decel(V)) - hill - BL.get_honda_bosch_wind_brake_mps2(V), abs=5e-3)
   cc, cs = frame()
   for k in range(1, int(round(BOSCH_A_COAST_SOFT_START_S / DT)) + 1):
     accel, _, _, braking = controller.update(cc, cs, request)

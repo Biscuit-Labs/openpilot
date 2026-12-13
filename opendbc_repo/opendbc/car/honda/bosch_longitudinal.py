@@ -6,7 +6,7 @@ from opendbc.car import ACCEL_MAX_TAKEOFF, ACCELERATION_DUE_TO_GRAVITY, DT_CTRL,
 from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
 from opendbc.car.common.pid import PIDController
 from opendbc.car.honda.bosch_gas_alpha import ALPHA_MAX, ALPHA_MIN, GasAlphaStore
-from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, clamp_decel
+from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, clamp_decel, coast_prior
 from opendbc.car.honda.bosch_launch import LaunchGainLearner, LaunchWindow
 from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
@@ -69,14 +69,6 @@ BOSCH_A_LAUNCH_FACTOR = 1.1          # fixed gas factor used by the lookup while
 # cancels against the learner-scaled wind term inside the pedal force.
 BOSCH_A_COAST_BP = [8.0, 12.0, 16.0, 20.0, 24.0, 28.0, 32.0]  # m/s
 BOSCH_A_COAST_DECEL = [0.214, 0.218, 0.225, 0.233, 0.242, 0.254, 0.268]  # m/s^2, positive = slowing
-# Accord table (road-measured; the Civic table above is a Civic fit and is not used on the Accord). Source: EdwardApollo,
-# edward/accord-bosch-a-coast d36751b7e2 (2026-12-05), "lower the low-speed coast table to the road measurement": first road check, two drives
-# (routes ac/ad), coast band on: at 18-25 m/s the car coasts at -0.28..-0.45 m/s^2 (n=17 stretches, matches -0.35); at about 11 m/s only
-# -0.14..-0.23 (n=3 stretches). Open-loop replay on 9 logged drives (2.27 h). His values are negative for slowing; ours are positive, so
-# they are flipped here. Both are total level-road decel with openpilot's gas off, the wind term added at use, so the two tables compare
-# directly. Few stretches below 13 m/s (n=3): treat the low end as a first estimate. NOT a (c0, c2) pair: see _coast_table.
-BOSCH_A_ACCORD_COAST_BP = [0.0, 8.0, 12.0, 18.0, 25.0]  # m/s
-BOSCH_A_ACCORD_COAST_DECEL = [0.15, 0.15, 0.18, 0.35, 0.35]  # m/s^2, positive = slowing
 BOSCH_A_COAST_MIN_V = 8.0  # below it the brake edge and the gas are untouched
 BOSCH_A_COAST_BRAKE_MARGIN = 0.15  # brake on below coast_force - this (never above BOSCH_A_BRAKE_FORCE_ON)
 BOSCH_A_COAST_RELEASE_MARGIN = 0.03  # brake release above coast_force - this (never above BOSCH_BRAKE_FORCE_RELEASE)
@@ -210,20 +202,12 @@ class BoschABrakeEdge:
 def get_honda_bosch_wind_brake_mps2(v_ego: float) -> float:
   return float(np.interp(v_ego, [0.0, 13.4, 22.4, 31.3, 40.2], [0.0, 0.049, 0.136, 0.267, 0.441]))
 
-def _coast_table(fingerprint):
-  """The fixed zero-pedal decel table for a car: the Accord's road-measured one, else the 2019 Civic fit. A table is not a
-  (c0, c2) line: the Accord's rises from 0.18 at 12 m/s to 0.35 at 18 m/s, where the learner's 10/30 m/s line sits near 0.22."""
-  if fingerprint == CAR.HONDA_ACCORD:
-    return BOSCH_A_ACCORD_COAST_BP, BOSCH_A_ACCORD_COAST_DECEL
-  return BOSCH_A_COAST_BP, BOSCH_A_COAST_DECEL
-
-
-def get_honda_bosch_coast_force(v_ego: float, wind_factor: float, decel: float | None = None, fingerprint=None) -> float:
+def get_honda_bosch_coast_force(v_ego: float, wind_factor: float, decel: float | None = None) -> float:
   """Pedal force at which a closed throttle already gives the requested decel: -decel + wind(v) * wind_factor.
-  decel is the total zero-pedal decel at v_ego; None is the fixed table of the car, clamped like the learned one."""
+  decel is the total zero-pedal decel at v_ego. None (never passed by the controller: coast is off until the car's own learner
+  is trusted) reads the 2019 Civic reference table, clamped; that table is a reference for tests, not a fallback."""
   if decel is None:
-    bp, table = _coast_table(fingerprint)
-    decel = clamp_decel(float(np.interp(v_ego, bp, table)))
+    decel = clamp_decel(float(np.interp(v_ego, BOSCH_A_COAST_BP, BOSCH_A_COAST_DECEL)))
   return -decel + get_honda_bosch_wind_brake_mps2(v_ego) * wind_factor
 
 
@@ -281,8 +265,8 @@ class BoschLongitudinal:
     self.launch_move_s = None
     # Coast Before Braking (HondaBoschCoast). Off unless set_coast(True); bosch_a cars only (the brake edge is theirs).
     # coast_enabled is the saved toggle: it feeds and persists the learner. The band itself (brake thresholds, gas hold, soft
-    # start, guard) runs only where _coast_band_ready() is true: the Civic from the first tick, every other car once its own
-    # learner is trusted (the table and the 0.21 default are the 2019 Civic's).
+    # start, guard) runs only where _coast_band_ready() is true: every car, once its own
+    # learner is trusted and has covered a speed bin (the Civic included; no table or seed fallback, owner decision 2026-12-13).
     self.coast_enabled = False
     self.coast_in = False       # gas -> coast hysteresis state: True from the first tick the gas is off until the force clears the band
     self.coast_withhold = False  # this tick the gas is held at zero inside the band although the request alone would give gas
@@ -295,7 +279,7 @@ class BoschLongitudinal:
     self.coast_guard_accel = 0.0   # the commanded accel when the guard tripped
     # Learns the zero-pedal decel behind the table (bosch_coast_learner.py). Updated and persisted whenever the toggle is on,
     # whether or not the band is running, from driver coasts and engaged zero-gas stretches alike.
-    self.coast_learner = CivicCoastLearner(2 * DT_CTRL) if bosch_a else None
+    self.coast_learner = CivicCoastLearner(2 * DT_CTRL, coast_prior(cp.carFingerprint)) if bosch_a else None
     # Smooth Launch: always on for every Bosch-A harness car, no toggle. The Accord launch tune above replaces it on that car
     # when it is enabled (the two never stack): launch_open stays False while launch_tune_enabled.
     self.launch_window = LaunchWindow(2 * DT_CTRL) if bosch_a else None
@@ -335,13 +319,10 @@ class BoschLongitudinal:
     self.coast_guard_s = self.coast_guard_hold_s = self.coast_guard_accel = 0.0
 
   def _coast_band_ready(self):
-    """Civic and Accord: always (each has a table fitted or measured on that car). Any other car: only once its own learner is
-    trusted (TRUST_SAMPLES accepted samples, the stored HondaCoastSamples) and has covered a speed bin this drive, so the
-    Civic table is never used on it."""
-    if self.CP.carFingerprint in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_ACCORD):
-      return True
+    """Every car, the Civic and the Accord included: only once its own learner is trusted (TRUST_SAMPLES accepted samples, the
+    stored HondaCoastSamples) and has covered a speed bin this drive. No table or seed makes coast active before that."""
     learner = self.coast_learner
-    return learner is not None and learner.trusted and learner.covered_range() is not None
+    return learner is not None and learner.active
 
   def set_factors(self, gas, wind):
     if self.civic_learner is not None:
@@ -573,9 +554,10 @@ class BoschLongitudinal:
       self.gas = self.brake_edge.limit_gas(self.gas)
       return braking
     coast_force = None
-    if not stopping and v_ego >= BOSCH_A_COAST_MIN_V:
+    coast_decel = self._coast_decel(v_ego) if not stopping and v_ego >= BOSCH_A_COAST_MIN_V else None
+    if coast_decel is not None:  # None = this car's learner is not trusted yet: coast is off (no table fallback)
       wind_factor = self.civic_learner.windfactor if self.civic_learner is not None else self.bosch_wind_factor
-      coast_force = get_honda_bosch_coast_force(v_ego, wind_factor, self._coast_decel(v_ego), self.CP.carFingerprint)
+      coast_force = get_honda_bosch_coast_force(v_ego, wind_factor, coast_decel)
     braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, coast_force)
     self.gas = self.brake_edge.limit_gas(self.gas)
     was_coasting = self.coast_active
@@ -616,10 +598,11 @@ class BoschLongitudinal:
     self.soft_start_s += 2 * DT_CTRL
 
   def _coast_decel(self, v_ego):
-    """Total zero-pedal decel for the brake edge: the table until the learner is trusted, then its fit; clamped either way."""
+    """Total zero-pedal decel for the brake edge: None (coast off) until the learner is trusted and has covered a speed bin
+    this drive, then its fit, clamped."""
     learner = self.coast_learner
     if learner is not None and learner.trusted:
-      d = learner.coast_decel(v_ego)  # None until this drive has sampled some speeds (then the table)
+      d = learner.coast_decel(v_ego)  # None until this drive has sampled some speeds
       return None if d is None else clamp_decel(d)
     return None
 

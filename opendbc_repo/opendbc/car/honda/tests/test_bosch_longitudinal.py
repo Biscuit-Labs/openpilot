@@ -171,7 +171,8 @@ def test_civic_gas_after_release_ramps_from_35_instead_of_jumping_to_the_cap():
     gases.append(gas)
   assert gases[0] <= BOSCH_A_RELEASE_GAS_START
   assert all(b >= a - 1e-6 for a, b in zip(gases, gases[1:], strict=False))
-  assert max(b - a for a, b in zip(gases, gases[1:], strict=False)) < 10.0
+  # 1 s ramp; the per-frame step scales with the Civic cap (~9.3 at 750, ~15 at 1200 since 2026-12-13)
+  assert max(b - a for a, b in zip(gases, gases[1:], strict=False)) < 20.0
   free = owner(CAR.HONDA_CIVIC_BOSCH)
   for _ in range(100):
     target = free.update(cc, cs, 0.3)[1]

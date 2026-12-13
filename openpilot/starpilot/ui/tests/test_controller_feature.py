@@ -73,6 +73,10 @@ class TestControllerFeature(unittest.TestCase):
     self.assertIsNone(self.row())
 
   def test_registered_stock_torque_has_both_controllers_and_scoped_learning(self):
+    from openpilot.starpilot.car.honda import steer_learner
+    patcher = mock.patch.object(steer_learner, 'enabled', return_value=False)   # learner on picks Stock Controller; see test_honda_steer_learner
+    patcher.start()
+    self.addCleanup(patcher.stop)
     self.cp = interfaces[HONDA.HONDA_FIT_4G].get_non_essential_params(HONDA.HONDA_FIT_4G)
     self.assertEqual(self.cp.lateralTuning.which(), 'torque')
     self.assertEqual(self.require_row().choices, ('Stock Controller', 'StarPilot Controller'))

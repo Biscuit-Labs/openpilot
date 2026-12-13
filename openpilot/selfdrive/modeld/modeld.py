@@ -73,7 +73,7 @@ import uuid
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
-from openpilot.selfdrive.modeld.clarity_lookahead import clarity_manual_lookahead, lateral_model_times, timed_action_head
+from openpilot.selfdrive.modeld.honda_angle_lookahead import angle_manual_lookahead, lateral_model_times, timed_action_head
 from openpilot.selfdrive.modeld.loop_timing import CatalogInferenceTiming, ModelLoopTiming
 from openpilot.selfdrive.modeld.constants import LAT_SMOOTH_SECONDS, ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, modeld_pkl_path, load_oob, wait_for_chestnut
@@ -434,7 +434,7 @@ def main(demo=False):
   global LAT_SMOOTH_SECONDS
   LAT_SMOOTH_SECONDS = lateral_smooth_seconds(CP, LAT_SMOOTH_SECONDS)
   # Steering Prediction Time (Clarity angle mode, default off): an absolute lateral horizon for a timed action head
-  manual_lookahead = clarity_manual_lookahead(params, CP)
+  manual_lookahead = angle_manual_lookahead(params, CP)
   from openpilot.starpilot.car.subaru.smoothing import read_frozen, seconds as subaru_smooth_seconds, filter_action
   subaru_smoothing = read_frozen(CP, params)
   kona_tau = kona_smoothing(CP)

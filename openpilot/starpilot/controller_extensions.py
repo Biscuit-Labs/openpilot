@@ -173,6 +173,20 @@ def configure_controller(CI, params):
     if clear_dash_faults_capable(cp):
       controller.dash_fault_settings = ClearDashFaultsPreference(params)
 
+  if controller is not None and cp.brand == "honda" and hasattr(controller, "lat_model"):
+    # Steering auto-learner (opendbc/car/honda/lateral_model.py, mvl-boston): torque-tune Honda, toggle on, read once
+    from openpilot.starpilot.car.honda.steer_learner import SteerLearnerStore, active as steer_learner_active
+    from openpilot.starpilot.lateral.controller_selection import read_selection
+    try:
+      converted_pid = read_selection(params, cp).force_torque   # a PID Honda forced to torque is not a native torque tune
+    except Exception:
+      converted_pid = False
+    if not converted_pid and steer_learner_active(cp, params):
+      from opendbc.car.honda.lateral_model import HondaLateralModel
+      store = SteerLearnerStore(params)
+      controller.lat_model = HondaLateralModel(cp.lateralTuning.torque.latAccelFactor, store.get)
+      controller.lat_model_store = store
+
   if (controller is not None and cp.brand == "honda" and getattr(controller, "nidec_interceptor", None) is not None and
       controller.nidec_interceptor.learn):
     from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams

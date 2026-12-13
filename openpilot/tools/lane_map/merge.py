@@ -44,9 +44,11 @@ class Drive:
   s: np.ndarray
   ok: np.ndarray        # moving with a pose
   d: dict               # lane_map_inputs
+  slope: np.ndarray | None = None  # absolute road grade per frame (rad, uphill positive), align.road_profiles
 
 
 def load(path: str) -> Drive:
+  from openpilot.tools.lane_map.align import road_profiles
   from openpilot.tools.lane_map.lanes import observe
   from openpilot.tools.lane_map.odometry import Trajectory
   d = dict(np.load(os.path.join(path, 'lane_map_inputs.npz')))
@@ -58,7 +60,9 @@ def load(path: str) -> Drive:
     a = np.load(apath)
     xy += np.c_[np.interp(o.s, a['knots'], a['dxy'][:, 0]), np.interp(o.s, a['knots'], a['dxy'][:, 1])]
   ok = (np.interp(o.t, tr.t, tr.v) > 3.0) & np.all(np.isfinite(xy), axis=1) & np.isfinite(o.s) & np.isfinite(o.psi)
-  return Drive(os.path.basename(os.path.normpath(path)), int(tr.epsg), xy, o.psi, o.s, ok, d)
+  prof = road_profiles(d, tr)
+  slope = np.interp(o.s, prof['s'], prof['slope'])
+  return Drive(os.path.basename(os.path.normpath(path)), int(tr.epsg), xy, o.psi, o.s, ok, d, slope)
 
 
 def wrap(a):
@@ -114,8 +118,16 @@ def references(drives: list[Drive]) -> list[StationPath]:
   return refs
 
 
-def merge(drives: list[Drive]) -> list[tuple[str, int, int, np.ndarray]]:
-  """(kind, index, drives behind it, points in the drives' metres) per merged line, edge and reference path."""
+@dataclass
+class Fused:
+  """One reference (a road and direction) with what every drive saw along it."""
+  ref: StationPath
+  tracks: dict          # 'line' / 'edge' -> [(bins, W, WY, index, support)], geometry.tracks
+  slope: tuple          # (station, grade, weight) of every drive's frames on this reference
+
+
+def fuse(drives: list[Drive]) -> list[Fused]:
+  """Per reference, the lines and edges of all drives fused into tracks, and the drives' road grade along it."""
   refs = references(drives)
   if not refs:
     return []
@@ -124,8 +136,20 @@ def merge(drives: list[Drive]) -> list[tuple[str, int, int, np.ndarray]]:
   node_xy = np.concatenate([np.c_[r.x, r.y] for r in refs])
   node_psi = np.concatenate([r.psi for r in refs])
   tree = cKDTree(node_xy)
-  out = [('path', 0, 0, np.c_[r.x, r.y]) for r in refs]
 
+  def assign(px, py, psi):
+    """(reference, station, lateral, index into the points) of points facing psi near a reference."""
+    node = _near(tree, node_psi, np.c_[px, py], psi, ASSIGN_M)
+    has = node >= 0
+    for k in np.unique(ref_id[node[has]]):
+      sel = np.flatnonzero(has)[ref_id[node[has]] == k]
+      ref = refs[k]
+      st, lat = project(ref, px[sel], py[sel], node_s[node[sel]])
+      keep = (st >= ref.s[0]) & (st <= ref.s[-1]) & (np.abs(lat) < ASSIGN_M) & \
+             (ref.stretch(st) == ref.stretch(node_s[node[sel]]))
+      yield int(k), st[keep], lat[keep], sel[keep]
+
+  fused = [Fused(r, {'line': [], 'edge': []}, ([], [], [])) for r in refs]
   for kind, m in (('line', 4), ('edge', 2)):
     per_ref: dict[int, list] = {}
     for g, drv in enumerate(drives):
@@ -141,28 +165,37 @@ def merge(drives: list[Drive]) -> list[tuple[str, int, int, np.ndarray]]:
       ds = np.clip(np.gradient(drv.s), 0.0, 2.0)
       w = w * ds[:, None, None]
       smp = samples(drv.xy, drv.psi, drv.s, frames, d['mv_x'], off, w)
-      node = _near(tree, node_psi, np.c_[smp['px'], smp['py']], smp['psi_from'], ASSIGN_M)
-      has = node >= 0
-      for k in np.unique(ref_id[node[has]]):
-        sel = np.flatnonzero(has)[ref_id[node[has]] == k]
-        ref = refs[k]
-        st, lat = project(ref, smp['px'][sel], smp['py'][sel], node_s[node[sel]])
-        keep = (st >= ref.s[0]) & (st <= ref.s[-1]) & (np.abs(lat) < ASSIGN_M) & \
-               (ref.stretch(st) == ref.stretch(node_s[node[sel]]))
-        per_ref.setdefault(int(k), []).append((st[keep], lat[keep], smp['w'][sel][keep], smp['j'][sel][keep],
-                                               np.full(keep.sum(), g)))
+      for k, st, lat, sel in assign(smp['px'], smp['py'], smp['psi_from']):
+        per_ref.setdefault(k, []).append((st, lat, smp['w'][sel], smp['j'][sel], np.full(len(sel), g)))
+      if kind == 'line' and drv.slope is not None:
+        f = frames[np.isfinite(drv.slope[frames])]
+        for k, st, _, sel in assign(drv.xy[f, 0], drv.xy[f, 1], drv.psi[f]):
+          for acc, v in zip(fused[k].slope, (st, drv.slope[f][sel], ds[f][sel]), strict=True):
+            acc.append(v)
     for k, parts in per_ref.items():
       st, lat, w, j, grp = (np.concatenate(a) for a in zip(*parts, strict=True))
-      for bins, W, WY, index, support in tracks(st, lat, w, j, m=m, groups=grp):
-        for pts, sl in track_pieces(refs[k], bins, W, WY):
+      fused[k].tracks[kind] = tracks(st, lat, w, j, m=m, groups=grp)
+  for f in fused:
+    f.slope = tuple(np.concatenate(a) if a else np.zeros(0) for a in f.slope)
+  return fused
+
+
+def merge(drives: list[Drive], fused: list[Fused] | None = None) -> list[tuple[str, int, int, np.ndarray]]:
+  """(kind, index, drives behind it, points in the drives' metres) per merged line, edge and reference path."""
+  fused = fuse(drives) if fused is None else fused
+  out = [('path', 0, 0, np.c_[f.ref.x, f.ref.y]) for f in fused]
+  for kind in ('line', 'edge'):
+    for f in fused:
+      for bins, W, WY, index, support in f.tracks[kind]:
+        for pts, sl in track_pieces(f.ref, bins, W, WY):
           out.append((kind, index, int(np.median(support[sl])), pts))
   return out
 
 
-def merged_features(drives: list[Drive], to_latlon) -> list[dict]:
+def merged_features(drives: list[Drive], to_latlon, fused: list[Fused] | None = None) -> list[dict]:
   """merge() as JSON-ready features ({'k', 'i', 'n', 'p'}), split where a piece jumps (split_runs)."""
   out = []
-  for kind, index, n, pts in merge(drives):
+  for kind, index, n, pts in merge(drives, fused):
     for run in split_runs(pts):
       lat, lon = to_latlon(run[:, 0], run[:, 1])
       f = {'k': kind, 'i': index, 'p': np.round(np.c_[lat, lon], DECIMALS).tolist()}

@@ -9,8 +9,12 @@ TILE_DEG degrees and its key is floor(lat / TILE_DEG)_floor(lon / TILE_DEG). The
 preview's (starpilot/lane_map/geometry.py), so Galaxy draws both the same way.
 
 Drives are merged (merge.py): one line per lane line and road edge per road and direction, from every drive's samples,
-each carrying 'n', the number of drives behind it. With --per-drive, every drive's own lines are exported side by side
-instead, each carrying 'd', its drive: on a road driven N times there are N copies.
+each carrying 'n', the number of drives behind it. Each road and direction also gets a 'road' feature: its axis
+with heading, curvature, grade, lane count, lane widths, lines and edges per point (roadmap.py). The roads are also
+saved in metres as <out>/roads_<epsg>.npz, which mapmatch.py aligns new drives against (not published).
+
+With --per-drive, every drive's own lines are exported side by side instead, each carrying 'd', its drive: on a road
+driven N times there are N copies.
 """
 import argparse
 import json
@@ -21,6 +25,7 @@ import numpy as np
 from pyproj import Transformer
 
 from openpilot.starpilot.lane_map.geometry import polylines
+from openpilot.tools.lane_map.roadmap import PER_POINT
 from openpilot.tools.lane_map.lanes import observe
 from openpilot.tools.lane_map.odometry import Trajectory
 
@@ -47,8 +52,10 @@ def drive_features(path: str) -> list[dict]:
                    d['mv_edges'], d['mv_edge_stds'], to_latlon)
 
 
-def merged_features(drives: list[str]) -> list[dict]:
-  from openpilot.tools.lane_map import merge
+def merged_features(drives: list[str], roads_dir: str | None = None) -> list[dict]:
+  """Merged lines, edges and 'road' features of the drives. With roads_dir, each UTM zone's roads are also saved
+  there as roads_<epsg>.npz, for mapmatch.py."""
+  from openpilot.tools.lane_map import merge, roadmap
   loaded = []
   for path in drives:
     try:
@@ -63,7 +70,13 @@ def merged_features(drives: list[str]) -> list[dict]:
       lon, lat = inv.transform(e, n)
       return lat, lon
 
-    out += merge.merged_features([d for d in loaded if d.epsg == epsg], to_latlon)
+    zone = [d for d in loaded if d.epsg == epsg]
+    fused = merge.fuse(zone)
+    out += merge.merged_features(zone, to_latlon, fused)
+    rs = [roadmap.build(f) for f in fused]
+    out += roadmap.features(rs, to_latlon)
+    if roads_dir is not None:
+      roadmap.save(os.path.join(roads_dir, f'roads_{epsg}.npz'), rs, epsg)
   return out
 
 
@@ -72,7 +85,8 @@ def tile_key(lat: float, lon: float) -> str:
 
 
 def split_by_tile(features: list[dict]) -> dict[str, list[dict]]:
-  """Each polyline cut where it crosses into another tile; the crossing point is kept in both, so lines join."""
+  """Each polyline cut where it crosses into another tile; the crossing point is kept in both, so lines join. A road's
+  per-point attributes are cut with its points."""
   tiles: dict[str, list[dict]] = {}
   for f in features:
     pts = f['p']
@@ -80,17 +94,18 @@ def split_by_tile(features: list[dict]) -> dict[str, list[dict]]:
     start = 0
     for i in range(1, len(pts) + 1):
       if i == len(pts) or keys[i] != keys[start]:
-        piece = pts[start:min(i + 1, len(pts))]
-        if len(piece) >= 2:
-          tiles.setdefault(keys[start], []).append({**f, 'p': piece})
+        cut = slice(start, min(i + 1, len(pts)))
+        if cut.stop - cut.start >= 2:
+          tiles.setdefault(keys[start], []).append({**f, **{k: f[k][cut] for k in PER_POINT if k in f}, 'p': pts[cut]})
         start = i
   return tiles
 
 
 def export(drives: list[str], out: str, version: str | None = None, per_drive: bool = False) -> dict:
   tiles: dict[str, list[dict]] = {}
+  os.makedirs(out, exist_ok=True)
   if not per_drive:
-    for key, fs in split_by_tile(merged_features(drives)).items():
+    for key, fs in split_by_tile(merged_features(drives, out)).items():
       tiles.setdefault(key, []).extend(fs)
   for path in drives if per_drive else []:
     name = os.path.basename(os.path.normpath(path))

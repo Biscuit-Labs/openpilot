@@ -208,7 +208,8 @@ def smooth(bins: np.ndarray, W: np.ndarray, WY: np.ndarray, sigma: float = SMOOT
   i = bins - bins[0]
   dw, dy = np.zeros(i[-1] + 1), np.zeros(i[-1] + 1)
   dw[i], dy[i] = W, WY
-  return np.convolve(dy, k, 'same')[i] / np.convolve(dw, k, 'same')[i]
+  # 'full' then cut, not 'same': 'same' returns max(len, len(k)) samples, misplacing tracks shorter than the kernel
+  return np.convolve(dy, k, 'full')[i + r] / np.convolve(dw, k, 'full')[i + r]
 
 
 def track_pieces(path: StationPath, bins, W, WY) -> list[tuple[np.ndarray, slice]]:

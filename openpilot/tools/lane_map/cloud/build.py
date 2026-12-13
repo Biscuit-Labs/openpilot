@@ -7,9 +7,10 @@
   1. sync     new uploads/<dongle>/<route>/<segment>.npz from the host into <work>/uploads (already-fetched ones skip)
   2. drives   each route with new segments is joined (extract.concat), written as a drive dir
               <work>/drives/<dongle>_<route>/lane_map_inputs.npz, and given a trajectory (odometry.py)
-  3. align    new drives are aligned onto the already-aligned ones (align.py --onto); --joint re-solves every drive
-              together, which the README recommends once in a while. Drives are aligned per UTM zone.
-  4. export   every aligned drive into tiles (export.py), in <work>/map
+  3. align    new drives are matched against the last exported map (mapmatch.py, <work>/map/roads_<epsg>.npz); one
+              the map hardly covers is aligned onto the already-aligned drives instead (align.py --onto). --joint
+              re-solves every drive together, which the README recommends once in a while. Per UTM zone.
+  4. export   every aligned drive into tiles (export.py), in <work>/map, with the roads the next run matches against
   5. publish  tiles first, then index.json, then old tiles are deleted, so a device never sees an index naming a tile
               that is not there yet
 
@@ -28,6 +29,7 @@ import requests
 from openpilot.starpilot.lane_map.extract import concat, unpack
 
 MIN_DRIVE_KM = 0.5
+MIN_MAP_MEASUREMENTS = 20  # a new drive with fewer against the map is aligned against the drives instead
 
 
 class Host:
@@ -121,8 +123,12 @@ def build_drive(work: str, route_key: str) -> str | None:
   return out
 
 
-def align_all(paths: list[str], joint: bool):
-  from openpilot.tools.lane_map import align
+def align_all(paths: list[str], joint: bool, map_dir: str | None = None):
+  """Aligns the drives without an alignment.npz (all of them with joint), per UTM zone. New drives are matched against
+  the last exported map (map_dir/roads_<epsg>.npz, mapmatch.py) where there is one; a drive the map hardly covers
+  (fewer than MIN_MAP_MEASUREMENTS), and every drive in a zone without a map, is aligned against the aligned drives
+  themselves (align.py --onto), so new drives of a road the map does not have yet are still tied to each other."""
+  from openpilot.tools.lane_map import align, mapmatch, roadmap
   from openpilot.tools.lane_map.odometry import Trajectory
   zones = defaultdict(list)
   for p in paths:
@@ -132,6 +138,23 @@ def align_all(paths: list[str], joint: bool):
     free = [p for p in group if p not in fixed]
     if not free:
       continue
+    roads_path = os.path.join(map_dir, f'roads_{epsg}.npz') if map_dir else None
+    if not joint and roads_path and os.path.exists(roads_path):
+      roads, _ = roadmap.load(roads_path)
+      mi = mapmatch.MapIndex(roads)
+      unmatched = []
+      for p in free:
+        D = align.Drive.load(p)
+        m, _ = mapmatch.match(D, roads, mi=mi)
+        if len(m.value) >= MIN_MAP_MEASUREMENTS:
+          D.save()
+          fixed.append(p)
+        else:
+          unmatched.append(p)
+      print(f'align: EPSG {epsg}: {len(free) - len(unmatched)} drives matched to the map, {len(unmatched)} not on it')
+      free = unmatched
+      if not free:
+        continue
     print(f'align: EPSG {epsg}: {len(free)} drives onto {len(fixed)}')
     drives = [align.Drive.load(p, fixed=True) for p in fixed] + [align.Drive.load(p) for p in free]
     state = {}
@@ -183,14 +206,14 @@ def main():
   if not paths:
     print('no drives yet')
     return
+  out = os.path.join(args.work, 'map')
   if changed or args.joint:
-    align_all(paths, args.joint)
+    align_all(paths, args.joint, out)
   else:
     print('nothing new')
     return
 
   from openpilot.tools.lane_map.export import export
-  out = os.path.join(args.work, 'map')
   index = export(paths, out, time.strftime('%Y%m%d-%H%M%S', time.gmtime()))
   print(f'export: {len(index["tiles"])} tiles from {len(paths)} drives')
   if not args.no_publish:

@@ -7,7 +7,7 @@ they drove, and Galaxy's Lane Map page draws both.
 
 ```
 device (lane_mapd) --PUT segment, JWT--> Worker --> R2 uploads/<dongle>/<route>/<segment>.npz
-build.py <--admin API-- Worker: sync -> odometry -> align -> export -> publish map/index.json, map/tiles/*.json
+build.py <--admin API-- Worker: sync -> odometry -> align (new drives against the last map) -> export -> publish map/index.json, map/tiles/*.json
 device <--GET /v1/map/...-- Worker (public, cached 5 min)
 ```
 

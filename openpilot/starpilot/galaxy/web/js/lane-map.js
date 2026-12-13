@@ -85,7 +85,9 @@ export class LaneLayers {
       const data = await this.fetcher(`./api/lane-map/segment/${encodeURIComponent(name)}`)
       if (this.closed) return
       this.detail.set(name, Array.isArray(data?.features) ? data.features : [])
-      while (this.detail.size > MAX_LOADED) this.detail.delete(this.detail.keys().next().value)
+      // least recently drawn first, and never below what is on screen, or the evicted would be fetched again at once
+      const cap = Math.max(MAX_LOADED, this.inView || 0)
+      while (this.detail.size > cap) this.detail.delete(this.detail.keys().next().value)
     } catch {
       this.failed.set(name, Date.now())
     } finally {
@@ -95,9 +97,10 @@ export class LaneLayers {
   }
   async loadTile(key) {
     this.loading.add("tile:" + key)
+    const version = this.alignedIndex?.version
     try {
       const data = await this.fetcher(`./api/lane-map/aligned/${key}.json`)
-      if (this.closed) return
+      if (this.closed || version !== this.alignedIndex?.version) return   // the shared map changed while it loaded
       this.aligned.set(key, Array.isArray(data?.features) ? data.features : [])
     } catch {
       this.failed.set("tile:" + key, Date.now())
@@ -154,10 +157,12 @@ export class LaneLayers {
         }
       } else {
         const lane = WIDTH.lane * pxPerM
+        this.inView = visible.length
         for (const s of visible) {
           ctx.globalAlpha = alpha(s.route)
           const features = this.detail.get(s.name)
-          if (!features) {
+          if (features) { this.detail.delete(s.name); this.detail.set(s.name, features) }   // most recently drawn last
+          else {
             for (const p of s.path) stroke(p, palette.glow, 6)
             if (this.wanted(s.name)) this.load(s.name)
             continue
@@ -187,10 +192,11 @@ export class LaneLayers {
           continue
         }
         for (const f of features) if (f.k === "path") stroke(f.p, palette.aligned, 1.5, [4, 6])
-        // merged lines carry n, the drives behind them: one drive's line is drawn fainter than a line several agree on
+        // merged lines carry n, the drives behind them: one drive's line is drawn fainter than a line several agree on.
+        // 'road' features (the road axis with its attributes, for the planner) are not drawn.
         for (const n of [1, 2, 3]) {
           ctx.globalAlpha = supportAlpha(n)
-          cased(features.filter((f) => f.k !== "path" && Math.min(3, number(f.n) ? f.n : 3) === n)
+          cased(features.filter((f) => (f.k === "line" || f.k === "edge") && Math.min(3, number(f.n) ? f.n : 3) === n)
             .map((f) => [f.p, palette.aligned, width(WIDTH.aligned) * (f.k === "edge" ? 1.4 : 1)]))
         }
         ctx.globalAlpha = 1

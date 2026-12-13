@@ -1,0 +1,229 @@
+"""The merged map as roads: per reference (one road and direction, merge.references) a road axis every
+FUSE_SPACING metres with its heading, curvature, grade, lane lines, lane count and lane widths. mapmatch.py aligns new
+drives against it, and export.py writes it into the tiles as 'road' features for the device and the planner.
+
+Axis. A reference is one drive's own path, so it carries that drive's lane changes and its wander within the lane.
+Per bin, the median sideways step of the lines and edges seen in both that bin and the next is the reference's own
+movement relative to the road. Integrated, that gives the axis's shape; on scales over CENTER_SIGMA it is pulled to
+the middle of the road (between the edges, else the outermost lines), since the sum drifts. c is the axis's offset
+from the reference (right-positive). Heading and curvature are the axis's, so a lane change of the drive
+behind the reference does not show up as a curve.
+
+Grade. Every drive's absolute grade (align.road_profiles 'slope': device pitch on short scales, GPS altitude on long
+ones, so each drive's mount offset cancels) at its frames on the reference, averaged per bin and smoothed.
+
+Lanes. Per bin, the lines between the road edges, left to right; a lane is two neighbouring lines LANE_WIDTH_RANGE
+apart. The count is median-filtered along the road. It counts the lanes whose both lines were seen: a lane no drive
+saw both lines of is not counted.
+"""
+import math
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.ndimage import gaussian_filter1d, median_filter
+
+from openpilot.starpilot.lane_map.geometry import DECIMALS, FUSE_SPACING, StationPath, smooth
+from openpilot.tools.lane_map.lanes import LANE_WIDTH_RANGE
+
+MAX_LINES = 8
+EDGE_MARGIN = 0.5      # m: a line more than this outside a road edge is not part of the road
+CENTER_SIGMA = 50.0    # bins (200 m), the scale on which the axis is pulled to the middle of the road
+CURV_SIGMA = 5.0       # bins (20 m), Gaussian smoothing of heading before curvature is taken
+GRADE_SIGMA = 3.0      # bins (12 m)
+LANES_FILTER = 9       # bins (36 m), median filter on the lane count
+ROAD_STEP = 2          # bins between points of a 'road' feature (8 m)
+# per-point keys of a 'road' feature (export.split_by_tile cuts them with the points)
+PER_POINT = ('h', 'c', 'g', 'nl', 'w', 'y', 'e')
+
+
+@dataclass
+class Road:
+  ref: StationPath
+  st: np.ndarray        # (nb,) m, station of each bin's center on the reference
+  c: np.ndarray         # (nb,) m, the axis's offset from the reference, right-positive
+  xy: np.ndarray        # (nb, 2) m, the axis
+  heading: np.ndarray   # (nb,) rad, ENU (counterclockwise from east), unwrapped
+  curv: np.ndarray      # (nb,) 1/m, left-positive
+  grade: np.ndarray     # (nb,) rise over run, uphill positive; NaN where no drive measured it
+  lanes: np.ndarray     # (nb,) int, lanes between seen lines; 0 unknown
+  line_y: np.ndarray    # (nb, MAX_LINES) m, lane lines from the axis, right-positive, left to right; NaN padded
+  edge_y: np.ndarray    # (nb, 2) m, left and right road edges from the axis; NaN unknown
+  n: np.ndarray         # (nb,) int, most drives behind any line or edge in the bin
+
+  def widths(self) -> np.ndarray:
+    """(nb, MAX_LINES - 1) m, lane widths left to right where the neighbouring lines make a lane, else NaN."""
+    w = np.diff(self.line_y, axis=1)
+    return np.where((w >= LANE_WIDTH_RANGE[0]) & (w <= LANE_WIDTH_RANGE[1]), w, np.nan)
+
+  def at(self, st):
+    """Bin index of stations on the reference (clipped)."""
+    return np.clip(np.floor(np.asarray(st) / FUSE_SPACING).astype(int), 0, len(self.st) - 1)
+
+
+def track_values(tr):
+  """A geometry.tracks track as (bin indices, smoothed lateral from the reference, support, model index)."""
+  bins, W, WY, index, support = tr
+  return bins, smooth(bins, W, WY), support, index
+
+
+def axis_offset(nb: int, tracks: list) -> np.ndarray:
+  """c per bin: the integrated median sideways step of every track present in a bin and the next one."""
+  steps = [[] for _ in range(nb)]
+  for bins, y, _, _ in tracks:
+    one = np.flatnonzero(np.diff(bins) == 1)
+    for i in one:
+      if 0 <= bins[i] < nb - 1:
+        steps[bins[i]].append(y[i + 1] - y[i])
+  dy = np.array([np.median(s) if s else 0.0 for s in steps])
+  return np.r_[0.0, np.cumsum(dy[:-1])]
+
+
+def road_center(nb: int, lines: list, edges: list) -> np.ndarray:
+  """Per bin, the middle of the road from the reference: between the edges, else between the outermost lines."""
+  lo, hi = np.full(nb, np.inf), np.full(nb, -np.inf)
+  elo, ehi = np.full(nb, np.nan), np.full(nb, np.nan)
+  for bins, y, _, _ in lines + edges:
+    sel = (bins >= 0) & (bins < nb)
+    b, yy = bins[sel], y[sel]
+    np.minimum.at(lo, b, yy)
+    np.maximum.at(hi, b, yy)
+  for bins, y, _, index in edges:
+    sel = (bins >= 0) & (bins < nb)
+    tgt = elo if index == 0 else ehi
+    tgt[bins[sel]] = y[sel]
+  out = np.full(nb, np.nan)
+  seen = hi > lo
+  out[seen] = 0.5 * (lo[seen] + hi[seen])
+  both = np.isfinite(elo) & np.isfinite(ehi) & (ehi > elo)
+  out[both] = 0.5 * (elo + ehi)[both]
+  return out
+
+
+def centered(shape: np.ndarray, center: np.ndarray, sigma: float = CENTER_SIGMA) -> np.ndarray:
+  """The axis shape moved onto the road's middle over long scales: the summed steps drift (gores, a line
+  appearing), and the middle of the road jumps where it widens; the shape keeps the curves, the middle the level."""
+  ok = np.isfinite(center)
+  if not ok.any():
+    return shape
+  w = gaussian_filter1d(ok.astype(float), sigma, mode='nearest')
+  d = gaussian_filter1d(np.where(ok, center - shape, 0.0), sigma, mode='nearest')
+  # where no middle was seen for a long way, hold the nearest correction
+  corr = np.where(w > 1e-3, d / np.maximum(w, 1e-9), np.nan)
+  good = np.flatnonzero(np.isfinite(corr))
+  corr = np.interp(np.arange(len(shape)), good, corr[good])
+  return shape + corr
+
+
+def build(fused) -> Road:
+  """A Road from one merge.Fused reference."""
+  ref = fused.ref
+  nb = max(1, int(math.ceil(ref.s[-1] / FUSE_SPACING)))
+  st = (np.arange(nb) + 0.5) * FUSE_SPACING
+  lines = [track_values(t) for t in fused.tracks['line']]
+  edges = [track_values(t) for t in fused.tracks['edge']]
+  c = centered(axis_offset(nb, lines + edges), road_center(nb, lines, edges))
+
+  qx, qy, qp = ref.at(st)
+  xy = np.c_[qx + c * np.sin(qp), qy - c * np.cos(qp)]
+  # moving right (c growing) turns the axis clockwise, against ENU heading. From the reference's (odometry) heading
+  # rather than the axis's points: aligned positions carry the alignment's 50 m kinks (opposite directions' curvature
+  # correlates 0.86 this way, 0.77 from the points)
+  heading = gaussian_filter1d(qp - np.arctan(np.gradient(c, FUSE_SPACING)), CURV_SIGMA, mode='nearest')
+  curv = np.gradient(heading, FUSE_SPACING)
+
+  grade = np.full(nb, np.nan)
+  gs, gv, gw = fused.slope
+  if len(gs):
+    b = np.clip(np.floor(gs / FUSE_SPACING).astype(int), 0, nb - 1)
+    W, WY = np.bincount(b, gw, nb), np.bincount(b, gw * gv, nb)
+    sw, swy = gaussian_filter1d(W, GRADE_SIGMA), gaussian_filter1d(WY, GRADE_SIGMA)
+    grade = np.where(sw > 1e-3, np.tan(swy / np.maximum(sw, 1e-9)), np.nan)
+
+  edge_y = np.full((nb, 2), np.nan)
+  n = np.zeros(nb, dtype=int)
+  for bins, y, support, index in edges:
+    sel = (bins >= 0) & (bins < nb)
+    b, yy = bins[sel], y[sel] - c[bins[sel]]
+    side = 0 if index == 0 else 1
+    cur = edge_y[b, side]
+    # the outermost edge where several overlap (a gore)
+    better = np.isnan(cur) | ((yy < cur) if side == 0 else (yy > cur))
+    edge_y[b[better], side] = yy[better]
+    n[b] = np.maximum(n[b], support[sel])
+  per_bin = [[] for _ in range(nb)]
+  for bins, y, support, _ in lines:
+    for b, yy, sp in zip(bins, y, support, strict=True):
+      if 0 <= b < nb:
+        per_bin[b].append(yy - c[b])
+        n[b] = max(n[b], sp)
+  line_y = np.full((nb, MAX_LINES), np.nan)
+  raw_lanes = np.zeros(nb)
+  for b, ys in enumerate(per_bin):
+    ys = np.sort(ys)
+    lo, hi = edge_y[b]
+    ys = ys[~((ys < lo - EDGE_MARGIN) | (ys > hi + EDGE_MARGIN))]
+    ys = ys[:MAX_LINES]
+    line_y[b, :len(ys)] = ys
+    w = np.diff(ys)
+    raw_lanes[b] = np.count_nonzero((w >= LANE_WIDTH_RANGE[0]) & (w <= LANE_WIDTH_RANGE[1]))
+  lanes = median_filter(raw_lanes, LANES_FILTER, mode='nearest').astype(int)
+  return Road(ref, st, c, xy, heading, curv, grade, lanes, line_y, edge_y, n)
+
+
+def roads(drives) -> list[Road]:
+  """Roads of aligned merge.Drives (one UTM zone)."""
+  from openpilot.tools.lane_map.merge import fuse
+  return [build(f) for f in fuse(drives)]
+
+
+def _r(a, nd):
+  return [None if not np.isfinite(v) else round(float(v), nd) for v in a]
+
+
+def features(rs: list[Road], to_latlon) -> list[dict]:
+  """'road' features: the axis every ROAD_STEP bins, with per point
+    h  heading, degrees clockwise from north      c  curvature, 1/m, left-positive
+    g  grade, rise over run (null unknown)        nl lanes (0 unknown)
+    w  lane widths left to right, m               y  lane lines from the axis, right-positive, m
+    e  [left, right] road edges from the axis, m (null unknown)
+  and n, the median drives behind it."""
+  out = []
+  for r in rs:
+    idx = np.arange(0, len(r.st), ROAD_STEP)
+    if len(idx) < 2:
+      continue
+    lat, lon = to_latlon(r.xy[idx, 0], r.xy[idx, 1])
+    widths = r.widths()
+    out.append({
+      'k': 'road', 'i': 0, 'n': int(np.median(r.n[idx])),
+      'p': np.round(np.c_[lat, lon], DECIMALS).tolist(),
+      'h': _r((90.0 - np.degrees(r.heading[idx])) % 360.0, 1),
+      'c': _r(r.curv[idx], 5),
+      'g': _r(r.grade[idx], 4),
+      'nl': [int(v) for v in r.lanes[idx]],
+      'w': [_r(w[np.isfinite(w)], 2) for w in widths[idx]],
+      'y': [_r(y[np.isfinite(y)], 2) for y in r.line_y[idx]],
+      'e': [_r(e, 2) for e in r.edge_y[idx]],
+    })
+  return out
+
+
+def save(path: str, rs: list[Road], epsg: int):
+  """Roads in metres, for mapmatch.py."""
+  arrays = {'epsg': np.array(epsg), 'count': np.array(len(rs))}
+  for k, r in enumerate(rs):
+    arrays.update({f'{k}_ref': np.c_[r.ref.x, r.ref.y, r.ref.psi, r.ref.s], f'{k}_st': r.st, f'{k}_c': r.c,
+                   f'{k}_xy': r.xy, f'{k}_heading': r.heading, f'{k}_curv': r.curv, f'{k}_grade': r.grade,
+                   f'{k}_lanes': r.lanes, f'{k}_line_y': r.line_y, f'{k}_edge_y': r.edge_y, f'{k}_n': r.n})
+  np.savez_compressed(path, **arrays)
+
+
+def load(path: str) -> tuple[list[Road], int]:
+  z = np.load(path)
+  out = []
+  for k in range(int(z['count'])):
+    x, y, psi, s = z[f'{k}_ref'].T
+    ref = StationPath(np.c_[x, y], psi, s, np.ones(len(s), bool))
+    out.append(Road(ref, *(z[f'{k}_{name}'] for name in ('st', 'c', 'xy', 'heading', 'curv', 'grade', 'lanes',
+                                                           'line_y', 'edge_y', 'n'))))
+  return out, int(z['epsg'])

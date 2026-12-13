@@ -82,18 +82,26 @@ ALONG_INFORM = 0.6     # best / median error for a cue to take part in a window'
 PATH_LAG = 0.1         # s, the car's heading follows the road's curves this late (driver and sideslip; the VSA yaw
                        # rate itself is within 30 ms of the IMU). It cancels between drives in the same direction
                        # and doubles between opposite ones: uncorrected, their curvature locks were 2.6 m off
+SLOPE_SPLIT = 1001     # m: grade on shorter scales from the device pitch, longer from GPS altitude. On route 11 the two
+                       # agree at 1 km (r 0.96; pitch = 1.05 x altitude slope - 0.043 rad of mount offset)
 ITERATIONS = 4
 HOLDOUT_BLOCK = 1000.0  # m
 KINDS = ('lane', 'edge', 'along', 'opp_edge', 'opp_along')
 
 
 def road_profiles(d, tr: Trajectory) -> dict:
-  """Position, heading, grade and curvature at 1 m spacing along the drive."""
+  """Position, heading, grade and curvature at 1 m spacing along the drive. 'grade' is high-passed (for matching
+  drives to each other), 'slope' is the absolute grade (rad, uphill positive; NaN without GPS altitude)."""
   s = np.arange(0, tr.s[-1], 1.0)
   t = np.interp(s, tr.s, tr.t)
   pitch = np.interp(t, d['dm_t'], d['dm_pitch'])
   a = np.interp(t, d['cs_t'], d['cs_a'])
   pitch = pitch - np.polyfit(a, pitch, 1)[0] * a  # body pitch from acceleration (squat and dive) is not road
+  slope = np.full(len(s), np.nan)
+  if len(d['gps_t']) >= 2 and 'gps_alt' in d:
+    # absolute grade: pitch below SLOPE_SPLIT (its mount offset, a constant, is a long-scale term), GPS altitude above
+    alt = uniform_filter1d(np.interp(t, d['gps_t'], d['gps_alt']), 201)
+    slope = pitch - uniform_filter1d(pitch, SLOPE_SPLIT) + uniform_filter1d(np.gradient(alt), SLOPE_SPLIT)
   psi = np.unwrap(np.interp(s, tr.s, tr.psi))
   road_psi = np.unwrap(np.interp(t + PATH_LAG, tr.t, tr.psi))
   # across a data gap the profiles are interpolated, not measured; keep a margin for the filters
@@ -103,6 +111,7 @@ def road_profiles(d, tr: Trajectory) -> dict:
     's': s, 'xy': np.c_[np.interp(s, tr.s, tr.x), np.interp(s, tr.s, tr.y)], 'psi': psi,
     'grade': np.where(bad, np.nan, uniform_filter1d(pitch, 9) - uniform_filter1d(pitch, 1001)),
     'curv': np.where(bad, np.nan, uniform_filter1d(np.gradient(road_psi), 15)),
+    'slope': np.where(bad, np.nan, slope),
   }
 
 

@@ -8,7 +8,7 @@ import pytest
 
 from openpilot.starpilot.lane_map import store
 from openpilot.starpilot.lane_map.extract import MV_X, arrays, concat, pack, unpack
-from openpilot.starpilot.lane_map.geometry import latlon_to_enu, polylines, split_runs
+from openpilot.starpilot.lane_map.geometry import latlon_to_enu, polylines, smooth, split_runs
 from openpilot.starpilot.lane_map.preview import GPS_LAG, NotPlaceable, place, preview
 
 LAT0, LON0 = 41.5, -81.4
@@ -135,6 +135,17 @@ def test_lines_keep_their_place_through_a_lane_change():
     assert len(near) == 1, (y, ys)
     assert np.abs(-near[0][:, 0] - y).max() < 0.1  # the synthetic car slides sideways without turning
     assert np.ptp(near[0][:, 1]) > 1000
+
+
+def test_smooth_keeps_short_tracks_in_place():
+  # tracks shorter than the kernel (11 bins) must be smoothed where they are, not shifted toward their start
+  for n in (4, 7, 10, 30):
+    bins = np.arange(n) + 100
+    y = np.arange(n, dtype=float) * 0.15
+    out = smooth(bins, np.ones(n), y)
+    assert np.allclose(out[::-1] - y[::-1].mean(), -(out - y.mean()))  # a ramp stays symmetric about its middle
+    assert abs(out.mean() - y.mean()) < 1e-9
+  assert np.allclose(smooth(np.array([5, 6, 8, 9]), np.ones(4), np.full(4, 1.7)), 1.7)
 
 
 def test_split_runs_breaks_at_gaps_and_nans():

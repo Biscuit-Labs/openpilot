@@ -20,6 +20,8 @@ zstandard and pyproj.
 
 ```
 export.py   ~/lane_map_data/<route> ... -o <out> [--per-drive]  # aligned drives merged -> map tiles (index.json, tiles/*.json)
+                                                              #   and <out>/roads_<epsg>.npz
+mapmatch.py ~/lane_map_data/<new route> ... --map <out>/roads_<epsg>.npz [--holdout] [--dry-run]  # -> alignment.npz
 cloud/build.py                                                # uploads from devices -> aligned map, published
 ```
 
@@ -202,11 +204,71 @@ alignment disagreement, not a lane: the merge follows the four, and `7c`'s line 
 dropped. A shared center line on an
 undivided road is drawn once per direction, because opposite directions are not tied laterally (above).
 
+## Roads
+
+`roadmap.py` turns each merged reference (one road and direction) into a road: an axis every 4 m with heading,
+curvature (left-positive), grade, the lane lines and road edges from the axis, lane count and lane widths. `export.py`
+writes them into the tiles as `road` features (every 8 m: `h` heading in degrees from north, `c`, `g`, `nl`, `w`, `y`,
+`e`; about 12 KB per km, 1.6 of 5.4 MB on the nine RDX drives; Galaxy does not draw them), and saves them in metres as
+`roads_<epsg>.npz` for map matching.
+
+- Axis: the reference is one drive's path, with its lane changes. The median sideways step of the lines and edges from
+  bin to bin is the reference's movement against the road; summed, it gives the axis's shape. The sum drifts (11.6 m
+  at worst on the nine drives), so on scales over 200 m the axis is pulled to the middle of the road (between the
+  edges, else the outermost lines): at most 5.0 m from its reference, at a ramp merging in. Heading is the reference's
+  odometry heading less the axis's slope against it. Taken from the axis's points instead, the alignment's 50 m kinks
+  show: opposite directions' curvature at the same place correlates 0.77 that way, 0.86 this way.
+- Grade: each drive's absolute grade (`align.road_profiles` `slope`) is the device pitch on scales under 1 km and the
+  GPS altitude's slope above. Over 1 km they agree (route 11: r 0.96, pitch = 1.05 x altitude slope - 0.043 rad, the
+  mount offset). Averaged per bin over the drives. Opposite directions at the same place: r 0.93 (as -g), rms
+  difference 0.6 % of grade against 1.6 % rms grade.
+- Lanes: neighbouring lines 2.4-4.6 m apart inside the edges, median-filtered over 36 m. Only lanes whose two lines
+  some drive saw count. On the nine drives: 0 lanes on 17 % of the road (no lines seen), 1 on 19 %, 2 on 47 %, 3 on
+  16 %; widths median 3.16 m (p10 2.76, p90 3.39).
+
+## Map matching
+
+`mapmatch.py` aligns a new drive against the roads rather than against the drives behind them (`align.py --onto`),
+with the same correction field and `align.solve` (the map is a fixed drive with zero correction). Laterally, the
+drive's lines and edges at x = 0 against the map's: lines repeat every lane, so a shift is decided per 200 m, only
+where the best shift beats any other more than 1.2 m away by 2x (edges and the outer lines decide), searched over
++-12 m on the first pass and +-1.5 m after. Each sample in a decided window then gives its own shift. Along the road,
+grade (window mean removed) and curvature against the map's road, as between drives. `cloud/build.py` matches new
+drives this way and falls back to `--onto` for a drive the map hardly covers (under 20 measurements).
+
+Leave-one-out on four drives (the other seven aligned jointly without it, the map from those seven), every other 1 km
+block of the drive held out, scored by `align.py`'s own drive-to-drive measurements (lane counts from the edges or a
+third drive only), median |residual| in m:
+
+| drive | method    | lane | edge | along | opposite along | time |
+|-------|-----------|------|------|-------|----------------|------|
+| 14    | GPS only  | 0.83 | 0.33 | 0.87  | 1.94           |      |
+|       | map match | 0.96 | 0.38 | 0.67  | 1.88           | 0.5 s |
+|       | --onto 7  | 0.39 | 0.46 | 0.87  | 2.21           | 3.6 s |
+| 7c    | GPS only  | 2.36 | 1.84 | 1.08  | 2.06           |      |
+|       | map match | 0.09 | 0.67 | 0.36  | 0.70           | 0.3 s |
+|       | --onto 7  | 0.06 | 0.61 | 0.50  | 1.14           | 1.8 s |
+| 10    | GPS only  | 1.76 | 1.47 | 1.71  | 2.21           |      |
+|       | map match | 0.37 | 0.53 | 0.84  | 1.40           | 0.6 s |
+|       | --onto 7  | 0.32 | 0.43 | 2.03  | 2.91           | 3.3 s |
+| 0f    | GPS only  | 1.19 | 1.12 | 1.28  | 1.47           |      |
+|       | map match | 0.35 | 0.53 | 1.36  | 0.78           |      |
+|       | --onto 7  | 0.37 | 0.52 | 1.17  | 1.10           |      |
+
+Even with drive-to-drive scoring, which favours `--onto`, the two tie on lanes and edges, and map matching is better
+along the road in the opposite direction on all four. Measured against the map, map matching leaves 0.3-0.6 m
+(p90 0.9-1.2 m) on held-out lanes and `--onto` 0.3-1.1 m (p90 0.9-2.8 m): between its measurements `--onto` swings
+(+-5 m on 14 at km 3.5-5), and the map's lines, several drives' average, hold. Drive 14's lanes are the exception,
+and the cause is one held-out block (km 1-2) where the drive-to-drive lanes and the map disagree by about 1 m. On
+km 8-11 of 14, where the map is drive 7b alone, the joint solve leaves 14 0.2-0.6 m right of 7b's lane; map matching
+puts it on 7b's lines. Along the road, the map's curvature is the road's while a drive's includes its lane changes
+and its wander in the lane, so along-road residuals against the map stay around 1 m even for a drive in the map.
+
 ## Next
 
-1. Map: the merged lines exist (above). Still missing per reference: heading, curvature, grade, lane count and lane
-   widths at each station. The merge should also reject a drive whose line is 0.5-1 m off the others rather than
-   average it in (a weighted median per cluster, or a gate against the consensus).
-2. Align new drives against that map rather than against its drives.
-3. Planner: on the device, match the live drive to the map the same way, and publish the map ahead with a validity
-   that the planner must check before using it.
+1. The merge should reject a drive whose line is 0.5-1 m off the others rather than average it in (a weighted median
+   per cluster, or a gate against the consensus). Drive 14's km 1-2 above is probably one.
+2. Matched drives on roads the map does not have yet are tied to each other only by the `--onto` fallback, and a drive
+   half on the map is not: run `build.py --joint` once in a while.
+3. Planner: on the device, match the live drive to the map the same way (the lateral window decision works on
+   200 m), and publish the road ahead with a validity that the planner must check before using it.

@@ -430,8 +430,11 @@ def main() -> None:
   # *** setup messaging
   # Honda Bosch-A: card's starpilotCarState carries the radar points' F0 STATUS (radar_point_status); not a validity input
   status_carrier = ['starpilotCarState'] if honda_bosch_a else []
-  sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'] + status_carrier, poll='modelV2',
-                           ignore_alive=status_carrier, ignore_avg_freq=status_carrier, ignore_valid=status_carrier)
+  optional_services = list(status_carrier)
+  if honda_bosch_a_xcp:
+    optional_services.append('xcpRadar')
+  sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'] + optional_services, poll='modelV2',
+                           ignore_alive=optional_services, ignore_avg_freq=optional_services, ignore_valid=optional_services)
   adjacent_enabled = feature_enabled(params, CP, 'conditional', os.environ) and 'REPLAY' not in os.environ
   pm = messaging.PubMaster(['radarState', 'starpilotRadarState'] if adjacent_enabled else ['radarState'])
 

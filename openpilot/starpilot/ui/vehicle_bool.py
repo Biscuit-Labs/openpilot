@@ -7,7 +7,7 @@ VEHICLE_BOOL_KEYS = frozenset((MUTE_CLUSTER_TAKEOVER, "KonaRadarTesting", "Alpha
                               "GMPedalLongitudinal", "DisableOpenpilotLongitudinal", "LongPitch", "VoltSNG", "SNGHack", "GMAutoHold", "VoltOnePedalMode",
                               "TeslaCoopSteering", "TeslaAOLDisengageOnBrake", "TeslaSpeedSync",
                               "RemoteStartBootsComma", "HKGRemoteStartBootsComma", "IgnoreIgnitionLine", "TeslaWakeOnCAN",
-                              "HondaBcanTurnSignals", "HondaAngleUndersteerCorrection", "HondaBoschLaunchTune",
+                              "HondaBcanTurnSignals", "HondaAngleUndersteerCorrection", "HondaBoschLaunchTune", "HondaBoschCoast",
                               "HondaClearDashFaults"))
 
 
@@ -80,4 +80,7 @@ def confirmation_question(request):
   if request.key == "HondaBoschLaunchTune":
     return (f"{verb} the smoother launch after the next startup? " +
             "The gas no longer builds up while the car is still held at a stop.")
+  if request.key == "HondaBoschCoast":
+    return (f"{verb} coasting before braking after the next startup? The car coasts with the gas off before it uses the brakes, " +
+            "with a buffer so it does not flip between gas and coasting. Experimental: tested only in replay.")
   raise ValueError("Unsupported vehicle preference")

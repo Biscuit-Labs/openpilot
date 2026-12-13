@@ -59,6 +59,7 @@
   "HidePersonalityAlerts",
   "HondaAngleUndersteerCorrection",
   "HondaBcanTurnSignals",
+  "HondaBoschCoast",
   "HondaBoschLaunchTune",
   "HondaClearDashFaults",
   "HondaEpsAngleRateLimit",

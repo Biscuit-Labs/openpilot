@@ -1035,14 +1035,17 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         except ValueError:
           self.json(400, {'error': 'Invalid map theme'})
           return
+        from openpilot.starpilot.navigation.mapbox_budget import BudgetExhausted
         try:
           tile = navigation_owner().map_tile(*(int(value) for value in match.groups()), theme)
+        except BudgetExhausted as exc:
+          self.json(429, {'error': str(exc)})
         except (OSError, ValueError, RuntimeError):
           self.json(503, {'error': 'Map tiles are unavailable'})
         else:
           if self.require_session():
-            # Map imagery is not private data; let the browser keep it while panning back and forth.
-            self.respond(200, tile, 'image/png', cache_control='private, max-age=900')
+            # Map imagery is not private data; let the browser keep it for a week so reloads cost no Mapbox requests.
+            self.respond(200, tile, 'image/png', cache_control='private, max-age=604800')
       elif path == '/api/lane-map/status':
         if not self.require_session():
           return

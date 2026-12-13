@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress as contextlib_suppress
 import copy
 import fcntl
 import hashlib
@@ -33,6 +33,10 @@ MAX_SEARCHES = 32
 TILE_CACHE_TTL = 15 * 60
 TILE_CACHE_ENTRIES = 256
 TILE_CACHE_BYTES = 32 * 1024 * 1024
+# Tiles also persist on disk so restarts and later visits do not re-download them (Mapbox bills every tile request).
+DISK_TILE_TTL = 30 * 24 * 60 * 60
+DISK_TILE_BYTES = 256 * 1024 * 1024
+DISK_TILE_PRUNE_TO = 0.9  # prune to this fraction of the cap so every write past it does not rescan
 TILE_SLOTS = 6
 TILE_SLOT_WAIT_S = 3.0  # a panned-away request still holds its slot until Mapbox answers; wait instead of failing
 AUTOCOMPLETE_TYPES = {'poi', 'address', 'street', 'place', 'neighborhood', 'locality'}
@@ -128,6 +132,8 @@ class NavigationOwner:
     self._tiles = OrderedDict()
     self._tile_key = None
     self._tile_bytes = 0
+    self.tile_cache_root: Path | None = self.root / 'tile-cache'
+    self._disk_bytes: int | None = None  # counted on the first write
     self._lock = threading.RLock()
     self._searches = {}
     self._read_cache = None
@@ -438,7 +444,11 @@ class NavigationOwner:
       if self.read()['token'] != token:
         raise ValidationError('Map key changed; try again')
       return cached[1]
-    self.tile_budget.spend(enforce=False)  # upstream's map: counted for Setup, never refused
+    tile = self._disk_tile(coordinates)
+    if tile is not None:
+      self._remember_tile(key, coordinates, tile)
+      return tile
+    self.tile_budget.spend()  # stops just short of the free allowance; stored tiles are still served
     if not self._tile_slots.acquire(timeout=TILE_SLOT_WAIT_S):
       raise ValidationError('Map is busy; try again')
     try:
@@ -457,23 +467,105 @@ class NavigationOwner:
       if self.read()['token'] != token:
         raise ValidationError('Map key changed; try again')
       tile = bytes(raw)
-      with self._tile_lock:
-        if self.read()['token'] != token:
-          raise ValidationError('Map key changed; try again')
-        self._expire_tiles(key)
-        previous = self._tiles.pop(coordinates, None)
-        if previous is not None:
-          self._tile_bytes -= len(previous[1])
-        self._tiles[coordinates] = (time.monotonic() + TILE_CACHE_TTL, tile)
-        self._tile_bytes += len(tile)
-        while len(self._tiles) > TILE_CACHE_ENTRIES or self._tile_bytes > TILE_CACHE_BYTES:
-          _, removed = self._tiles.popitem(last=False)
-          self._tile_bytes -= len(removed[1])
+      self._remember_tile(key, coordinates, tile, token)
+      self._store_disk_tile(coordinates, tile)
       return tile
     except requests.RequestException:
       raise ValidationError('Map tiles are unavailable') from None
     finally:
       self._tile_slots.release()
+
+  def _remember_tile(self, key, coordinates, tile: bytes, token: str | None = None) -> None:
+    with self._tile_lock:
+      if token is not None and self.read()['token'] != token:
+        raise ValidationError('Map key changed; try again')
+      self._expire_tiles(key)
+      previous = self._tiles.pop(coordinates, None)
+      if previous is not None:
+        self._tile_bytes -= len(previous[1])
+      self._tiles[coordinates] = (time.monotonic() + TILE_CACHE_TTL, tile)
+      self._tile_bytes += len(tile)
+      while len(self._tiles) > TILE_CACHE_ENTRIES or self._tile_bytes > TILE_CACHE_BYTES:
+        _, removed = self._tiles.popitem(last=False)
+        self._tile_bytes -= len(removed[1])
+
+  def _disk_tile_path(self, coordinates) -> Path | None:
+    if self.tile_cache_root is None:
+      return None
+    theme, z, x, y = coordinates
+    return self.tile_cache_root / f'{theme}-{z}-{x}-{y}.png'
+
+  def _disk_tile(self, coordinates) -> bytes | None:
+    # Map imagery is the same for every key, so stored tiles outlive a key change.
+    path = self._disk_tile_path(coordinates)
+    if path is None:
+      return None
+    try:
+      with open(path, 'rb') as handle:
+        if os.fstat(handle.fileno()).st_mtime + DISK_TILE_TTL <= time.time():  # noqa: TID251 - file age
+          return None
+        tile = handle.read(2 * 1024 * 1024 + 1)
+    except OSError:
+      return None
+    if len(tile) > 2 * 1024 * 1024 or tile[:8] != b'\x89PNG\r\n\x1a\n' or tile[12:16] != b'IHDR' or tile[16:24] != b'\x00\x00\x02\x00' * 2:
+      return None
+    return tile
+
+  def _store_disk_tile(self, coordinates, tile: bytes) -> None:
+    path = self._disk_tile_path(coordinates)
+    if path is None:
+      return
+    try:
+      path.parent.mkdir(parents=True, exist_ok=True)
+      fd, temp = tempfile.mkstemp(dir=path.parent, prefix='.tmp-')
+      try:
+        with os.fdopen(fd, 'wb') as handle:
+          handle.write(tile)
+        try:
+          previous = path.stat().st_size
+        except OSError:
+          previous = 0
+        os.replace(temp, path)
+      except BaseException:
+        with contextlib_suppress(OSError):
+          os.unlink(temp)
+        raise
+    except OSError:
+      return  # the tile is still served; storing it is only a saving
+    with self._tile_lock:
+      if self._disk_bytes is None:
+        self._disk_bytes = sum(size for _, size, _ in self._disk_tiles())
+      else:
+        self._disk_bytes += len(tile) - previous
+      if self._disk_bytes > DISK_TILE_BYTES:
+        self._prune_disk_tiles()
+
+  def _disk_tiles(self) -> list[tuple[float, int, Path]]:
+    rows = []
+    try:
+      entries = list(os.scandir(self.tile_cache_root))
+    except OSError:
+      return rows
+    for entry in entries:
+      if entry.name.endswith('.png') and not entry.name.startswith('.'):
+        try:
+          info = entry.stat()
+        except OSError:
+          continue
+        rows.append((info.st_mtime, info.st_size, Path(entry.path)))
+    return rows
+
+  def _prune_disk_tiles(self) -> None:
+    # Called with the metadata lock held. Oldest downloads go first.
+    rows = sorted(self._disk_tiles())
+    total = sum(size for _, size, _ in rows)
+    for _, size, path in rows:
+      if total <= DISK_TILE_BYTES * DISK_TILE_PRUNE_TO:
+        break
+      with contextlib_suppress(OSError):
+        path.unlink()
+        total -= size
+    self._disk_bytes = total
 
   def _expire_tiles(self, key):
     # Called with the metadata lock held; provider requests never hold this lock.

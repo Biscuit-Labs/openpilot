@@ -263,7 +263,10 @@ def test_host_addresses_are_normalized_or_refused():
   assert normalize_host('https://lane-map.x.workers.dev/v1') == 'https://lane-map.x.workers.dev'
   assert normalize_host('') == ''
   assert normalize_host('http://127.0.0.1:8787') == 'http://127.0.0.1:8787'
-  for bad in ('http://lane-map.x.workers.dev', 'https://x.dev/path', 'https://user@x.dev', 'ftp://x', 'https://x.dev?a=1'):
+  for lan in ('http://192.168.2.250:8790', 'http://10.0.0.5', 'http://172.16.4.1:80', 'http://172.31.255.255'):
+    assert normalize_host(lan + '/') == lan
+  for bad in ('http://lane-map.x.workers.dev', 'https://x.dev/path', 'https://user@x.dev', 'ftp://x', 'https://x.dev?a=1',
+              'http://8.8.8.8', 'http://172.32.0.1', 'http://192.168.1.256', 'http://192.168.1.1.evil.com', 'http://10.0.0.1/x'):
     with pytest.raises(ValueError):
       normalize_host(bad)
 

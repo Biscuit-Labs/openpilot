@@ -1,0 +1,38 @@
+# Lane-map host and map builder. Settings come from .env next to this file (deploy.sh writes one with a fresh
+# ADMIN_TOKEN). Device uploads and the published map live in ./data, the builder's state in ./work.
+name: lane-map
+
+services:
+  host:
+    build: .
+    image: lane-map:latest
+    command: ["python", "/app/server.py"]
+    environment:
+      LANE_MAP_DATA: /data
+      ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN in .env}
+      ALLOW_DONGLES: ${ALLOW_DONGLES:-*}
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-8388608}
+    volumes:
+      - ./data:/data
+    ports:
+      - "${LANE_MAP_PORT:-8790}:8080"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/v1', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  builder:
+    image: lane-map:latest
+    command: ["/app/builder.sh"]
+    depends_on:
+      - host
+    environment:
+      LANE_MAP_HOST: http://host:8080
+      LANE_MAP_ADMIN_TOKEN: ${ADMIN_TOKEN}
+      BUILD_INTERVAL: ${BUILD_INTERVAL:-3600}
+      JOINT_DAYS: ${JOINT_DAYS:-7}
+    volumes:
+      - ./work:/work
+    restart: unless-stopped

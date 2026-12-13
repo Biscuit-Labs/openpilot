@@ -365,11 +365,11 @@ export const LaneMapPage = {
         </div>
         <section v-if="tab === 'settings'" class="gx-card gx-lane-map__host" aria-label="Lane-map host">
           <div class="gx-section__header"><i class="bi bi-cloud-upload" aria-hidden="true"></i><span class="gx-section__title">Lane-map host</span></div>
-          <p class="gx-note">Where this device uploads lane-map extracts and downloads the shared map: the Cloudflare Worker's address.
+          <p class="gx-note">Where this device uploads lane-map extracts and downloads the shared map: an https:// address, or http:// with a local network IP for a host at home (it is then only reached on that network).
             Leave it empty to use the built-in host<template v-if="status && !status.custom_host && status.host"> ({{ status.host }})</template>.</p>
           <form @submit.prevent="saveHost()">
             <fieldset :disabled="hostBusy" class="gx-lane-map__host-form">
-              <input class="gx-field" type="url" v-model="hostDraft" @input="hostEdited = true" placeholder="https://lane-map.example.workers.dev"
+              <input class="gx-field" type="url" v-model="hostDraft" @input="hostEdited = true" placeholder="https://lane-map.example.workers.dev or http://192.168.1.10:8790"
                 maxlength="300" autocomplete="off" spellcheck="false" aria-label="Lane-map host address">
               <button class="gx-btn" type="submit"><i class="bi bi-check-lg" aria-hidden="true"></i> {{ hostBusy ? 'Checking…' : 'Save & test' }}</button>
               <button v-if="status?.custom_host" class="gx-btn gx-btn--tonal" type="button" @click="saveHost('')">Use built-in</button>

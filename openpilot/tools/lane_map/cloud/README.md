@@ -11,7 +11,24 @@ build.py <--admin API-- Worker: sync -> odometry -> align -> export -> publish m
 device <--GET /v1/map/...-- Worker (public, cached 5 min)
 ```
 
-## Deploy (once)
+## Self-hosted (Docker Compose)
+
+`selfhost/` runs the same API on your own server: `server.py` is the Worker over a directory instead of R2, and a
+second container runs `build.py` against it every hour (`--joint` once a week), so no Mac cron is needed.
+
+```
+openpilot/tools/lane_map/cloud/selfhost/deploy.sh [root@192.168.2.250] [/mnt/nvme/docker/containers/lane-map]
+```
+
+It copies the lane_map code to the server, writes `.env` with a fresh `ADMIN_TOKEN` the first time, and runs
+`docker compose up -d --build`; run it again after changing the lane_map code. On the server, `data/` holds the
+bucket's keys as files (`devices/`, `uploads/`, `map/`), `work/` holds build.py's state, and `.env` holds the
+settings (`ADMIN_TOKEN`, `ALLOW_DONGLES`, `LANE_MAP_PORT` (8790), `BUILD_INTERVAL`, `JOINT_DAYS`). To reset a
+device, delete `data/devices/<dongle>.json`. Devices accept plain `http://` only for a private LAN IP: set the
+device's host on Galaxy's Lane Map page (Settings) to e.g. `http://192.168.2.250:8790`, and it uploads and downloads
+the map only while on that network. For anywhere else, put the host behind TLS (a tunnel or reverse proxy).
+
+## Deploy on Cloudflare (once)
 
 Needs a Cloudflare account (R2's free tier is 10 GB of storage, about 1,600 hours of driving, and no egress fees).
 
@@ -24,7 +41,7 @@ npx wrangler deploy                          # prints https://lane-map.<account>
 ```
 
 Then put that URL in `DEFAULT_HOST` in `openpilot/starpilot/lane_map/cloud.py`, so every device on this fork uploads
-by default. A single device can override it with the `LaneMapUploadUrl` param (an `https://` URL).
+by default. A single device can override it with the `LaneMapUploadUrl` param (an `https://` URL, or `http://` with a private LAN IP).
 
 To accept only your own devices, set `ALLOW_DONGLES` in `wrangler.toml` to a comma-separated list of dongle IDs and
 deploy again. With `*`, any device running the fork can register.

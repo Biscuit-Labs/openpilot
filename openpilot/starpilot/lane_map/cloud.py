@@ -32,7 +32,10 @@ class HostError(Exception):
   pass
 
 
-HOST_RE = re.compile(r'^https://[A-Za-z0-9.-]{1,253}(?::\d{1,5})?$|^http://127\.0\.0\.1(?::\d{1,5})?$')
+# https anywhere; plain http only to loopback or a private LAN address (a self-hosted host at home, selfhost/)
+_OCTET = r'(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)'
+_PRIVATE_IP = rf'(?:127\.0\.0\.1|10(?:\.{_OCTET}){{3}}|172\.(?:1[6-9]|2\d|3[01])(?:\.{_OCTET}){{2}}|192\.168(?:\.{_OCTET}){{2}})'
+HOST_RE = re.compile(rf'^https://[A-Za-z0-9.-]{{1,253}}(?::\d{{1,5}})?$|^http://{_PRIVATE_IP}(?::\d{{1,5}})?$')
 
 
 def normalize_host(value: str) -> str:
@@ -42,7 +45,8 @@ def normalize_host(value: str) -> str:
   if value.endswith('/v1'):
     value = value[:-3].rstrip('/')
   if value and not HOST_RE.match(value):
-    raise ValueError('Enter an https:// address with no path, like https://lane-map.example.workers.dev')
+    raise ValueError('Enter an https:// address with no path, like https://lane-map.example.workers.dev, '
+                     'or http:// with a local network IP, like http://192.168.1.10:8790')
   return value
 
 

@@ -355,6 +355,12 @@ export class RasterMap {
       const response = await fetch(`./api/navigation/map/tiles/${key}.png?theme=${this.theme}`, {
         credentials: 'same-origin', signal: controller.signal
       });
+      if (response.status === 429) {
+        const body = await response.json().catch(() => null)
+        const error = new Error(body?.error || "This month's free Mapbox map views are used up. They reset on the 1st.")
+        error.budget = true
+        throw error
+      }
       if (!response.ok) throw new Error('Map tiles unavailable')
       const image = await createImageBitmap(await response.blob());
       if (this.closed || controller.signal.aborted) {
@@ -376,8 +382,10 @@ export class RasterMap {
         // A quick refusal (a busy moment) is retried quickly and silently; a hung request or a run of failures is reported.
         this.failures = (this.failures || 0) + 1
         const persistent = timedOut || this.failures >= 6
-        if (persistent) this.changed('Map tiles unavailable. Check the saved key and connection. Reconnecting automatically…')
-        this.retryTimer ??= setTimeout(() => { this.retryTimer = null; this.retry() }, persistent ? 5000 : 800)
+        // Out of free map views: stored tiles still draw; say why the rest are blank and check back rarely.
+        if (error.budget) this.changed(error.message + ' Areas viewed before still show.')
+        else if (persistent) this.changed('Map tiles unavailable. Check the saved key and connection. Reconnecting automatically…')
+        this.retryTimer ??= setTimeout(() => { this.retryTimer = null; this.retry() }, error.budget ? 60000 : persistent ? 5000 : 800)
       }
     } finally {
       clearTimeout(timer);

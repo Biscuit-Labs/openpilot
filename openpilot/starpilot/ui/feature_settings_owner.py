@@ -620,6 +620,28 @@ class FeatureSettingsOwner:
     return commit_exact(self.params, key="HondaBoschLaunchTune", max_bytes=128, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".honda-bosch-launch-tune-").verified
 
+  def _honda_bosch_coast_capability(self):
+    """Honda Bosch-A harness car with openpilot longitudinal: the cars whose brake edge the coast logic changes."""
+    from opendbc.car.honda.bosch_longitudinal import bosch_a_harness
+    cp = self.vehicle_params()
+    try:
+      if cp is None or cp.brand != "honda" or not bosch_a_harness(cp) or not cp.openpilotLongitudinalControl:
+        return None
+      return (str(cp.carFingerprint), int(cp.flags),
+              tuple((str(config.safetyModel), int(config.safetyParam)) for config in cp.safetyConfigs))
+    except (AttributeError, TypeError, ValueError):
+      return None
+
+  def _apply_honda_bosch_coast(self, request):
+    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
+      return False
+    def authorized():
+      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
+              request.capability is not None and request.capability == self._honda_bosch_coast_capability() and
+              self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
+    return commit_exact(self.params, key="HondaBoschCoast", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
+                        expected=request.expected, authorized=authorized, temp_prefix=".honda-bosch-coast-").verified
+
   def _toyota_sng_capability(self):
     from opendbc.car.toyota.sng import eligible
     cp = self.vehicle_params()
@@ -1103,6 +1125,7 @@ class FeatureSettingsOwner:
           self._honda_clear_dash_faults_capability() is not None or
           self._honda_angle_understeer_capability() is not None or
           self._honda_bosch_launch_tune_capability() is not None or
+          self._honda_bosch_coast_capability() is not None or
           preap_radar_capability(self.vehicle_params()) is not None):
         rows.append(FeatureRow("", "Vehicle Settings", "Configure features supported by your vehicle", page=FeaturePage.VEHICLE, available=True))
       rows.append(FeatureRow("", "Driving Personalities", "Adjust Aggressive, Standard, Relaxed and Traffic profiles",
@@ -1682,6 +1705,8 @@ class FeatureSettingsOwner:
       return self._apply_honda_angle_understeer(request)
     if key == "HondaBoschLaunchTune":
       return self._apply_honda_bosch_launch_tune(request)
+    if key == "HondaBoschCoast":
+      return self._apply_honda_bosch_coast(request)
     if key == PLANNER_SELECTION_KEY:
       if request.value not in ("Off", "On") or not self.authority("preferences"):
         return False

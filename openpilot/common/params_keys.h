@@ -465,7 +465,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // Launch tune for the Bosch-A Accord gas request (opendbc/car/honda/bosch_longitudinal.py)
     {"HondaBoschLaunchTune", {PERSISTENT, BOOL, "0"}},
     // Coast Before Braking on Honda Bosch-A longitudinal (opendbc/car/honda/bosch_longitudinal.py); read once at car start.
-    // Default on; the Civic (fitted table) and Accord (road-measured table) run from the start, other cars wait for their own learner (HondaCoastSamples).
+    // Default on; every car, the Civic and Accord included, waits until its own learner is trusted (200 HondaCoastSamples and a covered speed bin).
     {"HondaBoschCoast", {PERSISTENT, BOOL, "1"}},
     {"HondaCoastC0", {PERSISTENT, FLOAT, "0.21"}},
     {"HondaCoastC2", {PERSISTENT, FLOAT, "5.6e-05"}},

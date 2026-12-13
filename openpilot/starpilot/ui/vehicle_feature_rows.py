@@ -9,7 +9,7 @@ from openpilot.starpilot.ui.ford_rear_fog_feature import FordRearFogFeature
 
 HONDA_BOSCH_COAST_REASON = ("Lets the car coast with the gas off before using the brakes, with a buffer so it doesn't flip between " +
                             "gas and coasting. Honda Bosch only; on by default. Experimental: tested only in replay. " +
-                            "On a car other than the Civic it starts after the car has learned its own coasting from your driving. " +
+                            "It starts after the car has learned its own coasting from your driving. " +
                             "Applies after the next startup.")
 
 

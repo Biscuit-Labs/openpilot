@@ -33,6 +33,8 @@ static bool honda_brake_switch_prev = false;
 static bool honda_alt_brake_msg = false;
 static bool honda_fwd_brake = false;
 static bool honda_bosch_long = false;
+// Insight gas offset: true only inside the dedicated hondaInsightGasOffset safety model (SAFETY_HONDA_INSIGHT_GAS_OFFSET).
+static bool honda_insight_gas_offset = false;
 static bool honda_bosch_radarless = false;
 static bool honda_bosch_canfd = false;
 static bool honda_accord_angle = false;
@@ -652,6 +654,24 @@ static void honda_rx_hook(const CANPacket_t *msg) {
   honda_stock_aol_rx(msg, pt_bus, normal_engagement);
 }
 
+#ifdef ALLOW_DEBUG
+// Capability marker for the Insight gas offset model; only present in a firmware that can run it.
+static const char honda_insight_gas_capability[] __attribute__((used)) = "honda-insight-acc-offset/v1:01df-128";
+#endif
+
+// Every RX check must be fresh and valid (<= 1 s old) before the offset is honoured.
+static bool honda_insight_gas_rx_ready(void) {
+  bool ready = !safety_rx_checks_invalid;
+  const uint32_t now = microsecond_timer_get();
+  for (int i = 0; i < current_safety_config.rx_checks_len; i++) {
+    const RxStatus *status = &rx_status[i];
+    ready = ready && status->msg_seen && status->valid_checksum && status->valid_quality_flag && !status->lagging &&
+            (status->wrong_counters < MAX_WRONG_COUNTERS) &&
+            (safety_get_ts_elapsed(now, status->last_timestamp) <= 1000000U);
+  }
+  return ready;
+}
+
 static bool honda_tx_hook(const CANPacket_t *msg) {
   const LongitudinalLimits HONDA_BOSCH_LONG_LIMITS = {
     .max_accel = 350,   // accel is used for brakes
@@ -722,6 +742,14 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
 
     bool violation = false;
     violation |= longitudinal_accel_checks(accel, HONDA_BOSCH_LONG_LIMITS);
+    // Insight gas offset: the controller sends the signed word 128 below the physical gas; shift a verified
+    // coast-band word [-128, 0) back before the limit check. Only reachable in hondaInsightGasOffset.
+    if (honda_insight_gas_offset && (gas >= -128) && (gas < 0) && vehicle_moving &&
+        acc_main_on && !gas_pressed && !brake_pressed && !regen_braking &&
+        ((msg->data[2] >> 5U) == 5U) && GET_BIT(msg, 36U) && !GET_BIT(msg, 35U) &&
+        !GET_BIT(msg, 34U) && !GET_BIT(msg, 62U) && honda_insight_gas_rx_ready()) {
+      gas += 128;
+    }
     violation |= longitudinal_gas_checks(gas, HONDA_BOSCH_LONG_LIMITS);
 
     // AEB: block all actuation
@@ -906,6 +934,7 @@ static safety_config honda_nidec_init(uint16_t param_raw) {
   honda_fwd_brake = false;
   honda_alt_brake_msg = false;
   honda_bosch_long = false;
+  honda_insight_gas_offset = false;
   honda_bosch_radarless = false;
   honda_bosch_canfd = false;
   honda_rdx_high_gas = false;
@@ -958,6 +987,7 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
   // The angle bit with a profile is our angle mode (a vehicle-model row); the angle bit with no profile is the Accord
   // angle-loop EPS firmware (StarPilot's rule), applied only to the classic Bosch base configurations the host can select;
   // anywhere else profile 0 has no row and never steers.
+  honda_insight_gas_offset = false;
   const uint16_t param = honda_param_without_angle(param_raw);
   const bool angle_bit = GET_FLAG(param_raw, HONDA_PARAM_ANGLE);
   const uint16_t profile = angle_bit ? honda_angle_profile_of(param_raw) : 0U;
@@ -1215,6 +1245,27 @@ static void honda_bosch_angle_optional_rx(const CANPacket_t *msg) {
 const safety_hooks honda_bosch_hooks = {
   .fwd = honda_mvl_stock_fwd_hook,
   .init = honda_bosch_init,
+  .rx = honda_rx_hook,
+  .optional_rx = honda_bosch_angle_optional_rx,
+  .tx = honda_tx_hook,
+  .get_counter = honda_get_counter,
+  .get_checksum = honda_get_checksum,
+  .compute_checksum = honda_compute_checksum,
+};
+
+// hondaInsightGasOffset (ALLOW_DEBUG firmware only): exactly the Insight Bosch-long words, torque (0x2) and angle
+// profile 1 (0x3002). Every other word runs as plain hondaBosch with the offset off, so it can only ever accept less.
+static safety_config honda_insight_gas_offset_init(uint16_t param_raw) {
+  safety_config ret = honda_bosch_init(param_raw);
+#ifdef ALLOW_DEBUG
+  honda_insight_gas_offset = (param_raw == 0x2U) || (param_raw == 0x3002U);
+#endif
+  return ret;
+}
+
+const safety_hooks honda_insight_gas_offset_hooks = {
+  .fwd = honda_mvl_stock_fwd_hook,
+  .init = honda_insight_gas_offset_init,
   .rx = honda_rx_hook,
   .optional_rx = honda_bosch_angle_optional_rx,
   .tx = honda_tx_hook,

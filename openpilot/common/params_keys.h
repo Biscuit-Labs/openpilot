@@ -56,6 +56,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AlphaHondaXcpDaemon", {PERSISTENT, BOOL, "0"}},  // Honda Bosch-A XCP Array B radar logger daemon (xcpd)
     {"HondaGasFactorParams", {PERSISTENT, FLOAT, "1.0"}},
     {"HondaWindFactorParams", {PERSISTENT, FLOAT, "1.0"}},
+    {"HondaInsightGasOffset", {PERSISTENT, BOOL, "0"}},  // Insight only: gas-offset ACC (hondaInsightGasOffset safety model, ALLOW_DEBUG panda); read at car start; default off
+    {"HondaInsightGasOffsetLearners", {PERSISTENT | DONT_LOG, JSON}},  // gasfactor/gasalpha/windfactor used only while the offset is on; the legacy HondaGas/WindFactorParams are untouched
     {"FordHandsFreeCluster", {PERSISTENT, BOOL, "0"}},
     {"disable_BP_lat_UI", {PERSISTENT, BOOL, "0"}},
     {"enable_human_turn_detection_curv", {PERSISTENT, BOOL, "1"}},

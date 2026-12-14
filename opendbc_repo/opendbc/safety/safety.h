@@ -492,6 +492,7 @@ int set_safety_hooks(uint16_t mode, uint16_t param) {
     {SAFETY_PSA, &psa_hooks},
     {SAFETY_BYD, &byd_hooks},
     {SAFETY_LEAPMOTOR, &leapmotor_hooks},
+    {SAFETY_HONDA_INSIGHT_GAS_OFFSET, &honda_insight_gas_offset_hooks},
     {SAFETY_VOLKSWAGEN_MLB, &volkswagen_mlb_hooks},
     {SAFETY_VOLKSWAGEN_PQ, &volkswagen_pq_hooks},
     {SAFETY_ALLOUTPUT, &alloutput_hooks},

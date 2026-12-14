@@ -19,7 +19,7 @@ from opendbc.car.honda import pcm_acc
 from opendbc.car.honda.insight_long import InsightCoastLog
 from opendbc.car.honda.bosch_longitudinal import get_honda_bosch_wind_brake_mps2
 from opendbc.car.carlog import carlog
-from opendbc.car.honda.values import CAR, CruiseButtons, HondaFlags, CarControllerParams
+from opendbc.car.honda.values import CAR, CruiseButtons, HondaFlags, CarControllerParams, insight_gas_offset_enabled
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.lateral import apply_steer_angle_limits_vm, get_max_angle_delta_vm
 from opendbc.car.vehicle_model import VehicleModel
@@ -162,6 +162,8 @@ class CarController(CarControllerBase):
     self.CAN = hondacan.CanBus(CP)
     self.bosch_longitudinal = BoschLongitudinal(CP, self.params) if bosch_long_qualified(CP) else None
     self.bosch_learning_params = None
+    # Insight with the hondaInsightGasOffset safety model only (opt-in, default off); False for every other car and config
+    self.insight_gas_offset = insight_gas_offset_enabled(CP)
     # Insight only, log only (coast entry/exit); never read back into any command
     self.insight_coast_log = (InsightCoastLog(self.params.BOSCH_GAS_LOOKUP_BP[0])
                               if CP.carFingerprint == CAR.HONDA_INSIGHT and self.bosch_longitudinal is not None else None)
@@ -264,6 +266,12 @@ class CarController(CarControllerBase):
     else:
       raw = 0  # the panda blocks a nonzero field here
     return apply_angle, int(np.clip(raw, -p.ANGLE_RAW_MAX, p.ANGLE_RAW_MAX))
+
+  def _insight_gas_offset_allowed(self, CC, CS, actuators) -> bool:
+    """Per-frame conditions for the offset gas word (panda re-checks the same state in honda.h)."""
+    out = CS.out
+    return bool(actuators.longControlState == LongCtrlState.pid and CC.longActive and out.canValid and not out.standstill and
+                not (out.gasPressed or out.brakePressed or out.stockAeb or out.parkingBrake or getattr(out, "brakeHoldActive", False)))
 
   def update(self, CC, CS, now_nanos):
     _projection = self.learning_projection_observer
@@ -472,7 +480,8 @@ class CarController(CarControllerBase):
           self.stopping_counter = self.stopping_counter + 1 if stopping else 0
           can_sends.extend(hondacan.create_acc_commands(self.packer, self.CAN, CC.enabled, CC.longActive, self.accel, self.gas,
                                                         self.stopping_counter, self.CP, gas_force=gas_force, braking=braking,
-                                                        coast_hold=bool(self.bosch_longitudinal is not None and self.bosch_longitudinal.coast_withhold)))
+                                                        coast_hold=bool(self.bosch_longitudinal is not None and self.bosch_longitudinal.coast_withhold),
+                                                        use_offset=self.insight_gas_offset and self._insight_gas_offset_allowed(CC, CS, actuators)))
         else:
           brake_fraction = np.clip(self.brake_last - wind_brake, 0.0, 1.0)
           if self.CP.flags & HondaFlags.HYBRID:

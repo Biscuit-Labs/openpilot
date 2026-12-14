@@ -12,6 +12,8 @@ An EPS that cannot be queried (the 9th-gen Accord's T2F EPS, no CAN diagnostics)
 owner declares the angle image with HondaAccordT2FAngleEps (default off), and the 0x6A4 build interlock still decides
 whether anything steers.
 """
+from opendbc.car import structs
+from opendbc.car.honda.values import insight_gas_offset_eligible
 from opendbc.car.honda.honda_meps_angle_mode import ANGLE_MODE_PARAM, DECLARED_EPS_PARAM, apply_angle_mode, declare_angle_eps
 
 DEFAULT = True
@@ -32,5 +34,32 @@ def declared(params) -> bool:
     return False
 
 
+def insight_gas_offset_requested(params) -> bool:
+  try:
+    return bool(params.get("HondaInsightGasOffset", return_default=True))
+  except Exception:   # unknown key (params library not rebuilt), unreadable file: off
+    return False
+
+
+def apply_insight_gas_offset(cp, requested: bool):
+  """Opt-in, Insight only: move an eligible hondaBosch Insight to the hondaInsightGasOffset safety model (same safety
+  word). Every other car, and the Insight with the setting off, is returned untouched."""
+  if requested and insight_gas_offset_eligible(cp):
+    cp.safetyConfigs[0].safetyModel = structs.CarParams.SafetyModel.hondaInsightGasOffset
+  return cp
+
+
+def reset_insight_gas_offset_learners(cp, params, requested: bool):
+  """Offset off on an eligible Insight: the offset learner dict is dropped, so the next enable starts from defaults."""
+  if not requested and insight_gas_offset_eligible(cp):
+    try:
+      params.remove("HondaInsightGasOffsetLearners")
+    except Exception:  # unknown key (params library not rebuilt)
+      pass
+
+
 def prepare(cp, params):
-  return apply_angle_mode(declare_angle_eps(cp, declared(params)), requested(params))
+  cp = apply_angle_mode(declare_angle_eps(cp, declared(params)), requested(params))
+  request = insight_gas_offset_requested(params)
+  reset_insight_gas_offset_learners(cp, params, request)
+  return apply_insight_gas_offset(cp, request)

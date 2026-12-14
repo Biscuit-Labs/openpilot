@@ -203,7 +203,7 @@
   "reviewed_enum_additions": {
     "opendbc_repo/opendbc/car/car.capnp": {
       "enum": "SafetyModel",
-      "fields": ["teslaPreap @39;", "leapmotor @40;"]
+      "fields": ["teslaPreap @39;", "leapmotor @40;", "hondaInsightGasOffset @41;"]
     }
   },
   "reviewed_payload_children": {

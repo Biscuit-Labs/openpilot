@@ -1,6 +1,6 @@
 from opendbc.car import CanBusBase
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.honda.values import HondaFlags, CarControllerParams
+from opendbc.car.honda.values import HondaFlags, CarControllerParams, insight_gas_offset_enabled
 
 # CAN bus layout with relay
 # 0 = ACC-CAN - radar side
@@ -74,7 +74,7 @@ def create_brake_command(packer, CAN, apply_brake, pump_on, pcm_override, pcm_ca
   return packer.make_can_msg("BRAKE_COMMAND", CAN.pt, values)
 
 
-def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_counter, CP, gas_force=None, braking=None, coast_hold=False):
+def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_counter, CP, gas_force=None, braking=None, coast_hold=False, use_offset=False):
   commands = []
   min_gas_accel = CarControllerParams.BOSCH_GAS_LOOKUP_BP[0]
 
@@ -101,10 +101,15 @@ def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_count
       "IDLESTOP_ALLOW": stopping_counter > 200,  # allow idle stop after 4 seconds (50 Hz)
     })
   else:
+    # Both names address the same signed word; only the Insight gas-offset TX signal carries a +128 physical offset.
+    # Inactive gas (brake handoff, coast hold, the -30000 sentinel) keeps the original signal.
+    shift_gas = (use_offset and enabled and standstill_release and gas_force > 0 and 0 <= gas_command <= 2200
+                 and CAN.pt == 1 and insight_gas_offset_enabled(CP))
+    gas_signal = "INSIGHT_GAS_COMMAND_OFFSET" if shift_gas else "GAS_COMMAND"
     acc_control_values.update({
       # setting CONTROL_ON causes car to set POWERTRAIN_DATA->ACC_STATUS = 1
       "CONTROL_ON": control_on,
-      "GAS_COMMAND": gas_command,  # used for gas
+      gas_signal: gas_command,  # used for gas
       "BRAKE_LIGHTS": braking,
       "BRAKE_REQUEST": braking,
       "STANDSTILL_RELEASE": standstill_release,

@@ -173,6 +173,29 @@ def is_accord_eps_angle_loop_fw(fw_version: bytes) -> bool:
   return v[:-1] in ACCORD_EPS_ANGLE_LOOP_FW_FAMILIES and v[-1:].isupper()
 
 
+def _insight_gas_offset_profile(CP, model) -> bool:
+  """The Insight on exact, non-fixed fingerprint with Bosch longitudinal, profile-1 torque or angle steering, one safety config of `model`."""
+  if (CP.brand != "honda" or CP.carFingerprint != CAR.HONDA_INSIGHT or CP.fingerprintSource == structs.CarParams.FingerprintSource.fixed or CP.fuzzyFingerprint
+      or not CP.openpilotLongitudinalControl or CP.pcmCruise or CP.dashcamOnly or CP.passive
+      or not CP.flags & HondaFlags.BOSCH or CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD)
+      or len(CP.safetyConfigs) != 1):
+    return False
+  cfg = CP.safetyConfigs[0]
+  # The Insight ATM geometry is profile 1 (bit 13); torque and angle steering are both supported.
+  return cfg.safetyModel == model and cfg.safetyParam in (HondaSafetyFlags.BOSCH_LONG,
+                                                          HondaSafetyFlags.BOSCH_LONG | HondaSafetyFlags.ANGLE | (1 << 13))
+
+
+def insight_gas_offset_eligible(CP) -> bool:
+  """Before the switch: a plain hondaBosch Insight that may be moved to the hondaInsightGasOffset safety model."""
+  return _insight_gas_offset_profile(CP, structs.CarParams.SafetyModel.hondaBosch)
+
+
+def insight_gas_offset_enabled(CP) -> bool:
+  """After the switch: the Insight runs the dedicated hondaInsightGasOffset safety model."""
+  return _insight_gas_offset_profile(CP, structs.CarParams.SafetyModel.hondaInsightGasOffset)
+
+
 # Car button codes
 class CruiseButtons:
   RES_ACCEL = 4

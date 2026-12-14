@@ -8,6 +8,7 @@ import importlib
 import sys
 import time
 import types
+from typing import Any, cast
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -73,12 +74,12 @@ def _quiet_swaglog_without_unix_sockets():
 
 _quiet_swaglog_without_unix_sockets()
 
-import openpilot.cereal.messaging as messaging  # noqa: E402
-from openpilot.starpilot.longitudinal.enhanced_stop_alert import HoldAlertState  # noqa: E402
-from openpilot.starpilot.longitudinal.enhanced_stop_braking import current_braking  # noqa: E402
-from openpilot.starpilot.longitudinal.upstream import force_stop_port as port  # noqa: E402
-from openpilot.starpilot.longitudinal.upstream import planner as upstream_planner  # noqa: E402
-from openpilot.starpilot.longitudinal.upstream import plannerd as upstream_plannerd  # noqa: E402
+import openpilot.cereal.messaging as messaging
+from openpilot.starpilot.longitudinal.enhanced_stop_alert import HoldAlertState
+from openpilot.starpilot.longitudinal.enhanced_stop_braking import current_braking
+from openpilot.starpilot.longitudinal.upstream import force_stop_port as port
+from openpilot.starpilot.longitudinal.upstream import planner as upstream_planner
+from openpilot.starpilot.longitudinal.upstream import plannerd as upstream_plannerd
 
 # One drive, one model frame, the companion published 20 ms after the model frame, sampled 10 ms later.
 DRIVE = 1_000_000_000
@@ -89,9 +90,9 @@ EPISODE_NS = DRIVE + 5_000_000
 
 
 def plan(**changes):
-  base = dict(model_ns=MODEL_NS, speed_ceiling_mps=0.0, obstacle_m=0.0, forcing=True, should_stop=True,
-              tracked_distance_m=0.0, approach_distance_m=0.0, jerk_scale=1.0, manual_hold=True,
-              resume_override=False, episode_ns=EPISODE_NS)
+  base = {'model_ns': MODEL_NS, 'speed_ceiling_mps': 0.0, 'obstacle_m': 0.0, 'forcing': True, 'should_stop': True,
+              'tracked_distance_m': 0.0, 'approach_distance_m': 0.0, 'jerk_scale': 1.0, 'manual_hold': True,
+              'resume_override': False, 'episode_ns': EPISODE_NS}
   base.update(changes)
   return NS(**base)
 
@@ -129,10 +130,10 @@ def sm_with(companion):
   })
   sm.logMonoTime = {'carState': MODEL_NS, 'deviceState': DRIVE + 10_000_000, 'modelV2': MODEL_NS,
                     'longitudinalPlan': SOURCE_NS, 'starpilotLongitudinalPlan': SOURCE_NS, 'carControl': SOURCE_NS}
-  sm.recv_time = {name: NOW / 1e9 for name in sm.logMonoTime}
-  sm.valid = {name: True for name in sm.logMonoTime}
-  sm.alive = {name: True for name in sm.logMonoTime}
-  sm.seen = {name: True for name in sm.logMonoTime}
+  sm.recv_time = dict.fromkeys(sm.logMonoTime, NOW / 1000000000.0)
+  sm.valid = dict.fromkeys(sm.logMonoTime, True)
+  sm.alive = dict.fromkeys(sm.logMonoTime, True)
+  sm.seen = dict.fromkeys(sm.logMonoTime, True)
   return sm
 
 
@@ -195,7 +196,7 @@ def test_display_stamp_validation_accepts_the_message():
 
 def bare_planner(force_stop_plan):
   planner = upstream_planner.LongitudinalPlanner.__new__(upstream_planner.LongitudinalPlanner)
-  planner.mpc = NS(solve_time=0.0, source=0)
+  planner.mpc = cast(Any, NS(solve_time=0.0, source=0))
   planner.v_desired_trajectory = np.zeros(13)
   planner.a_desired_trajectory = np.zeros(13)
   planner.j_desired_trajectory = np.zeros(12)
@@ -268,7 +269,7 @@ def _run_main(monkeypatch, *, force_stop):
       self.frame = 1
       self._frames = 0
 
-    def update(self):
+    def update(self):  # ty: ignore[incompatible-method-override]  (SubMaster.update, not dict.update)
       self._frames += 1
       if self._frames > 1:
         raise EndLoop

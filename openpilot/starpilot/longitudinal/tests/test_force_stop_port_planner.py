@@ -42,7 +42,7 @@ def test_committed_stop_brakes_through_its_own_candidate():
   targets = [target for target, _, _ in out]
   assert targets[-1] <= -2.0
   assert targets[-1] >= port.MIN_ACCEL - 1e-6
-  assert min(b - a for a, b in zip(targets, targets[1:])) >= -port.ONSET_JERK * DT - 1e-6  # the onset is not a step
+  assert min(b - a for a, b in zip(targets, targets[1:], strict=False)) >= -port.ONSET_JERK * DT - 1e-6  # the onset is not a step
   assert out[-1][2] == LongitudinalPlanSource.cruise
   assert not out[-1][1]
 

@@ -1,4 +1,5 @@
 import math
+from typing import Any
 from types import SimpleNamespace
 
 from openpilot.starpilot.longitudinal.upstream import force_stop_port as port
@@ -7,8 +8,8 @@ DT = 0.05
 
 
 def plan(**kw):
-  base = dict(model_ns=100, speed_ceiling_mps=10.0, obstacle_m=40.0, forcing=True, should_stop=False,
-              tracked_distance_m=83.0, resume_override=False)
+  base = {'model_ns': 100, 'speed_ceiling_mps': 10.0, 'obstacle_m': 40.0, 'forcing': True, 'should_stop': False,
+              'tracked_distance_m': 83.0, 'resume_override': False}
   base.update(kw)
   return SimpleNamespace(**base)
 
@@ -27,32 +28,39 @@ def test_force_stop_setting_switches_the_port(monkeypatch):
   cp.openpilotLongitudinalControl = False
   assert port.create(object(), cp) is None
 
+def accel(*args) -> float:
+  """stop_accel for inputs that must give a number (None only for unusable inputs, tested separately)."""
+  value = port.stop_accel(*args)
+  assert value is not None
+  return value
+
+
 def test_on_the_profile_asks_the_profile_decel():
   decel, room = 0.65, 77.0
   ceiling = math.sqrt(2 * decel * room)
-  assert math.isclose(port.stop_accel(ceiling, ceiling, room, -0.65, DT), -decel, rel_tol=1e-9)
+  assert math.isclose(accel(ceiling, ceiling, room, -0.65, DT), -decel, rel_tol=1e-9)
 
 
 def test_under_the_profile_asks_nothing_and_fades_in():
-  assert port.stop_accel(8.0, 10.0, 77.0, 0.3, DT) == 0
-  half = port.stop_accel(9.5, 10.0, 77.0, -2.0, DT)
-  full = port.stop_accel(10.0, 10.0, 77.0, -2.0, DT)
+  assert accel(8.0, 10.0, 77.0, 0.3, DT) == 0
+  half = accel(9.5, 10.0, 77.0, -2.0, DT)
+  full = accel(10.0, 10.0, 77.0, -2.0, DT)
   assert full < half < 0
 
 
 def test_above_the_profile_asks_more_but_never_below_the_floor():
-  on = port.stop_accel(10.0, 10.0, 77.0, -3.0, DT)
-  above = port.stop_accel(12.0, 10.0, 77.0, -3.0, DT)
+  on = accel(10.0, 10.0, 77.0, -3.0, DT)
+  above = accel(12.0, 10.0, 77.0, -3.0, DT)
   assert above < on
-  assert port.stop_accel(20.0, 2.0, 1.0, -3.0, DT) == port.MIN_ACCEL
-  assert math.isclose(port.stop_accel(1.0, 0.6, 0.2, -3.0, DT), -0.5)  # last metres: eases off, no grab
-  assert port.stop_accel(20.0, 2.0, -5.0, -3.0, DT) == port.MIN_ACCEL
+  assert accel(20.0, 2.0, 1.0, -3.0, DT) == port.MIN_ACCEL
+  assert math.isclose(accel(1.0, 0.6, 0.2, -3.0, DT), -0.5)  # last metres: eases off, no grab
+  assert accel(20.0, 2.0, -5.0, -3.0, DT) == port.MIN_ACCEL
 
 
 def test_onset_is_jerk_limited_from_zero_even_while_accelerating():
-  first = port.stop_accel(15.0, 14.5, 50.0, 0.8, DT)
+  first = accel(15.0, 14.5, 50.0, 0.8, DT)
   assert math.isclose(first, -port.ONSET_JERK * DT)
-  second = port.stop_accel(15.0, 14.5, 50.0, first, DT)
+  second = accel(15.0, 14.5, 50.0, first, DT)
   assert math.isclose(second, -2 * port.ONSET_JERK * DT)
 
 
@@ -67,12 +75,13 @@ def test_bad_inputs_give_no_candidate():
 
 
 def test_plan_rejects_match_the_starpilot_planner():
-  ok = dict(model_ns=100, reset_state=False, gas=False, brake=False, force_decel=False)
+  ok: dict[str, Any] = {'model_ns': 100, 'reset_state': False, 'gas': False, 'brake': False, 'force_decel': False}
   p = plan()
   assert port.accepted(p, **ok) is p
   assert port.accepted(None, **ok) is None
   for key, value in (('model_ns', 101), ('reset_state', True), ('gas', True), ('brake', True), ('force_decel', True)):
-    assert port.accepted(p, **{**ok, key: value}) is None
+    changed: dict[str, Any] = {**ok, key: value}
+    assert port.accepted(p, **changed) is None
 
 
 def test_held_stop_asks_zero_and_stops_through_should_stop():
@@ -81,14 +90,15 @@ def test_held_stop_asks_zero_and_stops_through_should_stop():
 
 
 def test_resume_floor_only_after_resume_at_low_speed_without_lead():
-  ok = dict(speed=0.0, v_cruise=20.0, reset_state=False, fcw=False, allow_throttle=True, lead_present=False, solver_ok=True)
+  ok: dict[str, Any] = {'speed': 0.0, 'v_cruise': 20.0, 'reset_state': False, 'fcw': False, 'allow_throttle': True, 'lead_present': False, 'solver_ok': True}
   resumed = plan(forcing=False, resume_override=True)
   assert port.resume_floor(resumed, -0.4, **ok) == port.RESUME_ACCEL
   assert port.resume_floor(resumed, 0.6, **ok) == 0.6
   assert port.resume_floor(plan(forcing=False), -0.4, **ok) == -0.4
   assert port.resume_floor(plan(resume_override=True), -0.4, **ok) == -0.4
   for key, value in (('speed', 3.0), ('lead_present', True), ('fcw', True), ('allow_throttle', False), ('solver_ok', False)):
-    assert port.resume_floor(resumed, -0.4, **{**ok, key: value}) == -0.4
+    changed: dict[str, Any] = {**ok, key: value}
+    assert port.resume_floor(resumed, -0.4, **changed) == -0.4
 
 
 def test_closed_loop_reaches_the_handoff_point_slowly():
@@ -98,7 +108,7 @@ def test_closed_loop_reaches_the_handoff_point_slowly():
     peak = 0.0
     while v > 0.6 and x < room0 + 5:
       room = room0 - x
-      cmd = port.stop_accel(v, math.sqrt(2 * decel * max(room, 0.0)), room, cmd, DT)
+      cmd = accel(v, math.sqrt(2 * decel * max(room, 0.0)), room, cmd, DT)
       queue.append(cmd)
       a += (queue.pop(0) - a) * DT / 0.35
       v = max(0.0, v + a * DT)

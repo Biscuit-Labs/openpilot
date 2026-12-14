@@ -278,7 +278,7 @@ class LongitudinalPlanner:
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 
-  def publish(self, sm, pm):
+  def publish(self, sm, pm, *, starpilot_plan=None):
     plan_send = messaging.new_message('longitudinalPlan')
 
     plan_send.valid = sm.all_checks()
@@ -303,3 +303,7 @@ class LongitudinalPlanner:
     longitudinalPlan.accelBoost = 0.0 if self.set_speed_assist_active else float(self.accel_boost_added)
 
     pm.send('longitudinalPlan', plan_send)
+    if starpilot_plan is not None:  # FORCE STOP PORT: the minimal companion, only while the port is active
+      drive_id, distance_braking = starpilot_plan
+      pm.send('starpilotLongitudinalPlan',
+              force_stop_port.companion(plan_send, self.force_stop_plan, drive_id=drive_id, distance_braking=distance_braking))

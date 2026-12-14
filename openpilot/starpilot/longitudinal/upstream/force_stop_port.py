@@ -69,6 +69,30 @@ def resume_floor(plan, a_e2e: float, *, speed: float, v_cruise: float, reset_sta
   return a_e2e
 
 
+def companion(plan_send, plan, *, drive_id: int, distance_braking: bool):
+  """The OP planner's starpilotLongitudinalPlan: the force-stop fields from the port's plan, everything else default.
+
+  The StarPilot planner publishes this companion to its longitudinalPlan (selfdrive/controls/lib/longitudinal_planner.py
+  publish()); the OP planner fills none of the other fields, so it keeps them at the schema defaults and fills only the
+  force-stop ones, with the same stamps and the same validity. The hold alert, the distance braking and the display flags
+  read it exactly as they read the StarPilot planner's. plan is the StopPlan the planner acted on this frame (None when
+  there is none, as in the StarPilot planner's default StopPlan()).
+  """
+  import openpilot.cereal.messaging as messaging
+  msg = messaging.new_message('starpilotLongitudinalPlan')
+  msg.logMonoTime = plan_send.logMonoTime
+  msg.valid = bool(plan_send.valid and 0 < drive_id < plan_send.longitudinalPlan.modelMonoTime <= plan_send.logMonoTime)
+  hold = msg.starpilotLongitudinalPlan
+  hold.version = 1
+  hold.sourcePlanMonoTime = plan_send.logMonoTime
+  hold.modelMonoTime = plan_send.longitudinalPlan.modelMonoTime
+  hold.driveStartMonoTime = drive_id
+  hold.forceStopHolding = bool(plan is not None and plan.manual_hold)
+  hold.forceStopBraking = bool(plan is not None and distance_braking and plan.forcing and plan.should_stop)
+  hold.forceStopEpisodeMonoTime = int(plan.episode_ns) if plan is not None else 0
+  return msg
+
+
 class ForceStopPort:
   """plannerd side: owns the runtime, feeds it each model frame, returns (StopPlan, room to the handoff point)."""
 

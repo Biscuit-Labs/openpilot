@@ -10,6 +10,7 @@ from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, clamp_decel
 from opendbc.car.honda.bosch_launch import LaunchGainLearner, LaunchWindow
 from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
+from opendbc.car.honda.insight_long import update_insight_braking
 from opendbc.car.honda import odyssey_gas_response
 from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, ODYSSEY_CALIB, CivicGasLearner, LEARN_VERSION, gas_lookup_accel
 from opendbc.car.honda.values import CAR, HondaFlags, insight_gas_offset_enabled
@@ -596,6 +597,8 @@ class BoschLongitudinal:
     if not (self.coast_enabled and self._coast_band_ready()):
       if self.coast_in or self.coast_active or self.soft_start_s or self.coast_guard_hold_s:
         self._clear_coast_band()
+      if self.CP.carFingerprint == CAR.HONDA_INSIGHT:
+        return self._update_insight_braking(self.brake_edge, gas_pedal_force, stopping, long_active)
       braking = self.brake_edge.update(gas_pedal_force, stopping, long_active)
       self.gas = self.brake_edge.limit_gas(self.gas)
       return braking
@@ -611,6 +614,17 @@ class BoschLongitudinal:
     self._update_soft_start(braking, stopping, coast_force, was_coasting, gas_pedal_force)
     self.coast_active = coast_force is not None and not braking and (
       gas_pedal_force < BOSCH_A_BRAKE_FORCE_ON or self.coast_in)
+    return braking
+
+  def _update_insight_braking(self, edge: BoschABrakeEdge, gas_pedal_force: float, stopping: bool, long_active: bool) -> bool:
+    """Insight outside the coast band: plain -0.12 / -0.02 hysteresis (no 1.5 s hold, no gas ramp), stopping still forces the request.
+    The previous request is last tick's return value (self.bosch_braking). The edge is kept in step so the coast band can take over."""
+    if not long_active:
+      edge.reset()
+      return False
+    braking = stopping or update_insight_braking(self.bosch_braking, gas_pedal_force, long_active)
+    edge.braking, edge.stopping = braking, stopping
+    edge.release_s = math.inf
     return braking
 
   def _update_launch_learner(self, a_ego, stopping):

@@ -1,5 +1,17 @@
 from opendbc.car import DT_CTRL
 
+# Insight brake request hysteresis on the pedal force (Zakaria 65bc23f57f): on below -0.12, off above -0.02, held in between.
+INSIGHT_BRAKE_FORCE_ON = -0.12
+INSIGHT_BRAKE_FORCE_RELEASE = -0.02
+
+
+def update_insight_braking(braking: bool, gas_pedal_force: float, long_active: bool) -> bool:
+  if not long_active:
+    return False
+  if braking:
+    return gas_pedal_force <= INSIGHT_BRAKE_FORCE_RELEASE
+  return gas_pedal_force < INSIGHT_BRAKE_FORCE_ON
+
 
 class InsightCoastLog:
   """Log only, never actuates: nothing here is read back by the controller.

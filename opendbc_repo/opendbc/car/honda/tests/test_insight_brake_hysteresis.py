@@ -51,13 +51,51 @@ def test_insight_controller_latches_and_resets():
   assert ctrl._update_braking(-0.05, False, True, 20.0) is False
 
 
-def test_insight_no_min_hold_and_stopping_still_brakes():
+def test_insight_no_min_hold():
   ctrl = owner(CAR.HONDA_INSIGHT)
   ctrl.bosch_braking = ctrl._update_braking(-0.15, False, True, 20.0)
   assert ctrl.bosch_braking
   # Bosch-A edge would hold 1.5 s while force <= 0.2; the Insight latch releases the moment force > -0.02
   assert ctrl._update_braking(0.1, False, True, 20.0) is False
-  assert ctrl._update_braking(0.0, True, True, 0.0) is True  # stopping forces the request, as for every Bosch car
+
+
+def test_insight_stopping_does_not_force_brake():
+  # Zakaria's fork: stopping only drives STANDSTILL (stopping_counter); the brake request is the latch alone.
+  ctrl = owner(CAR.HONDA_INSIGHT)
+  assert ctrl._update_braking(0.0, True, True, 0.0) is False
+  assert ctrl._update_braking(-0.05, True, True, 0.0) is False
+  ctrl.bosch_braking = ctrl._update_braking(-0.15, True, True, 0.0)
+  assert ctrl.bosch_braking is True
+  assert ctrl._update_braking(-0.05, True, True, 0.0) is True  # held by the latch, not by stopping
+  assert ctrl._update_braking(0.0, True, True, 0.0) is False
+
+
+def test_insight_coast_band_uses_plain_latch():
+  ctrl = owner(CAR.HONDA_INSIGHT)
+  ctrl.set_coast(True)
+  assert ctrl.coast_enabled
+  ctrl._coast_band_ready = lambda: True  # learner trusted
+  seq = [(-0.05, False), (-0.15, True), (-0.05, True), (-0.03, True), (-0.01, False), (-0.19, True), (0.2, False)]
+  for force, want in seq:
+    ctrl.bosch_braking = ctrl._update_braking(force, False, True, 20.0)
+    assert ctrl.bosch_braking == want, force
+    assert not (ctrl.coast_in or ctrl.coast_active or ctrl.coast_withhold or ctrl.soft_start_s)
+  assert ctrl._update_braking(0.0, True, True, 20.0) is False  # stopping in the band: still the latch only
+
+
+def test_insight_without_radar_uses_latch():
+  cp = CarInterface.get_params(CAR.HONDA_INSIGHT, gen_empty_fingerprint(), [], True, False, False)
+  cp.fingerprintSource = structs.CarParams.FingerprintSource.can
+  cp.radarUnavailable = True
+  ctrl = BoschLongitudinal(cp, CarControllerParams(cp))
+  assert ctrl.brake_edge is None
+  seq = [(-0.05, False), (-0.15, True), (-0.05, True), (-0.01, False)]
+  for force, want in seq:
+    ctrl.bosch_braking = ctrl._update_braking(force, False, True, 20.0)
+    assert ctrl.bosch_braking == want, force
+  assert ctrl._update_braking(0.0, True, True, 0.0) is False  # update_honda_bosch_braking would force True here
+  ctrl.bosch_braking = True
+  assert ctrl._update_braking(-1.0, False, False, 20.0) is False
 
 
 def test_insight_update_uses_latch_end_to_end():

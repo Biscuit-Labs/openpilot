@@ -592,13 +592,16 @@ class BoschLongitudinal:
 
   def _update_braking(self, gas_pedal_force, stopping, long_active, v_ego=math.inf, driver_pedal=False):
     """Brake request; on Bosch-A harness cars also the minimum hold and the gas ramp after release (self.gas)."""
+    if self.CP.carFingerprint == CAR.HONDA_INSIGHT:
+      # Zakaria's Insight: the request is only the plain latch, on every path (no coast band, no edge hold, no ramp, no forced stop brake)
+      if self.coast_in or self.coast_active or self.soft_start_s or self.coast_guard_hold_s:
+        self._clear_coast_band()
+      return self._update_insight_braking(self.brake_edge, gas_pedal_force, stopping, long_active)
     if self.brake_edge is None:
       return update_honda_bosch_braking(self.bosch_braking, gas_pedal_force, stopping, long_active)
     if not (self.coast_enabled and self._coast_band_ready()):
       if self.coast_in or self.coast_active or self.soft_start_s or self.coast_guard_hold_s:
         self._clear_coast_band()
-      if self.CP.carFingerprint == CAR.HONDA_INSIGHT:
-        return self._update_insight_braking(self.brake_edge, gas_pedal_force, stopping, long_active)
       braking = self.brake_edge.update(gas_pedal_force, stopping, long_active)
       self.gas = self.brake_edge.limit_gas(self.gas)
       return braking
@@ -616,15 +619,18 @@ class BoschLongitudinal:
       gas_pedal_force < BOSCH_A_BRAKE_FORCE_ON or self.coast_in)
     return braking
 
-  def _update_insight_braking(self, edge: BoschABrakeEdge, gas_pedal_force: float, stopping: bool, long_active: bool) -> bool:
-    """Insight outside the coast band: plain -0.12 / -0.02 hysteresis (no 1.5 s hold, no gas ramp), stopping still forces the request.
-    The previous request is last tick's return value (self.bosch_braking). The edge is kept in step so the coast band can take over."""
+  def _update_insight_braking(self, edge: BoschABrakeEdge | None, gas_pedal_force: float, stopping: bool, long_active: bool) -> bool:
+    """Insight: plain -0.12 / -0.02 latch only. Stopping does not force the request (Zakaria's fork sends STANDSTILL from the stopping
+    counter and brakes only when the latch says so). The previous request is last tick's return value (self.bosch_braking).
+    A present edge is kept in step for the launch learner."""
     if not long_active:
-      edge.reset()
+      if edge is not None:
+        edge.reset()
       return False
-    braking = stopping or update_insight_braking(self.bosch_braking, gas_pedal_force, long_active)
-    edge.braking, edge.stopping = braking, stopping
-    edge.release_s = math.inf
+    braking = update_insight_braking(self.bosch_braking, gas_pedal_force, long_active)
+    if edge is not None:
+      edge.braking, edge.stopping = braking, stopping
+      edge.release_s = math.inf
     return braking
 
   def _update_launch_learner(self, a_ego, stopping):

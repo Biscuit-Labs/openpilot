@@ -13,14 +13,19 @@ SM = structs.CarParams.SafetyModel
 
 
 class Params:
+  # Registry defaults as in params_keys.h: HondaInsightGasOffset is now on by default.
+  defaults = {"HondaInsightGasOffset": True}
+
   def __init__(self, **values):
     self.values = dict(values)
     self.puts = []
+    self.reads = []
 
   def get(self, key, return_default=False):
+    self.reads.append(key)
     if key not in self.values:
       if return_default and key in ("HondaMepsAngleMode", "HondaAccordT2FAngleEps", "HondaInsightGasOffset"):
-        return False
+        return self.defaults.get(key, False)
       raise KeyError(key)
     return self.values[key]
 
@@ -49,10 +54,33 @@ def test_toggle_on_moves_only_an_eligible_insight_to_the_offset_model():
   assert insight_gas_offset_enabled(cp)
 
 
-def test_toggle_off_or_missing_leaves_the_insight_untouched():
-  for p in (Params(HondaInsightGasOffset=False), Params()):
-    cp = startup.prepare(insight(), p)
-    assert cp.safetyConfigs[0].safetyModel == SM.hondaBosch and not insight_gas_offset_enabled(cp)
+def test_default_params_select_the_offset_model_on_an_insight():
+  cp = startup.prepare(insight(), Params())
+  assert cp.safetyConfigs[0].safetyModel == SM.hondaInsightGasOffset and insight_gas_offset_enabled(cp)
+
+
+def test_explicit_false_keeps_the_insight_on_hondabosch():
+  cp = startup.prepare(insight(), Params(HondaInsightGasOffset=False))
+  assert cp.safetyConfigs[0].safetyModel == SM.hondaBosch and not insight_gas_offset_enabled(cp)
+
+
+def test_unreadable_key_falls_back_to_hondabosch():
+  class Broken(Params):
+    def get(self, key, return_default=False):
+      raise RuntimeError("params library not rebuilt")
+  cp = startup.prepare(insight(), Broken())
+  assert cp.safetyConfigs[0].safetyModel == SM.hondaBosch
+
+
+@pytest.mark.parametrize("identity", [CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G, CAR.HONDA_ACCORD, CAR.HONDA_ODYSSEY_5G_MMR,
+                                      CAR.HONDA_CIVIC, CAR.HONDA_CLARITY])
+def test_non_insight_with_default_params_keeps_its_safety_model_and_never_reads_the_key(identity):
+  base = car(identity)
+  p = Params()
+  cp = startup.prepare(car(identity), p)
+  assert cp.safetyConfigs[0].safetyModel == base.safetyConfigs[0].safetyModel != SM.hondaInsightGasOffset
+  assert cp.to_bytes() == startup.prepare(car(identity), Params(HondaInsightGasOffset=False)).to_bytes()
+  assert "HondaInsightGasOffset" not in p.reads and not insight_gas_offset_enabled(cp)
 
 
 @pytest.mark.parametrize("identity", [CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G, CAR.HONDA_ACCORD, CAR.HONDA_ODYSSEY_5G_MMR,
@@ -72,7 +100,7 @@ def test_stock_long_insight_is_not_eligible():
 
 
 def test_offset_off_drops_the_offset_learner_dict_only_on_an_eligible_insight():
-  p = Params(**{INSIGHT_OFFSET_KEY: {"gasfactor": 1.4, "gasalpha": 0.0, "windfactor": 0.8}})
+  p = Params(**{INSIGHT_OFFSET_KEY: {"gasfactor": 1.4, "gasalpha": 0.0, "windfactor": 0.8}}, HondaInsightGasOffset=False)
   startup.prepare(insight(), p)
   assert INSIGHT_OFFSET_KEY not in p.values
   q = Params(**{INSIGHT_OFFSET_KEY: {"gasfactor": 1.4}})

@@ -37,7 +37,7 @@ def declared(params) -> bool:
 def insight_gas_offset_requested(params) -> bool:
   try:
     return bool(params.get("HondaInsightGasOffset", return_default=True))
-  except Exception:   # unknown key (params library not rebuilt), unreadable file: off
+  except Exception:   # unknown key (params library not rebuilt), unreadable file: off (the plain hondaBosch path)
     return False
 
 
@@ -60,6 +60,7 @@ def reset_insight_gas_offset_learners(cp, params, requested: bool):
 
 def prepare(cp, params):
   cp = apply_angle_mode(declare_angle_eps(cp, declared(params)), requested(params))
-  request = insight_gas_offset_requested(params)
+  # The key is read only for an eligible Insight; every other car never touches it.
+  request = insight_gas_offset_requested(params) if insight_gas_offset_eligible(cp) else False
   reset_insight_gas_offset_learners(cp, params, request)
   return apply_insight_gas_offset(cp, request)

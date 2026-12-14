@@ -568,7 +568,7 @@ def description(row):
   warning = row.reason.strip().removeprefix('Saved for this vehicle. ')
   related = any(word in warning.lower() for word in
     ('temporarily ignored', 'temporarily ignores', 'stock power policy applies', 'fixed torque conversion', 'inactive while', 'custom display is off',
-     'require', 'needs', 'uses its vehicle tune', 'unavailable', 'paused'))
+     'require', 'needs', 'uses its vehicle tune', 'unavailable', 'paused', 'starpilot planner'))
   actionable = warning and (related or (not row.available or row.repair_value) and any(word in warning.lower() for word in
     ('invalid', 'unreadable', 'cannot be read', 'unavailable', 'not supported', 'not available', 'turn on', 'repair', 'not detected', 'paused', 'required')))
   if actionable and warning not in base and warning not in suffix:

@@ -646,7 +646,8 @@ class TestHondaCurrentCaller(unittest.TestCase):
             if tick == 75:
               break
             continue
-          if tick in (45, 79) or (tick == 105 and not (fault == "relay" and relay_tick <= 105)) or tick == 135 and fault != "relay" and host_scenario not in ("driver_lockout", "settings_off"):
+          if (tick in (45, 79) or (tick == 105 and not (fault == "relay" and relay_tick <= 105)) or
+              tick == 135 and fault != "relay" and host_scenario not in ("driver_lockout", "settings_off")):
             if not (brake_override == 'stop' and speed(tick) == 0):   # the Civic does not steer at a standstill
               self.assertTrue(command.latActive, row)
               self.assertTrue(any(t.get('accepted') and t.get('request') and t.get('torque') for t in row['TX']), row)

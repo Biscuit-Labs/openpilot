@@ -9,6 +9,7 @@ denial withdrawing the LAT grant with LONG) must keep raising controlsMismatch d
 Same full parser/Card/SelfdriveD/Controls/native harness as the recovery lifecycle.
 """
 import unittest
+from typing import cast
 
 from opendbc.car.honda.values import CAR
 from openpilot.starpilot.aol.tests.honda_native_fixture import honda_native_pair
@@ -25,7 +26,10 @@ class TestHondaBrakeNativeFirstSteering(unittest.TestCase):
     cls.honda_native_origins = cls.enterClassContext(honda_native_pair())
 
   def run_crv(self, **kwargs):
-    self.run_current_caller(candidate=CAR.HONDA_CRV_5G, word=2083, alpha=True, alternate_brake=True, **kwargs)
+    # the borrowed method only uses TestCase asserts and honda_native_origins, which this class has too
+    caller = cast(lifecycle.TestHondaCurrentCaller, self)
+    lifecycle.TestHondaCurrentCaller.run_current_caller(caller, candidate=CAR.HONDA_CRV_5G, word=2083, alpha=True,
+                                                        alternate_brake=True, **kwargs)
 
   # The steering override (50-56) overlaps the brake race: the panda's brake frame lands at tick 50 and Card's
   # parser first sees the brake at 52-56. With the unpatched withdrawal classification the LONG-only denial reads

@@ -45,7 +45,7 @@ def test_rows_and_apply(tmp_path):
   cp = _civic_cp()
   owner = _owner(params, cp)
   feature = HondaXcpDaemonFeature(owner, galaxy=lambda: True)
-  row, = feature.rows()
+  row, policy = feature.rows()
   assert row.key == KEY and row.label == LABEL and row.value == "Off" and row.default_value == "Off"
   assert row.choices == ("Off", "On") and row.available
 
@@ -67,6 +67,14 @@ def test_rows_and_apply(tmp_path):
   assert not feature.apply(request("On", expected=b"0", key=DEPRECATED_DAEMON_KEY))
   assert not feature.apply(request("Maybe", expected=b"0"))
   assert params.get_bool(KEY) is False
+
+  # The second row: XCP Lead Policy (Alpha), its own file-level setting.
+  from openpilot.starpilot.car.honda.xcp_radar_assist import LEAD_POLICY_KEY, LEAD_POLICY_LABEL, lead_policy_enabled
+  assert policy.key == LEAD_POLICY_KEY and policy.label == LEAD_POLICY_LABEL and policy.value == "Off" and policy.available
+  assert feature.apply(request("On", key=LEAD_POLICY_KEY))
+  assert lead_policy_enabled(params) is True and params.get_bool(KEY) is False
+  assert feature.apply(request("Off", key=LEAD_POLICY_KEY, expected=b"1"))
+  assert lead_policy_enabled(params) is False
 
   # Hidden when not galaxy, and on an unsupported car.
   assert HondaXcpDaemonFeature(owner, galaxy=lambda: False).rows() == ()

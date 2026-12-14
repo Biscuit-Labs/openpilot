@@ -112,6 +112,14 @@ from openpilot.starpilot.curve_speed.actions import ACTION_KEYS as CURVE_ACTION_
 from openpilot.starpilot.controllers.toyota_cruise import capability as toyota_cruise_capability
 
 
+# The large menu links the manual tune page from its hub. Nothing on the device linked it before; Galaxy lists it itself.
+def large_hub(state: FeatureSettingsState) -> FeatureSettingsState:
+  if state.page != FeaturePage.HUB:
+    return state
+  return replace(state, rows=state.rows + (
+    FeatureRow("", "Manual Steering Tune", "Manual torque overrides; pauses Auto Learn", page=FeaturePage.TUNING, available=True),))
+
+
 EXCLUSIVE_PREFERENCES = {NUDGE_KEY: SET_SPEED_ASSIST_KEY, SET_SPEED_ASSIST_KEY: NUDGE_KEY}
 GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET, SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY,
                                      "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))

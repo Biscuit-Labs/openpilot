@@ -52,7 +52,12 @@ def accepted(plan, *, model_ns: int, reset_state: bool, gas: bool, brake: bool, 
 def candidate(plan, room: float | None, *, speed: float, prev_accel: float, dt: float) -> float | None:
   if plan is None or not plan.forcing or plan.speed_ceiling_mps is None or room is None:
     return None
-  return stop_accel(speed, float(plan.speed_ceiling_mps), float(room), prev_accel, dt)
+  accel = stop_accel(speed, float(plan.speed_ceiling_mps), float(room), prev_accel, dt)
+  # Approaching (room left, not yet should_stop), only braking is a candidate: a 0 would still cap a positive target in the
+  # planner's min() while far under the stop profile. At the stop (should_stop or no room) the 0 stays: no throttle while held.
+  if accel is not None and accel >= 0.0 and not plan.should_stop and room > 0.0:
+    return None
+  return accel
 
 
 def resume_floor(plan, a_e2e: float, *, speed: float, v_cruise: float, reset_state: bool, fcw: bool,

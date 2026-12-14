@@ -1,4 +1,4 @@
-"""StarPilot-planner-only settings: greyed out with the note while the upstream planner is selected.
+"""StarPilot-planner-only settings: grayed out with the note while the upstream planner is selected.
 
 Runs on Windows with the existing shims (-p winstub_plugin); no raylib or UI layout imports,
 only the pure presentation module and the plain dataclasses it acts on.

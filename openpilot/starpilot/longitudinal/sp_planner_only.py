@@ -1,7 +1,7 @@
 """Presentation of the settings only the StarPilot planner consumes.
 
 Pure module, no UI imports: the shared key list, notes and label mapping
-for the greyed-out presentation and the refusing apply paths. Saved values
+for the grayed-out presentation and the refusing apply paths. Saved values
 are never changed by it.
 """
 
@@ -43,7 +43,7 @@ def starpilot_planner_selected(params) -> bool:
 
 
 def sp_planner_notes(rows, starpilot_selected):
-  """Snapshot post-pass: grey out StarPilot-only rows and note the partial one
+  """Snapshot post-pass: gray out StarPilot-only rows and note the partial one
   while the upstream planner is selected. Idempotent; a no-op with the
   StarPilot planner. Saved values and sources are never changed.
   starpilot_selected is a bool or a zero-argument callable; the callable is only

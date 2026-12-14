@@ -136,3 +136,30 @@ def test_brake_on_floor_adds_a_positive_hill_term_and_never_a_negative_one(hill,
   edge = BL.BoschABrakeEdge(0.02)
   got = [edge.update(request_accel + hill, False, True, coast_force=-0.8, hill_brake=hill) for _ in range(5)]
   assert any(got) is brakes
+
+
+# --- issue 8: a steady request of -0.6 at highway speed must brake even with a wrong-high learned T(32) = 0.549 ---
+@pytest.mark.parametrize("v", (25.0, 30.0))
+def test_steady_minus_0_6_brakes_at_highway_speed_with_wrong_high_decel(v):
+  controller = make(coast=True)
+  ln = controller.coast_learner
+  c2 = (0.549 - 0.25) / (32.0 ** 2 - 8.0 ** 2)
+  ln.load(0.25 - c2 * 64.0, c2, BCL.TRUST_SAMPLES)
+  assert ln.active
+  cc, cs = frame(v=v, a_ego=-REAL_DECEL)
+  ticks = [controller.update(cc, cs, -0.6)[3] for _ in range(10)]
+  print(f"v {v}: brake request on ticks {ticks}, accel out {controller.accel:.3f}")
+  assert ticks[0]  # fires on the first tick of the steady request (no ramp in the way)
+  assert controller.accel <= -0.5
+
+
+def test_worst_case_brake_on_force_is_above_minus_0_55_so_a_steady_minus_0_6_never_sits_unbraked():
+  """Worst case over the allowed range: T at decel_max(v) (the clamp), wind factor at its 0.6 floor, v 8..40. brake_on =
+  min(-0.20, coast_force - 0.15) with coast_force = -T + wind(v) * wf. The wind term lifts it; it is about -0.545 at 20 m/s."""
+  import numpy as np
+  worst = 0.0
+  for v in np.linspace(8.0, 40.0, 161):
+    coast_force = BL.get_honda_bosch_coast_force(float(v), 0.6, BCL.decel_max(float(v)))
+    worst = min(worst, min(BL.BOSCH_A_BRAKE_FORCE_ON, coast_force - BL.BOSCH_A_COAST_BRAKE_MARGIN))
+  print(f"worst brake_on force {worst:.3f}")
+  assert worst > -0.55

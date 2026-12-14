@@ -138,6 +138,13 @@ class PreferenceTests(SavedSettingTests):
 
 
 class PortTests(SavedSettingTests):
+  def setUp(self):
+    super().setUp()
+    # The fake model has no path for the standstill light check; these tests take it as clear (False) unless they set it
+    self.light = patch('openpilot.starpilot.longitudinal.lead_takeoff_op.standstill_takeoff_light', return_value=False)
+    self.light_check = self.light.start()
+    self.addCleanup(self.light.stop)
+
   def owner(self, values, fingerprint=None):
     owner = PortOwner(values, fingerprint)
     self.addCleanup(owner.close)
@@ -179,6 +186,35 @@ class PortTests(SavedSettingTests):
     self.assertEqual(outputs[7], (0.25, False))  # the ramp's first .25 m/s^2 frame
     self.assertEqual(outputs[-1], (3.5, False))  # up to the raised cap, not the stock 1.6
     self.assertTrue(any(out[0] > 1.6 for out in outputs))  # above the stock base cap
+
+  def test_light_unknown_or_holding_blocks_the_takeoff(self):
+    # StarPilot's no-perception path: unknown (None) is not observed and a held car (True) is a light; both block
+    for light in (None, True):
+      self.light_check.return_value = light
+      owner = self.owner({KEY: b'1'})
+      for tick in range(25):
+        now = NOW + tick * 50_000_000
+        sm = make_sm(now, lead=make_lead())
+        self.assertTrue(owner.port.sample(owner.cp, sm, now))
+        result = owner.port.step(sm, owner.cp, now_ns=now, drive_id=DRIVE, target=0., should_stop=True,
+                                 faster_takeoffs=True, v_ego=0., v_cruise=27.8, steer_angle=0., experimental=False,
+                                 ceiling=3.5, base_cap=1.6, mpc_accel=0., follow_seconds=FOLLOW, reset_state=False,
+                                 fcw=False, allow_throttle=True, curve_offset=0., solution_status=0)
+        self.assertEqual(result, (0., True), (light, tick))
+      self.light_check.assert_called_with(sm['modelV2'], sm['carState'])
+
+  def test_force_stop_plan_forcing_or_stopping_blocks_the_takeoff(self):
+    for plan in (NS(forcing=True, should_stop=False), NS(forcing=False, should_stop=True)):
+      owner = self.owner({KEY: b'1'})
+      for tick in range(25):
+        now = NOW + tick * 50_000_000
+        sm = make_sm(now, lead=make_lead())
+        self.assertTrue(owner.port.sample(owner.cp, sm, now))
+        result = owner.port.step(sm, owner.cp, now_ns=now, drive_id=DRIVE, target=0., should_stop=True,
+                                 faster_takeoffs=True, v_ego=0., v_cruise=27.8, steer_angle=0., experimental=False,
+                                 ceiling=3.5, base_cap=1.6, mpc_accel=0., follow_seconds=FOLLOW, reset_state=False,
+                                 fcw=False, allow_throttle=True, curve_offset=0., solution_status=0, force_stop_plan=plan)
+        self.assertEqual(result, (0., True), (plan, tick))
 
   def test_on_no_lead_leaves_target_unchanged(self):
     owner = self.owner({KEY: b'1'})
@@ -246,6 +282,46 @@ class PortTests(SavedSettingTests):
     self.assertFalse(model_y_gate(cp, make_sm(NOW, lead=make_lead(present=False))))
     self.assertFalse(model_y_gate(cp, make_sm(NOW, lead=make_lead(), blinker=True)))
     self.assertTrue(model_y_gate(make_cp(), make_sm(NOW, lead=make_lead(present=False))))
+
+
+class PlannerdDriveIdTests(unittest.TestCase):
+  def subscriptions(self, *, op_long, conditional=False, slc=False):
+    """Run plannerd.main() up to its SubMaster and return the services and the alive-ignore list."""
+    from openpilot.starpilot.longitudinal.upstream import plannerd
+    captured = {}
+
+    class Stop(Exception):
+      pass
+
+    def submaster(services, **kwargs):
+      captured.update(services=list(services), ignore_alive=list(kwargs.get('ignore_alive', [])))
+      raise Stop
+    cp = NS(brand='honda', openpilotLongitudinalControl=op_long)
+    mod = 'openpilot.starpilot.longitudinal.upstream.plannerd.'
+    with (patch(mod + 'config_realtime_process'), patch(mod + 'Params'),
+          patch(mod + 'messaging.log_from_bytes', return_value=cp),
+          patch('openpilot.starpilot.car.honda.icbm_planner.icbm_planner_active', return_value=False),
+          patch('openpilot.starpilot.longitudinal.developer_tuning.read_tuning', return_value=None),
+          patch(mod + 'TakeoffPreferences'), patch(mod + 'OpLeadTakeoff'), patch(mod + 'LongitudinalPlanner'),
+          patch(mod + 'LaneDepartureWarning'), patch(mod + 'feature_enabled', return_value=conditional),
+          patch(mod + 'ConditionalPlannerHost'), patch(mod + 'slc_transport_capable', return_value=slc),
+          patch(mod + 'SavedSlcLifecycle'), patch(mod + 'messaging.PubMaster'),
+          patch(mod + 'messaging.SubMaster', side_effect=submaster)):
+      with self.assertRaises(Stop):
+        plannerd.main()
+    return captured
+
+  def test_takeoff_port_gets_device_state_with_conditional_and_slc_off(self):
+    got = self.subscriptions(op_long=True)
+    self.assertIn('deviceState', got['services'])
+    self.assertIn('deviceState', got['ignore_alive'])  # optional: never holds the native inputs back
+    self.assertEqual(got['services'].count('deviceState'), 1)
+
+  def test_no_device_state_without_the_port(self):
+    self.assertNotIn('deviceState', self.subscriptions(op_long=False)['services'])
+
+  def test_conditional_on_subscribes_device_state_once(self):
+    self.assertEqual(self.subscriptions(op_long=True, conditional=True)['services'].count('deviceState'), 1)
 
 
 if __name__ == "__main__":

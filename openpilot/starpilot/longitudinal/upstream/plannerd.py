@@ -52,9 +52,11 @@ def main():
     optional.extend(slc.source_services())
   if conditional is not None:
     optional.extend(['longitudinalPlan', 'starpilotRadarState', 'starpilotNavigation'])
+  # the takeoff port keys its state on the drive id, so it needs deviceState even with Conditional mode and SLC off
+  device_only = ['deviceState'] if takeoff_preferences is not None and not optional else []
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance'] + (['slcState'] if optional else []))
-  sm = messaging.SubMaster(native_inputs + optional, poll='modelV2',
-                           ignore_alive=optional, ignore_valid=optional, ignore_avg_freq=optional)
+  sm = messaging.SubMaster(native_inputs + optional + device_only, poll='modelV2', ignore_alive=optional + device_only,
+                           ignore_valid=optional + device_only, ignore_avg_freq=optional + device_only)
   if icbm_planner:
     sm = IcbmSubMaster(sm)
   cruise_sock = messaging.sub_sock('slcCruiseEvent', conflate=False) if optional else None
@@ -71,7 +73,7 @@ def main():
       if sm.updated['modelV2']:
         clocks = paired_clocks_ns() if conditional is not None and not replay else None
         now_ns = int(sm.logMonoTime['modelV2']) if replay else clocks[0] if clocks is not None else time.monotonic_ns()
-        drive_id = (int(sm['deviceState'].startedMonoTime) if optional and sm.valid['deviceState'] and sm.alive['deviceState'] and
+        drive_id = (int(sm['deviceState'].startedMonoTime) if (optional or device_only) and sm.valid['deviceState'] and sm.alive['deviceState'] and
                     0 < sm.logMonoTime['deviceState'] <= now_ns else 0)
         drive_changed = drive_id > 0 and drive_start_ns > 0 and drive_id != drive_start_ns
         if drive_changed and conditional is not None and not replay:

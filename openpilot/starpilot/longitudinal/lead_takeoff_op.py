@@ -15,14 +15,9 @@ import numpy as np
 
 from openpilot.common.constants import CV
 from openpilot.starpilot.longitudinal.lead_takeoff import LeadTakeoff, project as project_takeoff
-from openpilot.starpilot.longitudinal.lead_takeoff_preferences import MAX_ACCEL as TAKEOFF_ACCEL_MAX
-
-# StarPilot planner's total-acceleration table for faster takeoffs (longitudinal_planner.py:85-86)
-TAKEOFF_TOTAL_BP = [0., 5., 10., 20., 40.]
-TAKEOFF_TOTAL_MAX = [3.5, 3.5, 3.5, 1.7, 3.2]
-# The stock table (upstream/planner.py) for the frames the Model Y gate keeps on the normal cap
-_TOTAL_MAX_V = [1.7, 3.2]
-_TOTAL_MAX_BP = [20., 40.]
+from openpilot.starpilot.longitudinal.enhanced_stop_runtime import standstill_takeoff_light
+from openpilot.starpilot.longitudinal.lead_takeoff_preferences import (A_TOTAL_MAX_BP as _TOTAL_MAX_BP, A_TOTAL_MAX_V as _TOTAL_MAX_V,
+                                                                      MAX_ACCEL as TAKEOFF_ACCEL_MAX, TAKEOFF_TOTAL_BP, TAKEOFF_TOTAL_MAX)
 
 
 def takeoff_cap(v_ego, base_cap):
@@ -33,13 +28,26 @@ def takeoff_cap(v_ego, base_cap):
 
 @dataclass(frozen=True)
 class StopPlan:
-  """The enhanced_stop.StopPlan fields that lead_takeoff.project reads; the OP planner runs no force stop,
-  so the current model with no light and no forcing is the honest stand-in."""
+  """The enhanced_stop.StopPlan fields that lead_takeoff.project reads. The OP planner runs no force stop
+  and no stop-light perception, so light_stop_plan fills them the way the StarPilot planner does when
+  perception is unavailable."""
   model_ns: int = 0
   forcing: bool = False
   should_stop: bool = False
   takeoff_light_observed: bool = False
   takeoff_light: bool = False
+
+
+def light_stop_plan(sm, force_stop_plan=None):
+  """StarPilot's no-perception path (enhanced_stop_runtime.py, standstill_takeoff_light): at a standstill the
+  model's shouldStop and clear horizon say whether a light or stop holds the car. Unknown (None) is not
+  observed, which keeps the takeoff blocked; a held car (True) blocks it too. Only a clear model lets it run.
+  A Force Stop plan for this frame (an enhanced_stop.StopPlan) adds its forcing and should_stop, which block
+  the takeoff while Force Stop holds or commits to a stop, as in the StarPilot planner."""
+  light = standstill_takeoff_light(sm['modelV2'], sm['carState'])
+  return StopPlan(model_ns=int(sm.logMonoTime['modelV2']), takeoff_light_observed=light is not None,
+                  takeoff_light=bool(light), forcing=bool(getattr(force_stop_plan, 'forcing', False)),
+                  should_stop=bool(getattr(force_stop_plan, 'should_stop', False)))
 
 
 def model_y_gate(cp, sm):
@@ -70,10 +78,9 @@ class OpLeadTakeoff:
 
   def step(self, sm, cp, *, now_ns, drive_id, target, should_stop, faster_takeoffs, v_ego, v_cruise,
            steer_angle, experimental, ceiling, base_cap, mpc_accel, follow_seconds, reset_state,
-           fcw, allow_throttle, curve_offset, solution_status):
+           fcw, allow_throttle, curve_offset, solution_status, force_stop_plan=None):
     """The StarPilot planner's takeoff site (longitudinal_planner.py:755-773). The OP planner has no
-    selected-acceleration or cruise-profile terms and no force stop, so the stop plan is the current
-    model with no light and no forcing."""
+    selected-acceleration or cruise-profile terms and no force stop; the light gate is light_stop_plan."""
     takeoff_max = ceiling if experimental else takeoff_cap(v_ego, base_cap)
     a_total_max = (np.interp(v_ego, TAKEOFF_TOTAL_BP, TAKEOFF_TOTAL_MAX) if faster_takeoffs else
                    np.interp(v_ego, _TOTAL_MAX_BP, _TOTAL_MAX_V))
@@ -81,7 +88,7 @@ class OpLeadTakeoff:
     takeoff_max = min(takeoff_max, math.sqrt(max(a_total_max ** 2 - a_y ** 2, 0.)), max(0., v_cruise - v_ego))
     frame = project_takeoff(
       sm, cp, now_ns=now_ns, drive_id=drive_id,
-      stop_plan=StopPlan(model_ns=int(sm.logMonoTime['modelV2']), takeoff_light_observed=True),
+      stop_plan=light_stop_plan(sm, force_stop_plan),
       acceleration_max=takeoff_max, mpc_accel=mpc_accel, follow_seconds=follow_seconds,
       blocked=bool(reset_state or fcw or not allow_throttle or curve_offset < 0.0 or solution_status != 0))
     return self.lead_takeoff.step(True, frame, target, should_stop)

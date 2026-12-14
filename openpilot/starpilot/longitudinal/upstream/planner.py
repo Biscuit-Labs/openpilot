@@ -142,7 +142,7 @@ class LongitudinalPlanner:
     # PCM cruise speed may be updated a few cycles later, check if initialized
     v_cruise_initialized = sm['carState'].vCruise != V_CRUISE_UNSET
     reset_state = reset_state or not v_cruise_initialized
-    # ---- FORCE STOP PORT 1/4 (alpha, force_stop_port.py): stop_plan is None unless plannerd found the flag file, and
+    # ---- FORCE STOP PORT 1/4 (alpha, force_stop_port.py): stop_plan is None unless Force Stop was on when plannerd started, and
     # then every line of the port below is skipped. Same rejects as the StarPilot planner. ----
     stop = None if stop_plan is None else force_stop_port.accepted(
       stop_plan, model_ns=sm.logMonoTime['modelV2'], reset_state=bool(reset_state), gas=bool(sm['carState'].gasPressed),

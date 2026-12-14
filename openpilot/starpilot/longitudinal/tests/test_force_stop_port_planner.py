@@ -1,7 +1,7 @@
 """The Force Stop port inside the OP planner. Needs the compiled MPC, so it runs on the device or Linux only."""
 import pytest
 
-from openpilot.starpilot.longitudinal.force_stop import StopPlan
+from openpilot.starpilot.longitudinal.enhanced_stop import StopPlan
 from openpilot.starpilot.longitudinal.set_speed_assist.tests.test_planner_hook import CARS, V_EGO, car_params, make_frame
 from openpilot.starpilot.longitudinal.upstream import force_stop_port as port
 from openpilot.starpilot.longitudinal.upstream.mpc import LongitudinalPlanSource

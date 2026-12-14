@@ -13,16 +13,19 @@ def plan(**kw):
   return SimpleNamespace(**base)
 
 
-def test_flag_absent_means_no_port(tmp_path):
+def test_force_stop_setting_switches_the_port(monkeypatch):
+  from openpilot.starpilot import feature_runtime
   cp = SimpleNamespace(openpilotLongitudinalControl=True, carFingerprint='HONDA_ACCORD')
-  assert port.create(None, cp, flag_path=tmp_path / 'absent') is None
-  assert not port.flag_enabled(tmp_path / 'absent')
-  (tmp_path / 'flag').write_text('')
-  assert port.flag_enabled(tmp_path / 'flag')
-  assert port.create(None, cp, icbm_planner=True, flag_path=tmp_path / 'flag') is None
+  setting = {'on': False}
+  monkeypatch.setattr(feature_runtime, 'requested', lambda params, feature, **kw: feature == 'vision_stop' and setting['on'])
+  monkeypatch.setattr(port, 'ForceStopPort', lambda params, cp: 'port')
+  assert port.create(object(), cp) is None            # Force Stop off: stock OP planner
+  setting['on'] = True
+  assert port.create(object(), cp) == 'port'          # Force Stop on
+  assert port.create(None, cp) is None                # no params: off
+  assert port.create(object(), cp, icbm_planner=True) is None
   cp.openpilotLongitudinalControl = False
-  assert port.create(None, cp, flag_path=tmp_path / 'flag') is None
-
+  assert port.create(object(), cp) is None
 
 def test_on_the_profile_asks_the_profile_decel():
   decel, room = 0.65, 77.0

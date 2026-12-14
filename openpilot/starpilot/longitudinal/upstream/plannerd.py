@@ -42,7 +42,7 @@ def main():
   replay = 'REPLAY' in os.environ
   conditional = ConditionalPlannerHost(params) if feature_enabled(params, CP, 'conditional', os.environ) else None
   slc = SavedSlcLifecycle(params, CP, os.environ) if slc_transport_capable(CP, os.environ) else None
-  # FORCE STOP PORT (alpha): None, and the planner stock, unless /data/force_stop_op_planner_enable exists at start.
+  # FORCE STOP PORT (alpha): None, and the planner stock, unless the Force Stop setting is on at start.
   force_stop = force_stop_port.create(params, CP, icbm_planner=icbm_planner)
   cloudlog.info("plannerd force stop port: %s", "on" if force_stop is not None else "off")
   native_inputs = ['carControl', 'carState', 'controlsState', 'vehicleParameters', 'radarState', 'modelV2', 'selfdriveState']

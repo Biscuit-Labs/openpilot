@@ -197,10 +197,12 @@ class BoschABrakeEdge:
     brake_on = BOSCH_A_BRAKE_FORCE_ON
     brake_release = BOSCH_BRAKE_FORCE_RELEASE
     if coast_force is not None:
-      floor_force = BOSCH_A_COAST_BRAKE_ON_FLOOR + wind_force + max(hill_brake, 0.0)
+      # the floor never rises above the stock on threshold (a steep uphill would otherwise put it there and brake earlier than coast
+      # off), and the release never above the stock release
+      floor_force = min(BOSCH_A_COAST_BRAKE_ON_FLOOR + wind_force + max(hill_brake, 0.0), BOSCH_A_BRAKE_FORCE_ON)
       brake_on = max(min(brake_on, coast_force - BOSCH_A_COAST_BRAKE_MARGIN), floor_force)
-      brake_release = max(min(brake_release, coast_force - BOSCH_A_COAST_RELEASE_MARGIN),
-                          brake_on + BOSCH_A_COAST_BRAKE_MARGIN - BOSCH_A_COAST_RELEASE_MARGIN)
+      brake_release = min(max(min(brake_release, coast_force - BOSCH_A_COAST_RELEASE_MARGIN),
+                              brake_on + BOSCH_A_COAST_BRAKE_MARGIN - BOSCH_A_COAST_RELEASE_MARGIN), BOSCH_BRAKE_FORCE_RELEASE)
     if not long_active:
       self.reset()
       return False

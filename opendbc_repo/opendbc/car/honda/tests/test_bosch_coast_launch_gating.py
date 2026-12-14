@@ -183,6 +183,52 @@ def test_a_trusted_plausible_stored_learner_is_ready_without_any_covered_bin():
   assert c.coast_learner.trusted and c._coast_band_ready()  # coverage dropped by the fix: the frozen plausible fit is enough
 
 
+def test_a_trusted_but_implausible_stored_fit_is_not_ready():
+  """Trusted by the sample count, but the stored fit is out of range (negative c2, T(32) above the decel limit): no coast band."""
+  for identity in BOSCH_A:
+    c, _ = make(identity)
+    c.set_coast(True)
+    c.coast_learner.load(0.3773, -1.9342e-4, 1584)
+    c.set_coast(True)  # the decision is frozen here, from the stored fit
+    ln = c.coast_learner
+    assert ln.trusted and not ln.fit_plausible()
+    assert not ln.active and not c._coast_band_ready() and c._coast_decel(20.0) is None
+
+
+def test_stored_samples_below_trust_samples_are_not_ready():
+  for identity in BOSCH_A:
+    c, _ = make(identity)
+    c.set_coast(True)
+    c.coast_learner.load(0.21, 5.6e-05, TRUST_SAMPLES - 1)
+    c.set_coast(True)
+    ln = c.coast_learner
+    assert not ln.trusted
+    assert not ln.active and not c._coast_band_ready() and c._coast_decel(20.0) is None
+    # the boundary: one more stored sample is enough
+    c.coast_learner.load(0.21, 5.6e-05, TRUST_SAMPLES)
+    c.set_coast(True)
+    assert c.coast_learner.trusted and c._coast_band_ready() and c._coast_decel(20.0) is not None
+
+
+def test_trust_reached_mid_drive_opens_the_band_at_the_next_load_or_set_coast():
+  c, _ = make(CAR.HONDA_CRV_5G)
+  c.set_coast(True)
+  c.coast_learner.load(0.21, 5.6e-05, TRUST_SAMPLES - 3)
+  c.set_coast(True)
+  assert not c._coast_band_ready()
+  _drive_coast(c, 2600)  # the learner collects samples with the band held off and becomes trusted mid-drive
+  assert c.coast_learner.trusted and c.coast_learner.fit_plausible()
+  assert not c._coast_band_ready()  # still frozen for this drive
+  # the next set_coast() (the toggle re-read) re-freezes the plausibility decision and opens the band
+  c.set_coast(True)
+  assert c._coast_band_ready() and c._coast_decel(20.0) is not None
+  # and so does the next load() (the next drive) of a stored, trusted fit
+  d, _ = make(CAR.HONDA_CRV_5G)
+  d.set_coast(True)
+  d.coast_learner.load(*c.coast_learner.state())
+  assert d.coast_learner.trusted and d._coast_band_ready()
+
+
 def test_every_car_holds_the_band_until_its_own_learner_is_trusted_no_table_or_seed():
   # Owner decision 2026-12-13 (ports bob-unify-car 99e416cc44): the Civic and the Accord no longer run coast from the first tick.
   for identity in BOSCH_A:

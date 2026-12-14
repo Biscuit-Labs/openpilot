@@ -489,3 +489,35 @@ def test_set_launch_tune_applies_the_preference():
   civic = owner(CAR.HONDA_CIVIC_BOSCH)
   civic.set_launch_tune(True)
   assert not civic.launch_tune_enabled
+
+
+def test_launch_tune_release_after_a_late_brake_drop_uses_the_launch_ramp():
+  # the planner leaves the stopping state on a small negative request, so the brake request drops a few frames
+  # after the stopping state ended: with the launch tune on that release is still a launch (0.5 s gas ramp); with
+  # it off, and for a brake-cycle release while rolling, the 1 s ramp applies as before
+  from opendbc.car.honda.bosch_longitudinal import BOSCH_A_LAUNCH_GAS_RAMP_S, BOSCH_A_RELEASE_GAS_RAMP_S
+
+  def release(launch_tune, speed):
+    controller = owner(launch_tune=launch_tune)
+    controller.brake_onset = None      # isolate the release from the onset relief and the low-speed assist
+    controller.low_speed_brake = None
+    cc, cs = inputs(speed=speed, state="stopping")
+    for _ in range(100):  # 2 s, past the minimum brake hold
+      assert controller.update(cc, cs, -2.0)[3]
+    cc.actuators.longControlState = "pid"
+    for _ in range(3):
+      assert controller.update(cc, cs, -0.04)[3]  # still at or below the release force: the request stays on
+    gas = []
+    for k in range(60):
+      _, g, _, braking = controller.update(cc, cs, 0.1 + 0.03 * k)
+      assert not braking
+      gas.append(g)
+    return controller.brake_edge.ramp_s, gas
+
+  ramp_on, gas_on = release(True, 0.0)
+  ramp_off, gas_off = release(None, 0.0)
+  assert ramp_on == BOSCH_A_LAUNCH_GAS_RAMP_S and ramp_off == BOSCH_A_RELEASE_GAS_RAMP_S
+  assert gas_on[0] == gas_off[0] == 35.0 and gas_on[25] > 2.0 * gas_off[25]
+  assert max(b - a for a, b in zip(gas_on, gas_on[1:], strict=False)) <= 60.0 + 1e-9
+  # rolling at 3 m/s there is no launch window: a brake-cycle release keeps the 1 s ramp with the tune on
+  assert release(True, 3.0)[0] == BOSCH_A_RELEASE_GAS_RAMP_S

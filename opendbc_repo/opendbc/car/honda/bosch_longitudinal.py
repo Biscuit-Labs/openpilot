@@ -324,6 +324,15 @@ class BoschLongitudinal:
     self.gas_alpha = self.gas_alpha_store.last_saved
     self.set_factors(self.learner_start_gas, 1.0)
 
+  def _launch_release_ramp(self):
+    if self.launch_window_open and self.launch_move_s is None and self.brake_edge.release_s == 0.0:
+      # launch tune: a release at a standstill inside the launch window is a launch also when the long-control
+      # state left stopping a few frames before the brake request dropped (the planner starting from a small
+      # negative request): it gets the launch gas ramp, not the 1 s brake-cycle ramp. 2026-12-09: the 5 launches
+      # released that way had 394-848 gas units at first motion against 995-1339 on the launch ramp, and 4 of
+      # them trailed the request by 0.8-1.0 m/s^2.
+      self.brake_edge.ramp_s = BOSCH_A_LAUNCH_GAS_RAMP_S
+
   def set_launch_tune(self, enabled: bool):
     """Apply the saved launch-tune preference; the Bosch-A Accord gate stays in this class."""
     self.launch_tune_enabled = bool(enabled and bosch_a_harness(self.CP) and self.CP.carFingerprint == CAR.HONDA_ACCORD)
@@ -583,6 +592,7 @@ class BoschLongitudinal:
       if self.coast_in or self.coast_active or self.soft_start_s or self.coast_guard_hold_s:
         self._clear_coast_band()
       braking = self.brake_edge.update(gas_pedal_force, stopping, long_active)
+      self._launch_release_ramp()
       self.gas = self.brake_edge.limit_gas(self.gas)
       return braking
     coast_force = None
@@ -591,6 +601,7 @@ class BoschLongitudinal:
       wind_factor = self.civic_learner.windfactor if self.civic_learner is not None else self.bosch_wind_factor
       coast_force = get_honda_bosch_coast_force(v_ego, wind_factor, coast_decel)
     braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, coast_force, wind_force, hill_brake)
+    self._launch_release_ramp()
     self.gas = self.brake_edge.limit_gas(self.gas)
     was_coasting = self.coast_active
     self._update_coast(gas_pedal_force, stopping, long_active, v_ego, driver_pedal, braking, coast_force)

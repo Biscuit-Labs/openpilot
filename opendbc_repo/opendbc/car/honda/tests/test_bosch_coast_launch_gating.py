@@ -3,7 +3,7 @@
 - Coast Before Braking runs only on Bosch-A cars (the brake edge exists only there).
 - Smooth Launch is on for every Bosch-A car with no switch, and is skipped (never stacked) while the Accord launch tune is on.
 - Coast seed: the coast learner collects samples while the coast band is held off, so every Bosch-A car (Civic and Accord
-  included) holds the band off until its own learner is trusted (TRUST_SAMPLES) and has covered a speed bin. No table fallback.
+  included) holds the band off until its own learner is trusted (TRUST_SAMPLES) and plausible at load (frozen for the drive). No table fallback.
 """
 from types import SimpleNamespace
 
@@ -170,15 +170,17 @@ def test_non_civic_car_holds_the_coast_band_until_its_learner_is_trusted():
   assert 0 < c.coast_learner.samples < TRUST_SAMPLES and c.coast_learner.samples > samples
   assert not c._coast_band_ready()
   _drive_coast(c, 2200)
-  assert c.coast_learner.trusted and c.coast_learner.covered_range() is not None
-  assert c._coast_band_ready()
+  # coast-before-braking fix: the plausibility decision is frozen at load()/set_coast(), so a learner that becomes trusted mid-drive
+  # stays off until the next drive's load(); coverage of a speed bin is no longer part of the gate
+  assert c.coast_learner.trusted
+  assert not c._coast_band_ready()
 
 
-def test_a_trusted_stored_learner_still_needs_a_covered_bin_this_drive():
+def test_a_trusted_plausible_stored_learner_is_ready_without_any_covered_bin():
   c, _ = make(CAR.HONDA_CRV_5G)
   c.set_coast(True)
   c.coast_learner.load(0.21, 5.6e-05, TRUST_SAMPLES + 5)
-  assert c.coast_learner.trusted and not c._coast_band_ready()  # stored samples, no bin covered yet this drive
+  assert c.coast_learner.trusted and c._coast_band_ready()  # coverage dropped by the fix: the frozen plausible fit is enough
 
 
 def test_every_car_holds_the_band_until_its_own_learner_is_trusted_no_table_or_seed():
@@ -199,10 +201,8 @@ def test_the_accord_has_no_coast_table_and_no_coast_before_its_learner_is_truste
   c, _ = make(CAR.HONDA_ACCORD)
   c.set_coast(True)
   assert c._coast_decel(20.0) is None and not c._coast_band_ready()
-  # trusted learner with a covered bin: the band runs on the learner's own fit
-  from opendbc.car.honda import bosch_coast_learner as BCL
+  # trusted and plausible at load: the band runs on the learner's own fit
   c.coast_learner.load(0.25, 5.6e-05, TRUST_SAMPLES)
-  c.coast_learner._bins = [BCL.COVER_SAMPLES] * BCL.N_BINS
   assert c._coast_band_ready() and c._coast_decel(20.0) is not None
 
 

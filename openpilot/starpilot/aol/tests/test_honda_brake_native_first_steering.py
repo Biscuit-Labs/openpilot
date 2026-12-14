@@ -35,6 +35,7 @@ class TestHondaBrakeNativeFirstSteering(unittest.TestCase):
 
   # A relay denial withdraws the LAT grant with LONG. Unlike the brake race that is a real authority loss: the
   # ordinary withdrawal is refused (the LAT grant is gone) and the controlsMismatch must survive the driver
-  # steering (override window 100-124, denial read at tick 100, in drive before the reverse window).
+  # steering. The CR-V script is engaged from 21 to the brake at 50: steering 35-49, relay fault at 40, the
+  # mismatch read at 41, and the drive ends there.
   def test_relay_fault_during_steering_override(self):
-    self.run_crv(fault='relay', relay_tick=100, override=True, override_window=(100, 125), mismatch_tick=101)
+    self.run_crv(fault='relay', relay_tick=40, override=True, override_window=(35, 50), mismatch_tick=41)

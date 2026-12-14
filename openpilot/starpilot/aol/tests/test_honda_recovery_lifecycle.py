@@ -627,6 +627,8 @@ class TestHondaCurrentCaller(unittest.TestCase):
             # ordinary withdrawal, even while the driver steers.
             self.assertIn('controlsMismatch', row['events'], row)
             self.assertEqual(row['fault_reason'], 'critical', row)
+            if fault == 'relay' and relay_tick < 50:
+              break  # an early relay fault ends this drive: the later fixed-tick checks assume the brake/reverse script
           if pedal_tick is not None and tick == pedal_tick:
             self.assertIn('pedalPressed', row['events'], row)
           if (brake_race or arm_only) and 45 <= tick <= 75:

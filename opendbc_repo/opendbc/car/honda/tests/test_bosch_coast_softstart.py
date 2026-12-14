@@ -130,8 +130,9 @@ def test_soft_start_is_skipped_while_stopping_and_below_the_coast_speed():
   controller.update(cc, cs, COAST_ACCEL)
   cc, cs = frame(state="stopping")
   accel, _, _, braking = controller.update(cc, cs, -0.5)
-  # no ramp runs; the stopping state's own decel-rate limit (BOSCH_STOPPING_DECEL_RATE) still applies, so not the full -0.5
-  assert braking and controller.soft_start_s == 0.0 and accel < COAST_ACCEL
+  # no soft start; the only limit is the stopping fall-rate limit (0.1 m/s^2 per s) from the last applied accel
+  assert braking and controller.soft_start_s == 0.0
+  assert accel == pytest.approx(COAST_ACCEL - BL.BOSCH_STOPPING_DECEL_RATE * 2 * BL.DT_CTRL)
   controller = make()
   cc, cs = frame(v=6.0)
   controller.update(cc, cs, COAST_ACCEL)

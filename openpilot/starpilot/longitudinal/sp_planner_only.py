@@ -42,10 +42,16 @@ def starpilot_planner_selected(params) -> bool:
   return read_selection(params).starpilot
 
 
-def sp_planner_notes(rows, starpilot_selected: bool):
+def sp_planner_notes(rows, starpilot_selected):
   """Snapshot post-pass: grey out StarPilot-only rows and note the partial one
   while the upstream planner is selected. Idempotent; a no-op with the
-  StarPilot planner. Saved values and sources are never changed."""
+  StarPilot planner. Saved values and sources are never changed.
+  starpilot_selected is a bool or a zero-argument callable; the callable is only
+  called when a row is affected, so other pages read no extra params."""
+  if not any(row.key in SP_ONLY_KEYS or row.key in SP_PARTIAL_KEYS for row in rows):
+    return rows
+  if callable(starpilot_selected):
+    starpilot_selected = starpilot_selected()
   if starpilot_selected:
     return rows
   result = []

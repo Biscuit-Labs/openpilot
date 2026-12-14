@@ -81,7 +81,7 @@ class SoundsOwner:
     defaults = dict.fromkeys(SPECS, 'Auto')
     defaults['SoundPack'] = PACK_LABELS.get(DEFAULT_PACK, DEFAULT_PACK)
     rows = tuple(replace(row, default_value=defaults[row.key]) if row.key in defaults else row for row in rows)
-    rows = tuple(sp_planner_notes(rows, starpilot_planner_selected(self.params)))
+    rows = tuple(sp_planner_notes(rows, lambda: starpilot_planner_selected(self.params)))
     return FeatureSettingsState(page="sounds", title="Sounds & Alerts",
                                 subtitle="Installed sound packs and alert levels; Auto follows ambient sound.",
                                 rows=tuple(rows), parked=parked)

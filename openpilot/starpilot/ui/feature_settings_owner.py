@@ -1574,7 +1574,7 @@ class FeatureSettingsOwner:
         if page == FeaturePage.LANE_CHANGE else
         "Adjust these preferences for your vehicle."
     )
-    rows = sp_planner_notes(rows, starpilot_planner_selected(self.params))
+    rows = sp_planner_notes(rows, lambda: starpilot_planner_selected(self.params))
     return FeatureSettingsState(page, title, subtitle, tuple(self._with_default(row) for row in rows), parked, level=level)
 
   def apply(self, request: FeatureSettingsRequest, *, reset_default: bool = False) -> bool:

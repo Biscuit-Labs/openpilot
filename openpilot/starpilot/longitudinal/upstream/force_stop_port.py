@@ -1,19 +1,17 @@
-"""Force Stop for the OP ("upstream") planner. Alpha, off unless the flag file below exists.
+"""Force Stop for the OP ("upstream") planner. Alpha, on when the Force Stop setting (ForceStops) is on.
 
 The StarPilot planner consumes Force Stop's StopPlan through its cruise ceiling and its own MPC. The OP planner has
 neither hook, so here the committed stop is one more acceleration candidate in the planner's min(): it rides Force
 Stop's own speed profile (0.65 m/s^2 to the handoff point, the steeper latched decel when the stop is seen late) and
 hands over to should_stop exactly where the StarPilot planner does. Detection, commit, hold, release and the driver
-overrides are ForceStopRuntime's, unchanged.
+overrides are EnhancedStopRuntime's, unchanged.
 
-Switches: the existing ForceStops setting (read by ForceStopRuntime) AND the flag file, read once when plannerd
-starts. Without the flag file nothing in this module runs and the OP planner is unchanged.
+Switch: the existing on-screen Force Stop setting (ForceStops, with SafeMode off: feature_runtime 'vision_stop'), read
+once when plannerd starts, so a change applies from the next start. With it off nothing in this module runs and the OP
+planner is unchanged.
 """
 
 import math
-from pathlib import Path
-
-FLAG = Path('/data/force_stop_op_planner_enable')
 SERVICES = ('deviceState', 'starpilotCarState', 'slcVisionObservation')  # optional inputs: never gate planning
 
 MIN_ACCEL = -2.5     # the candidate never asks for more (Force Stop's own ENTRY_MAX_DECEL); a later stop is the driver's
@@ -23,13 +21,6 @@ MIN_ROOM_M = 0.5
 END_TIME_S = 1.0     # never plan to be stopped in under 2 x this: the last metres ease off instead of grabbing
 RESUME_ACCEL = 0.2   # as the StarPilot planner: the e2e floor after the driver's resume, below 2 m/s, no lead
 FT = 0.3048
-
-
-def flag_enabled(path: Path | None = None) -> bool:
-  try:
-    return (path if path is not None else FLAG).is_file()
-  except OSError:
-    return False
 
 
 def stop_accel(speed: float, ceiling: float, room: float, prev_accel: float, dt: float) -> float | None:
@@ -78,11 +69,11 @@ class ForceStopPort:
 
   def __init__(self, params, cp):
     import openpilot.cereal.messaging as messaging
-    from openpilot.starpilot.longitudinal.force_stop import vehicle_tune
-    from openpilot.starpilot.longitudinal.force_stop_runtime import ForceStopRuntime
+    from openpilot.starpilot.longitudinal.enhanced_stop import vehicle_tune
+    from openpilot.starpilot.longitudinal.enhanced_stop_runtime import EnhancedStopRuntime
     self.messaging = messaging
     self.cp = cp
-    self.owner = ForceStopRuntime(params)
+    self.owner = EnhancedStopRuntime(params)
     self.tune = vehicle_tune(str(cp.carFingerprint))
     self.resume_sock = messaging.sub_sock('carState', conflate=False)
     self.was_forcing = False
@@ -119,10 +110,11 @@ class ForceStopPort:
     return plan, room
 
 
-def create(params, cp, *, icbm_planner: bool = False, flag_path: Path | None = None):
-  """A ForceStopPort when the flag file is present on an openpilot-longitudinal car, else None (stock OP planner)."""
+def create(params, cp, *, icbm_planner: bool = False):
+  """A ForceStopPort when Force Stop is on for an openpilot-longitudinal car, else None (stock OP planner)."""
   try:
-    if icbm_planner or not cp.openpilotLongitudinalControl or not flag_enabled(flag_path):
+    from openpilot.starpilot import feature_runtime
+    if icbm_planner or not cp.openpilotLongitudinalControl or params is None or not feature_runtime.requested(params, 'vision_stop'):
       return None
     return ForceStopPort(params, cp)
   except Exception:

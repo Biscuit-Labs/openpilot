@@ -36,7 +36,7 @@ from openpilot.starpilot.drive_state.evidence import PhysicalSource
 from openpilot.starpilot.drive_state.control import DriveStateControl, LABELS
 from openpilot.starpilot.storage import starpilot_storage_root
 from openpilot.starpilot.ui.feature_settings_owner import (AGGRESSIVE_COOLING_DESCRIPTION, AGGRESSIVE_COOLING_KEY, FeatureSettingsOwner,
-                                                           cooling_available)
+                                                           cooling_available, large_hub)
 from openpilot.starpilot.ui.conditional_feature import confirmation_question as conditional_question
 from openpilot.starpilot.ui.appearance_owner import AppearanceOwner
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
@@ -777,6 +777,8 @@ class StarShellSession(TeslaSpeedActions):
     if self.profile == Profile.LARGE and state.page == FeaturePage.VEHICLE:
       state = replace(state, rows=self._vehicle_selector().rows() + state.rows,
                       subtitle="Vehicle selection applies at the next startup.")
+    if self.profile == Profile.LARGE:
+      state = large_hub(state)
     if getattr(self, "_aol_save", None) is not None:
       state = replace(state, rows=tuple(replace(row, available=False, reason="Saving AOL preference…")
                                         if row.key == "AlwaysOnLateral" else row for row in state.rows))

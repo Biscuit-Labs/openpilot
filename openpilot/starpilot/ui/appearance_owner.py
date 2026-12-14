@@ -42,21 +42,23 @@ class AppearanceOwner:
 
   def snapshot(self, profile: Profile, *, include_large: bool = False) -> FeatureSettingsState:
     parked = self.parked()
-    compact_only = ("StockConfidenceBallWidget", "DriverCamera")
-    keys = tuple(key for key in DEFAULTS if key not in compact_only and key in LABELS) if profile == Profile.LARGE else \
+    # DriverCamera is obeyed by both layouts, so both menus offer it, right after Camera View.
+    compact_only = ("StockConfidenceBallWidget",)
+    large = ("DriverCamera", *(key for key in DEFAULTS if key not in (*compact_only, "DriverCamera") and key in LABELS))
+    keys = large if profile == Profile.LARGE else \
       ("DriverCamera", "StockConfidenceBallWidget", "HidePersonalityAlerts", "ShowBrakeStatus",
        "HideLeadMarker", "LeadInfo", "SignalMetrics", "BlindSpotMetrics")
     if profile == Profile.COMPACT and include_large:
       keys = ("DeveloperSidebar", *keys)
     rows = []
-    if profile == Profile.COMPACT:
-      saved_camera = read_camera_view(self.params)
-      camera_valid = saved_camera.value is not None and saved_camera.readable
-      rows.append(FeatureRow("CameraView", "Camera View",
-                             CAMERA_LABELS[saved_camera.value] if camera_valid else "Invalid saved choice",
-                             source=saved_camera.raw, choices=CAMERA_LABELS, available=parked and saved_camera.readable,
-                             reason="" if camera_valid else "Saved choice cannot be read" if not saved_camera.readable else "Choose Standard to repair",
-                             repair_value="Standard" if saved_camera.readable and not camera_valid else ""))
+    # Both layouts obey the saved camera choice, so both menus offer it.
+    saved_camera = read_camera_view(self.params)
+    camera_valid = saved_camera.value is not None and saved_camera.readable
+    rows.append(FeatureRow("CameraView", "Camera View",
+                           CAMERA_LABELS[saved_camera.value] if camera_valid else "Invalid saved choice",
+                           source=saved_camera.raw, choices=CAMERA_LABELS, available=parked and saved_camera.readable,
+                           reason="" if camera_valid else "Saved choice cannot be read" if not saved_camera.readable else "Choose Standard to repair",
+                           repair_value="Standard" if saved_camera.readable and not camera_valid else ""))
     for key in keys:
       if key == "ShowBrakeStatus":
         saved, pedals = read_visibility(self.params, key), read_visibility(self.params, "PedalsOnUI")

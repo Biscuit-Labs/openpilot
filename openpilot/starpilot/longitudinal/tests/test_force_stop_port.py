@@ -53,7 +53,7 @@ def test_above_the_profile_asks_more_but_never_below_the_floor():
   above = accel(12.0, 10.0, 77.0, -3.0, DT)
   assert above < on
   assert accel(20.0, 2.0, 1.0, -3.0, DT) == port.MIN_ACCEL
-  assert math.isclose(accel(1.0, 0.6, 0.2, -3.0, DT), -0.5)  # last metres: eases off, no grab
+  assert math.isclose(accel(1.0, 0.6, 0.2, -3.0, DT), -0.5)  # last meters: eases off, no grab
   assert accel(20.0, 2.0, -5.0, -3.0, DT) == port.MIN_ACCEL
 
 

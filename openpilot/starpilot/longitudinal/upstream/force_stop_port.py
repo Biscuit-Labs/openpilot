@@ -18,7 +18,7 @@ MIN_ACCEL = -2.5     # the candidate never asks for more (Force Stop's own ENTRY
 ONSET_JERK = 1.5     # m/s^3, how fast the candidate may build braking
 BLEND_MPS = 1.0      # braking fades in over this speed band under the profile
 MIN_ROOM_M = 0.5
-END_TIME_S = 1.0     # never plan to be stopped in under 2 x this: the last metres ease off instead of grabbing
+END_TIME_S = 1.0     # never plan to be stopped in under 2 x this: the last meters ease off instead of grabbing
 RESUME_ACCEL = 0.2   # as the StarPilot planner: the e2e floor after the driver's resume, below 2 m/s, no lead
 FT = 0.3048
 
@@ -26,7 +26,7 @@ FT = 0.3048
 def stop_accel(speed: float, ceiling: float, room: float, prev_accel: float, dt: float) -> float | None:
   """Acceleration that follows Force Stop's speed profile, or None when the inputs are unusable.
 
-  speed: vEgo. ceiling: StopPlan.speed_ceiling_mps, the profile speed at this distance. room: metres left to the
+  speed: vEgo. ceiling: StopPlan.speed_ceiling_mps, the profile speed at this distance. room: meters left to the
   handoff point. prev_accel: the planner's output last frame.
   At the profile (speed == ceiling) the constant decel that reaches the handoff point from here is the profile's own
   decel; above it, proportionally more, so a late or lagging car still makes the point. More than BLEND_MPS under the
@@ -34,7 +34,7 @@ def stop_accel(speed: float, ceiling: float, room: float, prev_accel: float, dt:
   """
   if not all(math.isfinite(x) for x in (speed, ceiling, room, prev_accel, dt)) or speed < 0 or ceiling < 0 or dt <= 0:
     return None
-  # The stop point is a model estimate good to a few metres; chasing it exactly over the last metres only makes the
+  # The stop point is a model estimate good to a few meters; chasing it exactly over the last meters only makes the
   # brake grab, so the room is never taken as less than END_TIME_S of travel (should_stop then finishes the stop).
   need = -speed ** 2 / (2 * max(room, MIN_ROOM_M, speed * END_TIME_S))
   weight = min(1.0, max(0.0, (speed - (ceiling - BLEND_MPS)) / BLEND_MPS))

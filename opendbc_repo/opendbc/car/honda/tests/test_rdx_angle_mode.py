@@ -442,3 +442,51 @@ def test_torque_mode_ignores_the_latch():
   car = CarryCar(rdx(TORQUE_FW, angle=False), v=4.0)
   f = run_status(car, PRESS_1207)
   assert all(f[50:55]) and not any(f[55:])
+
+
+class StatusCar(Car):
+  """A 0x6A2 angle car that also sends 0x18F, so carState sees the EPS status and the press."""
+  def __init__(self, *args, **kwargs):
+    self.status, self.torque = 0, 0.0
+    super().__init__(*args, **kwargs)
+
+  def step(self, lat, desired, pressed=False, torque=0.0):
+    self.torque = float(torque) if pressed else 0.0
+    return super().step(lat, desired, pressed=pressed, torque=torque)
+
+  def frames(self):
+    s18f = self.packer.make_can_msg("STEER_STATUS", self.bus.pt, {"STEER_TORQUE_SENSOR": self.torque, "STEER_STATUS": self.status})
+    return super().frames() + [(s18f[0], s18f[1], s18f[2])]
+
+
+def angle_car(candidate, fw):
+  cp = params(candidate, [eps(fw)])
+  cp.carFw = [eps(fw)]
+  ci = CarInterface(cam.apply_angle_mode(cp, True))
+  assert ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE
+  return ci
+
+
+# a long hard press on the Pilot A070 (12-13) and the Civic (12-11): status 2 the whole press, then a 10-60 ms status 4 blip
+# at its end, then NORMAL with the hands still on, then the release
+LONG_PRESS = [(50, 0, False), (150, 2, True), (6, 4, True), (20, 0, True), (100, 0, False)]
+OTHER_ANGLE_CARS = [(CAR.HONDA_PILOT, b'39990+TG7+A070\x00\x00'), (CAR.HONDA_CIVIC_BOSCH, b'39990+TGG+A120\x00\x00')]
+
+
+@pytest.mark.parametrize("candidate,fw", OTHER_ANGLE_CARS)
+def test_other_angle_cars_fault_only_while_the_latch_is_on(candidate, fw):
+  car = StatusCar(angle_car(candidate, fw), v=20.0)
+  f = run_status(car, LONG_PRESS)
+  assert not any(f[5:50])
+  assert all(f[50:206])                     # status 2 and the status 4 blip
+  assert not any(f[206:])                   # NORMAL: no fault, hands on or off, so no alert at the release
+
+
+@pytest.mark.parametrize("candidate,fw", OTHER_ANGLE_CARS)
+def test_other_angle_cars_have_no_lockout_hold(candidate, fw):
+  assert angle_car(candidate, fw).CS.override_lockout_hold is None
+
+
+@pytest.mark.parametrize("candidate", [CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR])
+def test_rdx_keeps_the_lockout_hold(candidate):
+  assert rdx(candidate=candidate).CS.override_lockout_hold is not None

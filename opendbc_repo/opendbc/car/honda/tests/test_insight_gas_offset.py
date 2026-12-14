@@ -94,3 +94,34 @@ def test_offset_on_keeps_inactive_sentinel_and_precedence():
   out = hondacan.create_acc_commands(CANPacker("honda_insight_ex_2019_can_generated"), can, True, True, 0.5, 100, 0, cp,
                                      gas_force=300., braking=False, coast_hold=True, use_offset=True)
   assert word([c for c in out if c[0] == 0x1DF][0][1]) == -30000
+
+
+AOL_PAIR = int(HondaSafetyFlags.CLASSIC_LONG_AOL | HondaSafetyFlags.AOL_BOSCH_LONG)  # 0x820
+
+
+@pytest.mark.parametrize("base", [int(HondaSafetyFlags.BOSCH_LONG), int(ANGLE_WORD)])
+def test_offset_stays_on_with_exactly_the_aol_pair(base):
+  assert insight_gas_offset_enabled(make_cp(SM.hondaInsightGasOffset, base | AOL_PAIR))
+
+
+@pytest.mark.parametrize("extra", [0x20, 0x800, 0x400, 0x20 | 0x400])
+def test_offset_is_off_for_any_other_aol_bits(extra):
+  for base in (int(HondaSafetyFlags.BOSCH_LONG), int(ANGLE_WORD)):
+    assert not insight_gas_offset_enabled(make_cp(SM.hondaInsightGasOffset, base | extra))
+
+
+def test_aol_marked_insight_with_offset_is_qualified_by_stock_aol():
+  from opendbc.car.honda import stock_aol
+  cp = make_cp(SM.hondaInsightGasOffset, HondaSafetyFlags.BOSCH_LONG | AOL_PAIR, alternativeExperience=32,
+               transmissionType=structs.CarParams.TransmissionType.automatic)
+  assert insight_gas_offset_enabled(cp)
+  assert stock_aol.qualified(cp, marked_only=True)
+
+
+def test_non_insight_on_the_offset_model_is_not_aol_qualified():
+  from opendbc.car.honda import stock_aol
+  for car in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_ACCORD, CAR.HONDA_CRV_5G):
+    cp = make_cp(SM.hondaInsightGasOffset, HondaSafetyFlags.BOSCH_LONG | AOL_PAIR, car=car, alternativeExperience=32,
+                 transmissionType=structs.CarParams.TransmissionType.automatic)
+    assert not stock_aol.qualified(cp, marked_only=True)
+    assert not stock_aol.qualified(cp)

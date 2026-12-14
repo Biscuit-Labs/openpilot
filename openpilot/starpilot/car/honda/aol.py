@@ -32,7 +32,9 @@ def qualified_honda(CP) -> bool:
           bool(CP.openpilotLongitudinalControl) and not bool(CP.pcmCruise) and
           not bool(CP.notCar) and not bool(CP.passive) and not bool(CP.dashcamOnly) and
           len(CP.safetyConfigs) == 1 and
-          CP.safetyConfigs[0].safetyModel == car.CarParams.SafetyModel.hondaBosch and
+          (CP.safetyConfigs[0].safetyModel == car.CarParams.SafetyModel.hondaBosch or
+           (CP.safetyConfigs[0].safetyModel == car.CarParams.SafetyModel.hondaInsightGasOffset and
+            CP.carFingerprint == CAR.HONDA_INSIGHT)) and
           int(CP.safetyConfigs[0].safetyParam) in (_AOL_SAFETY_PARAMS | {131, 163}))
 
 
@@ -71,7 +73,8 @@ def native_profile_supported(model: int, param: int) -> bool:
   # Bosch angle car was refused here, pandad never published aolSafetyWire, and Set raised commIssue). A Nidec angle-profile
   # car carries its profile in bits 15:13 too (12-01: the Fit, 4 | 4096 | 7 << 13 = 61444): masking only the angle bit
   # refused pandad's receipt, AOL went critical and selfdrived raised controlsMismatch (Biscuit-Labs#149).
-  return ((model == int(car.CarParams.SafetyModel.hondaBosch) and (param & ~angle_param_mask(param)) in BOSCH_WORDS | {34, 35, 163}) or
+  bosch_models = (int(car.CarParams.SafetyModel.hondaBosch), int(car.CarParams.SafetyModel.hondaInsightGasOffset))
+  return ((model in bosch_models and (param & ~angle_param_mask(param)) in BOSCH_WORDS | {34, 35, 163}) or
           (model == int(car.CarParams.SafetyModel.hondaNidec) and (param & ~angle_param_mask(param)) in NIDEC_WORDS))
 
 

@@ -62,6 +62,7 @@ _UNSUPPORTED = int(HondaFlags.BOSCH_ALT_RADAR)
 _FIXED = structs.CarParams.FingerprintSource.fixed
 _TRANSMISSIONS = (structs.CarParams.TransmissionType.automatic, structs.CarParams.TransmissionType.cvt)
 _HONDA_NIDEC, _HONDA_BOSCH = structs.CarParams.SafetyModel.hondaNidec, structs.CarParams.SafetyModel.hondaBosch
+_HONDA_INSIGHT_GAS_OFFSET = structs.CarParams.SafetyModel.hondaInsightGasOffset
 
 
 def _bosch_param(cp, flags, param, expected) -> bool:
@@ -148,8 +149,11 @@ def qualified(cp, *, marked_only=False):
         expected |= int(HondaSafetyFlags.RDX_HIGH_GAS)
       if cp.alternativeExperience == 32:
         expected |= int(HondaSafetyFlags.CLASSIC_LONG_AOL | HondaSafetyFlags.AOL_BOSCH_LONG)
+    # the opt-in gas-offset model is the same classic-Bosch word; only the Insight may run it
+    model_ok = (safety.safetyModel == _HONDA_BOSCH or
+                (safety.safetyModel == _HONDA_INSIGHT_GAS_OFFSET and cp.carFingerprint == CAR.HONDA_INSIGHT))
     return (bool(cp.pcmCruise) == (not cp.openpilotLongitudinalControl) and
-            safety.safetyModel == _HONDA_BOSCH and _bosch_param(cp, flags, safety.safetyParam, expected))
+            model_ok and _bosch_param(cp, flags, safety.safetyParam, expected))
   if fingerprint in RADARLESS and flags & _BOSCH_RADARLESS:
     expected = 8 | int(bool(flags & _BOSCH_ALT_BRAKE)) | (2 if cp.openpilotLongitudinalControl else 0)
     return (bool(cp.pcmCruise) == (not cp.openpilotLongitudinalControl) and

@@ -143,3 +143,60 @@ def test_offset_off_uses_the_legacy_keys_exactly_as_before(tmp_path):
   BoschLearningParams(p, o, meta_path=str(tmp_path / "m.json"))
   assert (o.bosch_gas_factor, o.bosch_wind_factor) == (1.3, 0.9)
   assert p.puts == []
+
+
+AOL_PAIR = 0x820
+
+
+def _aol_applied(cp):
+  """Mirror card.py: the AOL policy ORs its safety word and alternativeExperience into safetyConfigs[0]."""
+  from openpilot.starpilot.car.honda import aol
+  policy = aol.policy_for(cp)
+  assert policy.intent_supported
+  cp.safetyConfigs[0].safetyParam |= policy.safety_param_addition
+  cp.alternativeExperience |= policy.alternative_experience_addition
+  return cp, policy
+
+
+def test_offset_and_aol_are_both_on_after_prepare_and_the_aol_addition():
+  from opendbc.car.honda import stock_aol
+  from openpilot.starpilot.car.honda import aol
+  cp = startup.prepare(insight(), Params())
+  assert cp.safetyConfigs[0].safetyModel == SM.hondaInsightGasOffset
+  before = cp.safetyConfigs[0].safetyParam
+  cp, policy = _aol_applied(cp)
+  assert policy.safety_param_addition == AOL_PAIR and cp.safetyConfigs[0].safetyParam == before | AOL_PAIR
+  assert cp.safetyConfigs[0].safetyModel == SM.hondaInsightGasOffset
+  assert insight_gas_offset_enabled(cp)
+  assert stock_aol.qualified(cp, marked_only=True)
+  assert aol.policy_for(cp).intent_supported
+  assert aol.native_profile_supported(int(SM.hondaInsightGasOffset), int(cp.safetyConfigs[0].safetyParam))
+  assert aol.native_accepts_cp(cp, int(SM.hondaInsightGasOffset), int(cp.safetyConfigs[0].safetyParam))
+
+
+@pytest.mark.parametrize("word", [0x822, 0x3822])
+def test_native_profile_accepts_the_offset_model_aol_words(word):
+  from openpilot.starpilot.car.honda import aol
+  assert aol.native_profile_supported(int(SM.hondaInsightGasOffset), word)
+
+
+def test_native_profile_still_refuses_unrelated_models():
+  from openpilot.starpilot.car.honda import aol
+  assert not aol.native_profile_supported(int(SM.silent), 0x822)
+
+
+def test_non_insight_on_the_offset_model_is_not_qualified():
+  from opendbc.car.honda import stock_aol
+  from openpilot.starpilot.car.honda import aol
+  cp = car(CAR.HONDA_CIVIC_BOSCH)
+  cp.safetyConfigs[0].safetyModel = SM.hondaInsightGasOffset
+  cp.safetyConfigs[0].safetyParam |= AOL_PAIR
+  cp.alternativeExperience |= 32
+  assert not stock_aol.qualified(cp, marked_only=True) and not stock_aol.qualified(cp)
+  assert not aol.qualified_honda(cp)
+
+
+def test_unmarked_aol_word_0x22_leaves_the_offset_off():
+  cp = startup.prepare(insight(), Params())
+  cp.safetyConfigs[0].safetyParam |= 0x20
+  assert not insight_gas_offset_enabled(cp)

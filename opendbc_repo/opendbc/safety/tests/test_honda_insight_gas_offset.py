@@ -211,3 +211,27 @@ def test_xcp_response_frames_identical_across_models(model, param):
       out.append((bool(p.safety.safety_rx_hook(pkt)), p.safety.safety_fwd_hook(1, XCP_RESP_ADDR), p.safety.safety_fwd_hook(0, XCP_RESP_ADDR)))
     return out
   assert observe(model) == observe(BOSCH)
+
+
+# The AOL pair (CLASSIC_LONG_AOL | AOL_BOSCH_LONG) is added by card.py to an Insight that runs the offset model.
+AOL_PAIR = 0x820
+
+
+@pytest.mark.parametrize("param", [LONG | AOL_PAIR, ANGLE_PROFILE | AOL_PAIR])
+def test_exact_aol_pair_keeps_the_signed_range(param):
+  p = InsightPolicy(param)
+  assert p.safety.get_current_safety_mode() == OFFSET_MODEL
+  p.engage()
+  for raw_gas in (-128, -64, -1):
+    assert p.tx(raw_gas)
+  assert not p.tx(-129)
+
+
+@pytest.mark.parametrize("param", [0x22, 0x802, 0x3022])
+def test_partial_aol_bits_never_offset(param):
+  p = InsightPolicy(param)
+  try:
+    p.engage()
+  except AssertionError:
+    pass
+  assert not p.tx(-1)

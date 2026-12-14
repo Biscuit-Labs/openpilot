@@ -1254,11 +1254,15 @@ const safety_hooks honda_bosch_hooks = {
 };
 
 // hondaInsightGasOffset (ALLOW_DEBUG firmware only): exactly the Insight Bosch-long words, torque (0x2) and angle
-// profile 1 (0x3002). Every other word runs as plain hondaBosch with the offset off, so it can only ever accept less.
+// profile 1 (0x3002), optionally with the AOL pair 0x820 (CLASSIC_LONG_AOL | AOL_BOSCH_LONG) added together or not at
+// all (0x822, 0x3822). Every other word, including a single AOL bit, runs as plain hondaBosch with the offset off, so it
+// can only ever accept less.
 static safety_config honda_insight_gas_offset_init(uint16_t param_raw) {
   safety_config ret = honda_bosch_init(param_raw);
 #ifdef ALLOW_DEBUG
-  honda_insight_gas_offset = (param_raw == 0x2U) || (param_raw == 0x3002U);
+  const uint16_t aol = param_raw & 0x820U;
+  const uint16_t base = param_raw & ~0x820U;
+  honda_insight_gas_offset = ((aol == 0U) || (aol == 0x820U)) && ((base == 0x2U) || (base == 0x3002U));
 #endif
   return ret;
 }

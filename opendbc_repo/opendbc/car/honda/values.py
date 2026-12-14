@@ -182,8 +182,11 @@ def _insight_gas_offset_profile(CP, model) -> bool:
     return False
   cfg = CP.safetyConfigs[0]
   # The Insight ATM geometry is profile 1 (bit 13); torque and angle steering are both supported.
-  return cfg.safetyModel == model and cfg.safetyParam in (HondaSafetyFlags.BOSCH_LONG,
-                                                          HondaSafetyFlags.BOSCH_LONG | HondaSafetyFlags.ANGLE | (1 << 13))
+  # AOL adds exactly CLASSIC_LONG_AOL | AOL_BOSCH_LONG (0x820) after the switch; any other AOL bits leave the offset off.
+  aol_pair = int(HondaSafetyFlags.CLASSIC_LONG_AOL | HondaSafetyFlags.AOL_BOSCH_LONG)
+  aol, base = cfg.safetyParam & aol_pair, cfg.safetyParam & ~aol_pair
+  return cfg.safetyModel == model and aol in (0, aol_pair) and base in (HondaSafetyFlags.BOSCH_LONG,
+                                                                         HondaSafetyFlags.BOSCH_LONG | HondaSafetyFlags.ANGLE | (1 << 13))
 
 
 def insight_gas_offset_eligible(CP) -> bool:

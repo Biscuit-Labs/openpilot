@@ -7,20 +7,36 @@ from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.ui.feature_settings_state import FeatureRow
 
 
+# Validated on one car only (a 10th-gen Accord): the comma's Vehicle panel offers both rows there, and the Alpha lead policy
+# is offered on no other car. Galaxy keeps XCP Radar Assist on every supported Bosch-A Honda.
+VALIDATED_FINGERPRINTS = frozenset({"HONDA_ACCORD"})
+
+
 class HondaXcpRadarFeature:
   def __init__(self, owner, *, galaxy: Callable[[], bool]):
     self.owner = owner
     self.galaxy = galaxy
 
+  def _validated(self) -> bool:
+    cp = self.owner.vehicle_params()
+    return str(getattr(cp, "carFingerprint", "")) in VALIDATED_FINGERPRINTS
+
   def capability(self):
-    return capability(self.owner.vehicle_params(), self.owner.params) if self.galaxy() else None
+    if not (self.galaxy() or self._validated()):
+      return None
+    return capability(self.owner.vehicle_params(), self.owner.params)
+
+  def _keys(self):
+    rows = ((KEY, LABEL, REASON),)
+    if self._validated():
+      rows += ((LEAD_POLICY_KEY, LEAD_POLICY_LABEL, LEAD_POLICY_REASON),)
+    return rows
 
   def rows(self):
     binding = self.capability()
     if binding is None:
       return ()
-    return tuple(self._row(key, label, reason, binding) for key, label, reason in
-                 ((KEY, LABEL, REASON), (LEAD_POLICY_KEY, LEAD_POLICY_LABEL, LEAD_POLICY_REASON)))
+    return tuple(self._row(key, label, reason, binding) for key, label, reason in self._keys())
 
   def _row(self, key, label, reason, binding):
     raw, readable = read_saved(self.owner.params, key, 8)
@@ -42,7 +58,7 @@ class HondaXcpRadarFeature:
 
   def apply(self, request):
     if (
-      request.key not in (KEY, LEAD_POLICY_KEY)
+      request.key not in tuple(key for key, _, _ in self._keys())
       or request.value not in ("Off", "On")
       or request.expected not in (None, b"0", b"1")
       or request.dependencies

@@ -19,6 +19,10 @@ def _civic_cp():
   return HondaInterface.get_params(HondaCAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False)
 
 
+def _accord_cp():
+  return HondaInterface.get_params(HondaCAR.HONDA_ACCORD, gen_empty_fingerprint(), [], True, False, False)
+
+
 def test_capability_supported_and_unsupported(tmp_path):
   params = Params(str(tmp_path))
   cp = _civic_cp()
@@ -42,7 +46,7 @@ def _owner(params, cp, galaxy=True):
 
 def test_rows_and_apply(tmp_path):
   params = Params(str(tmp_path))
-  cp = _civic_cp()
+  cp = _accord_cp()
   owner = _owner(params, cp)
   feature = HondaXcpDaemonFeature(owner, galaxy=lambda: True)
   row, policy = feature.rows()
@@ -76,8 +80,12 @@ def test_rows_and_apply(tmp_path):
   assert feature.apply(request("Off", key=LEAD_POLICY_KEY, expected=b"1"))
   assert lead_policy_enabled(params) is False
 
-  # Hidden when not galaxy, and on an unsupported car.
-  assert HondaXcpDaemonFeature(owner, galaxy=lambda: False).rows() == ()
+  # The comma's own panel offers both rows on the validated Accord only; Galaxy offers the assist alone on other supported cars.
+  assert [r.key for r in HondaXcpDaemonFeature(owner, galaxy=lambda: False).rows()] == [KEY, LEAD_POLICY_KEY]
+  civic = _owner(params, _civic_cp())
+  assert HondaXcpDaemonFeature(civic, galaxy=lambda: False).rows() == ()
+  assert [r.key for r in HondaXcpDaemonFeature(civic, galaxy=lambda: True).rows()] == [KEY]
+  assert not HondaXcpDaemonFeature(civic, galaxy=lambda: True).apply(request("On", key=LEAD_POLICY_KEY))
   toyota = SimpleNamespace(brand="toyota", carFingerprint="TOYOTA_RAV4_TSS2_2023", radarUnavailable=False,
                            notCar=False, passive=False, dashcamOnly=False)
   assert HondaXcpDaemonFeature(_owner(params, toyota), galaxy=lambda: True).rows() == ()

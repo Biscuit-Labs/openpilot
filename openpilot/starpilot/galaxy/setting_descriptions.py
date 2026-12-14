@@ -31,8 +31,8 @@ DESCRIPTIONS = {
   'IsRhdDetected': 'Sets the initial steering-wheel side used by driver monitoring. Applies next drive; automatic side detection continues.',
   'lane_change:turn_signal_guidance': 'Uses your turn signal to help the model choose a turning path at intersections.',
   'lane_change:automatic_turn_initiation': 'Allows the model to anticipate a signaled intersection turn.',
-  'HondaXcpLeadPolicy': ('Adds lead rules tuned on a 10th-gen Accord on top of XCP Radar Assist, which must be on: the radar speed '
-                         'only while fresh and rising gently, a short hold when the pairing drops, keeping a dropped in-lane lead '
+  'HondaXcpLeadPolicy': ('Adds lead rules tuned on a 10th-gen Accord on top of XCP Radar Assist, which must be on: the radar speed ' +
+                         'only while fresh and rising gently, a short hold when the pairing drops, keeping a dropped in-lane lead ' +
                          'up to 2 s, an early lead the model also sees, and a vote against a contradicted camera speed.'),
   'AlphaLongitudinalEnabled': ('Let StarPilot control acceleration and braking instead of factory ACC. ' +
                               'Takes effect next drive. May disable factory Automatic Emergency Braking.'),

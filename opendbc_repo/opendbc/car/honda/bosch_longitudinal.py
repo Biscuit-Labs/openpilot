@@ -73,6 +73,10 @@ BOSCH_A_COAST_DECEL = [0.214, 0.218, 0.225, 0.233, 0.242, 0.254, 0.268]  # m/s^2
 BOSCH_A_COAST_MIN_V = 8.0  # below it the brake edge and the gas are untouched
 BOSCH_A_COAST_BRAKE_MARGIN = 0.15  # brake on below coast_force - this (never above BOSCH_A_BRAKE_FORCE_ON)
 BOSCH_A_COAST_RELEASE_MARGIN = 0.03  # brake release above coast_force - this (never above BOSCH_BRAKE_FORCE_RELEASE)
+# Coast never holds off the brake past this REQUEST, whatever the learned fit or wind convention says (2026-12-14 audit; ATM ports
+# measured -0.68 without it). Static: our worst case is -0.538. Here the pedal force keeps the wind term (force = request + wind),
+# so the edge compares force against FLOOR + that tick's wind term + its positive hill term.
+BOSCH_A_COAST_BRAKE_ON_FLOOR = -0.50
 BOSCH_A_COAST_RESUME_MARGIN = 0.10  # once coasting, gas resumes only when the force exceeds coast_force + this (replay D_M10)
 # Coast dwell. Without it coast ended the first tick the force passed coast_force + RESUME_MARGIN, so planner noise of a few hundredths
 # bounced gas -> coast -> gas. Evidence (2026-12-13 routes 163/165/166/167, open-loop replay of the real BoschLongitudinal with the
@@ -176,13 +180,18 @@ class BoschABrakeEdge:
     self.ramp_s = BOSCH_A_RELEASE_GAS_RAMP_S
     self.limited = False  # read-only: the last limit_gas call lowered the gas (the launch learner reads it)
 
-  def update(self, gas_pedal_force: float, stopping: bool, long_active: bool, coast_force: float | None = None) -> bool:
-    """coast_force None = the thresholds as they always were. Given, the on and release thresholds move down to it."""
+  def update(self, gas_pedal_force: float, stopping: bool, long_active: bool, coast_force: float | None = None,
+             wind_force: float = 0.0, hill_brake: float = 0.0) -> bool:
+    """coast_force None = the thresholds as they always were. Given, the on and release thresholds move down to it, and the
+    brake-on floor applies. wind_force and hill_brake are the terms this tick added to gas_pedal_force: the floor is a request,
+    so it adds the wind term and a positive hill term (a downhill, negative hill term never delays the brake)."""
     brake_on = BOSCH_A_BRAKE_FORCE_ON
     brake_release = BOSCH_BRAKE_FORCE_RELEASE
     if coast_force is not None:
-      brake_on = min(brake_on, coast_force - BOSCH_A_COAST_BRAKE_MARGIN)
-      brake_release = min(brake_release, coast_force - BOSCH_A_COAST_RELEASE_MARGIN)
+      floor_force = BOSCH_A_COAST_BRAKE_ON_FLOOR + wind_force + max(hill_brake, 0.0)
+      brake_on = max(min(brake_on, coast_force - BOSCH_A_COAST_BRAKE_MARGIN), floor_force)
+      brake_release = max(min(brake_release, coast_force - BOSCH_A_COAST_RELEASE_MARGIN),
+                          brake_on + BOSCH_A_COAST_BRAKE_MARGIN - BOSCH_A_COAST_RELEASE_MARGIN)
     if not long_active:
       self.reset()
       return False
@@ -445,8 +454,10 @@ class BoschLongitudinal:
     if self.civic_learner is not None:
       return self._update_civic(CC, CS, hill_brake, wind_brake_mps2, min_gas)
     gas_pedal_force = self.accel + hill_brake
+    wind_force = 0.0
     if self.CP.carFingerprint not in HONDA_BOSCH_RADARLESS:
-      gas_pedal_force += wind_brake_mps2 * self.bosch_wind_factor
+      wind_force = wind_brake_mps2 * self.bosch_wind_factor
+      gas_pedal_force += wind_force
       if (actuators.longControlState == LongCtrlState.pid and (not CS.out.gasPressed) and not self.coast_in and
           not self.launch_window_open and not self.launch_open):
         gas_error = self.accel - CS.out.aEgo
@@ -492,7 +503,7 @@ class BoschLongitudinal:
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     stopping = self.stopping_flag(actuators.longControlState)
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive, CS.out.vEgo,
-                                              bool(CS.out.gasPressed or CS.out.brakePressed))
+                                              bool(CS.out.gasPressed or CS.out.brakePressed), wind_force, hill_brake)
     self._update_launch_learner(CS.out.aEgo, actuators.longControlState == LongCtrlState.stopping)
     if self.coast_enabled:
       self._update_coast_learner(CC, CS, gas_pedal_force)
@@ -578,7 +589,8 @@ class BoschLongitudinal:
   def _update_civic(self, CC, CS, hill_brake, wind_brake_mps2, min_gas):
     actuators = CC.actuators
     learner = self.civic_learner
-    gas_pedal_force = self.accel + hill_brake + wind_brake_mps2 * learner.windfactor
+    wind_force = wind_brake_mps2 * learner.windfactor
+    gas_pedal_force = self.accel + hill_brake + wind_force
     at_accel_max = gas_pedal_force >= self.params.BOSCH_ACCEL_MAX
     if not at_accel_max and learner.calib.guard_lookup_saturation:
       # applied factor from before this tick's update: the factor may not rise while the gas table is already saturated
@@ -598,7 +610,7 @@ class BoschLongitudinal:
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     stopping = self.stopping_flag(actuators.longControlState)
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive, CS.out.vEgo,
-                                              bool(CS.out.gasPressed or CS.out.brakePressed))
+                                              bool(CS.out.gasPressed or CS.out.brakePressed), wind_force, hill_brake)
     self._update_launch_learner(CS.out.aEgo, actuators.longControlState == LongCtrlState.stopping)
     if self.coast_enabled:
       self._update_coast_learner(CC, CS, gas_pedal_force)
@@ -610,7 +622,7 @@ class BoschLongitudinal:
     self.gas_alpha_store.maybe_save(self.gas_alpha)
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 
-  def _update_braking(self, gas_pedal_force, stopping, long_active, v_ego=math.inf, driver_pedal=False):
+  def _update_braking(self, gas_pedal_force, stopping, long_active, v_ego=math.inf, driver_pedal=False, wind_force=0.0, hill_brake=0.0):
     """Brake request; on Bosch-A harness cars also the minimum hold and the gas ramp after release (self.gas)."""
     if self.CP.carFingerprint == CAR.HONDA_INSIGHT:
       # Zakaria's Insight: the request is only the plain latch, on every path (no coast band, no edge hold, no ramp, no forced stop brake)
@@ -630,7 +642,7 @@ class BoschLongitudinal:
     if coast_decel is not None:  # None = this car's learner is not trusted or not plausible: coast is off (no table fallback)
       wind_factor = self.civic_learner.windfactor if self.civic_learner is not None else self.bosch_wind_factor
       coast_force = get_honda_bosch_coast_force(v_ego, wind_factor, coast_decel)
-    braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, coast_force)
+    braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, coast_force, wind_force, hill_brake)
     self.gas = self.brake_edge.limit_gas(self.gas)
     was_coasting = self.coast_active
     self._update_coast(gas_pedal_force, stopping, long_active, v_ego, driver_pedal, braking, coast_force)

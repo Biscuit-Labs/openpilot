@@ -45,6 +45,11 @@ def main():
   # FORCE STOP PORT (alpha): None, and the planner stock, unless the Force Stop setting is on at start.
   force_stop = force_stop_port.create(params, CP, icbm_planner=icbm_planner)
   cloudlog.info("plannerd force stop port: %s", "on" if force_stop is not None else "off")
+  # The companion's braking bit carries the same car gate as the StarPilot planner's forceStopBraking.
+  force_stop_distance_braking = False
+  if force_stop is not None:
+    from openpilot.starpilot.longitudinal.enhanced_stop_braking import eligible as distance_braking_eligible
+    force_stop_distance_braking = distance_braking_eligible(CP)
   native_inputs = ['carControl', 'carState', 'controlsState', 'vehicleParameters', 'radarState', 'modelV2', 'selfdriveState']
   optional = ['deviceState'] if slc is not None or conditional is not None else []
   if slc is not None:
@@ -52,7 +57,8 @@ def main():
     optional.extend(slc.source_services())
   if conditional is not None:
     optional.extend(['longitudinalPlan', 'starpilotRadarState', 'starpilotNavigation'])
-  pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance'] + (['slcState'] if optional else []))
+  pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance'] + (['slcState'] if optional else [])
+                           + (['starpilotLongitudinalPlan'] if force_stop is not None else []))
   stop_inputs = [name for name in force_stop_port.SERVICES if name not in optional] if force_stop is not None else []
   unchecked = optional + stop_inputs
   sm = messaging.SubMaster(native_inputs + unchecked, poll='modelV2',
@@ -121,7 +127,7 @@ def main():
         if status is not None:
           pm.send('slcState', status)
         drive_start_ns = drive_id or drive_start_ns
-        longitudinal_planner.publish(sm, pm)
+        longitudinal_planner.publish(sm, pm, starpilot_plan=(drive_id, force_stop_distance_braking) if force_stop is not None else None)
 
         ldw.update(sm.frame, sm['modelV2'], sm['carState'], sm['carControl'])
         msg = messaging.new_message('driverAssistance')

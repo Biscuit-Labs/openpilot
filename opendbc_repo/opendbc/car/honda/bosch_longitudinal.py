@@ -12,7 +12,7 @@ from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
 from opendbc.car.honda import odyssey_gas_response
 from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, ODYSSEY_CALIB, CivicGasLearner, LEARN_VERSION, gas_lookup_accel
-from opendbc.car.honda.values import CAR, HondaFlags
+from opendbc.car.honda.values import CAR, HondaFlags, insight_gas_offset_enabled
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 # Cars on the ns live gas learner, each with its own calibration; every other car keeps the shared learner.
@@ -238,6 +238,13 @@ class BoschLongitudinal:
       self.wind_learn_speed = 100.0 if cp.carFingerprint in (CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR) else 1000.0
     self.accel = 0.0
     self.gas = 0.0
+    # Insight gas offset only (hondaInsightGasOffset, Zakaria PR #13): the wind factor learns through learn_insight_wind() from
+    # sustained positive propulsion on the packed 0x1DF word. False for every other car and for the offset-OFF Insight, which
+    # keep the shared inline wind update below unchanged.
+    self.insight_wind_gate = insight_gas_offset_enabled(cp)
+    self.insight_last_propulsion_frame = -3
+    self.insight_propulsion_start = 0
+    self.last_wind_brake = 0.0
     self.bosch_braking = False
     self.bosch_last_gas = 0.0
     # Civic Bosch runs the ns live gas learner (bosch_gas_learner.py); every other car keeps the shared learner below.
@@ -374,6 +381,7 @@ class BoschLongitudinal:
     actuators = CC.actuators
     hill_brake = math.sin(self.pitch) * ACCELERATION_DUE_TO_GRAVITY
     wind_brake_mps2 = get_honda_bosch_wind_brake_mps2(CS.out.vEgo)
+    self.last_wind_brake = wind_brake_mps2
     min_gas = self.params.BOSCH_GAS_LOOKUP_BP[0]
     # upper bound = the panda's 3.5 m/s^2 (StarPilot Faster Takeoffs); without it the planner never asks above BOSCH_ACCEL_MAX
     self.accel = float(np.clip(accel, self.params.BOSCH_ACCEL_MIN, ACCEL_MAX_TAKEOFF))
@@ -430,24 +438,28 @@ class BoschLongitudinal:
             gas_learn_speed = 50.0
           gas_learn_force = gas_pedal_force
           self.bosch_gas_factor = float(np.clip(self.bosch_gas_factor + gas_error / gas_learn_speed * gas_learn_force, 0.1, 3.0))
-        if gas_error != 0.0 and (not CS.out.brakePressed) and (CS.out.vEgo > 0.0):
+        if not self.insight_wind_gate and gas_error != 0.0 and (not CS.out.brakePressed) and (CS.out.vEgo > 0.0):
           wind_lo, wind_hi = self.wind_bounds if self.wind_bounds is not None else (0.1, 3.0)
           wind_adjust = 1.0 + wind_brake_mps2 / self.wind_learn_speed
           if gas_error > 0.0:
             self.bosch_wind_factor = float(np.clip(self.bosch_wind_factor * wind_adjust, wind_lo, wind_hi))
           else:
             self.bosch_wind_factor = float(np.clip(self.bosch_wind_factor / wind_adjust, wind_lo, wind_hi))
-        if gas_pedal_force <= 0.0:
+        if self.insight_wind_gate:
+          pass  # the gated learner never trains while braking or at the gas ceiling, so neither ratchet is needed
+        elif gas_pedal_force <= 0.0:
           self.bosch_wind_factor = max(self.bosch_wind_factor, self.bosch_wind_factor_before_brake)
         else:
           self.bosch_wind_factor_before_brake = self.bosch_wind_factor
         # gas saturation, not the accel clip: the gas lookup tops out at BOSCH_ACCEL_MAX, so the learners freeze there
         if gas_pedal_force >= self.params.BOSCH_ACCEL_MAX:
           self.bosch_gas_factor = min(self.bosch_gas_factor, self.bosch_gas_factor_before_gasmax)
-          self.bosch_wind_factor = min(self.bosch_wind_factor, self.bosch_wind_factor_before_gasmax)
+          if not self.insight_wind_gate:
+            self.bosch_wind_factor = min(self.bosch_wind_factor, self.bosch_wind_factor_before_gasmax)
         else:
           self.bosch_gas_factor_before_gasmax = self.bosch_gas_factor
-          self.bosch_wind_factor_before_gasmax = self.bosch_wind_factor
+          if not self.insight_wind_gate:
+            self.bosch_wind_factor_before_gasmax = self.bosch_wind_factor
     launch_factor = self.bosch_gas_factor
     if self.launch_window_open:
       launch_factor = BOSCH_A_LAUNCH_FACTOR
@@ -466,6 +478,40 @@ class BoschLongitudinal:
     self.bosch_last_gas = self.gas
     self.gas_alpha_store.maybe_save(self.gas_alpha)
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
+
+  def learn_insight_wind(self, CC, CS, commands, force, braking, frame):
+    """Insight gas offset only. Learn the wind factor from sustained positive propulsion (Zakaria PR #13, adapted).
+
+    The final packed gas word on 0x1DF must be > 0 on consecutive ACC frames (every other control frame) for at least
+    CP.longitudinalActuatorDelay; any rejected sample resets the run. A signed coast word, a brake latch or an invalid
+    observation therefore cannot teach the factor. Upward steps are blocked at the force or gas ceiling, downward ones are not.
+    The learn rate and bounds are the existing Insight tune (WIND_LEARN_TUNE). Called after create_acc_commands."""
+    if not self.insight_wind_gate or self.wind_bounds is None:
+      return
+    out = CS.out
+    if (not CC.enabled or not CC.longActive or CC.actuators.longControlState != LongCtrlState.pid or braking
+        or self.coast_in or self.launch_window_open or self.launch_open
+        or not out.canValid or out.standstill or out.gasPressed or out.brakePressed or out.stockAeb
+        or getattr(out, "brakeHoldActive", False) or out.parkingBrake
+        or not math.isfinite(out.vEgo) or out.vEgo <= 0.0 or not math.isfinite(out.aEgo)
+        or len(CC.orientationNED) != 3 or not math.isfinite(CC.orientationNED[1])
+        or not math.isfinite(force) or force <= 0.0):
+      return
+    if not any(msg[0] == 0x1DF and int.from_bytes(bytes(msg[1])[:2], "big", signed=True) > 0 for msg in commands):
+      return
+    if frame != self.insight_last_propulsion_frame + 2:
+      self.insight_propulsion_start = frame
+    self.insight_last_propulsion_frame = frame
+    if (frame - self.insight_propulsion_start) * DT_CTRL < self.CP.longitudinalActuatorDelay:
+      return
+    error = self.accel - out.aEgo
+    if error == 0.0 or not math.isfinite(error):
+      return
+    if error > 0.0 and (force >= self.params.BOSCH_ACCEL_MAX or
+                        math.floor(self.gas + 0.5) >= self.params.BOSCH_GAS_LOOKUP_V[-1]):
+      return
+    step = 1.0 + self.last_wind_brake / self.wind_learn_speed
+    self.bosch_wind_factor = float(np.clip(self.bosch_wind_factor * (step if error > 0.0 else 1.0 / step), *self.wind_bounds))
 
   def stopping_flag(self, long_control_state) -> bool:
     """MVL 770d31735: stopping needs accel <= 0 as well, so a positive request is never held as a stop."""

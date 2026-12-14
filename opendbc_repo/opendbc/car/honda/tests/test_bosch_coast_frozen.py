@@ -1,12 +1,16 @@
 """Plausibility is frozen per drive (review 2026-12-14, issue 1) and the brake still comes in time with a wrong-high learned
 decel (issue 2). Static tests only (no road evidence)."""
+import math
+
 import pytest
 
+from opendbc.car import ACCELERATION_DUE_TO_GRAVITY
 from opendbc.car.honda import bosch_coast_learner as BCL
 from opendbc.car.honda import bosch_longitudinal as BL
 from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner
 from opendbc.car.honda.tests.test_bosch_coast import make as make_t
-from opendbc.car.honda.tests.test_bosch_coast_softstart import DT, frame, make
+from opendbc.car.honda.tests.test_bosch_coast_softstart import DT, V, frame, make
+from opendbc.car.honda.values import CAR
 
 COAST_ACCEL = -0.3
 FRAME_DT = 2 * 0.01  # the controller runs every other 100 Hz frame
@@ -111,12 +115,75 @@ def test_wrong_high_learned_decel_still_brakes_once_the_request_passes_the_real_
   assert fix_req <= -0.5 + 1e-9 and all(r > -0.5 + 1e-9 for r in earlier) and late <= 0.3
 
 
+def _expected_thresholds(coast_force, wind=0.0, hill=0.0):
+  """The documented on and release thresholds, recomputed here from the constants (the test's own copy of the rule)."""
+  floor = min(BL.BOSCH_A_COAST_BRAKE_ON_FLOOR + wind + max(hill, 0.0), BL.BOSCH_A_BRAKE_FORCE_ON)
+  on = max(min(BL.BOSCH_A_BRAKE_FORCE_ON, coast_force - BL.BOSCH_A_COAST_BRAKE_MARGIN), floor)
+  release = min(max(min(BL.BOSCH_BRAKE_FORCE_RELEASE, coast_force - BL.BOSCH_A_COAST_RELEASE_MARGIN),
+                    on + BL.BOSCH_A_COAST_BRAKE_MARGIN - BL.BOSCH_A_COAST_RELEASE_MARGIN), BL.BOSCH_BRAKE_FORCE_RELEASE)
+  return on, release
+
+
 @pytest.mark.parametrize("coast_force", [-0.2, -0.45, -0.55, -0.8])
 def test_brake_on_never_below_the_floor_and_release_stays_above_on(coast_force):
   edge = BL.BoschABrakeEdge(0.02)
   # a steady request just past the floor brakes, whatever the coast force says
   braked = [edge.update(BL.BOSCH_A_COAST_BRAKE_ON_FLOOR - 0.01, False, True, coast_force=coast_force) for _ in range(5)]
   assert any(braked)
+
+  # first-tick strict: a falling request on a grid that never lands on the floor. The brake is off on the tick before the first
+  # request at or under the floor and on at exactly that tick, and the on threshold is the one the rule gives.
+  on, release = _expected_thresholds(coast_force)
+  assert on >= BL.BOSCH_A_COAST_BRAKE_ON_FLOOR - 1e-12  # never below the floor
+  assert release > on  # release stays above on
+  edge = BL.BoschABrakeEdge(0.02)
+  reqs = [-0.05 - 0.005 - 0.02 * k for k in range(60)]
+  states = [edge.update(r, False, True, coast_force=coast_force) for r in reqs]
+  first = next(i for i, r in enumerate(reqs) if r <= on + 1e-9)
+  assert first > 0 and not states[first - 1] and states[first]
+  assert not any(states[:first])
+  if on == BL.BOSCH_A_COAST_BRAKE_ON_FLOOR:  # the floor itself binds here (coast force -0.55 and -0.8)
+    assert reqs[first] <= BL.BOSCH_A_COAST_BRAKE_ON_FLOOR + 1e-9 and reqs[first - 1] > BL.BOSCH_A_COAST_BRAKE_ON_FLOOR + 1e-9
+
+  # release sits above on: after the minimum hold, a force just over on keeps the brake and the exact release threshold lets go
+  edge = BL.BoschABrakeEdge(0.02)
+  for _ in range(100):
+    assert edge.update(on - 0.01, False, True, coast_force=coast_force)
+  assert edge.update(release - 1e-6, False, True, coast_force=coast_force)
+  assert not edge.update(release + 1e-6, False, True, coast_force=coast_force)
+
+
+def test_a_coast_force_that_reaches_the_floor_brakes_at_the_floor_and_not_before():
+  """-0.8 coast force: coast_force - margin is -0.95, far under the floor, so the floor is the on threshold (-0.50)."""
+  on, release = _expected_thresholds(-0.8)
+  assert on == BL.BOSCH_A_COAST_BRAKE_ON_FLOOR
+  edge = BL.BoschABrakeEdge(0.02)
+  assert not edge.update(BL.BOSCH_A_COAST_BRAKE_ON_FLOOR + 1e-6, False, True, coast_force=-0.8)
+  assert not edge.update(BL.BOSCH_A_COAST_BRAKE_ON_FLOOR, False, True, coast_force=-0.8)  # strict: equal does not brake
+  assert edge.update(BL.BOSCH_A_COAST_BRAKE_ON_FLOOR - 1e-6, False, True, coast_force=-0.8)
+  assert release == pytest.approx(BL.BOSCH_A_COAST_BRAKE_ON_FLOOR + 0.12)
+
+
+@pytest.mark.parametrize("coast_force", [-0.2, -0.45, -0.8, None])
+def test_steep_uphill_never_puts_the_brake_on_threshold_above_the_stock_one(coast_force):
+  """Hill +0.4: the floor alone would be -0.50 + 0.4 = -0.10, above the stock on threshold -0.20 (coast braked earlier than coast
+  off). The floor is capped at the stock on threshold, so brake_on is exactly -0.20, and the release is capped at the stock one."""
+  hill = 0.4
+  if coast_force is None:
+    on, release = BL.BOSCH_A_BRAKE_FORCE_ON, BL.BOSCH_BRAKE_FORCE_RELEASE
+  else:
+    on, release = _expected_thresholds(coast_force, hill=hill)
+    assert on == BL.BOSCH_A_BRAKE_FORCE_ON and release <= BL.BOSCH_BRAKE_FORCE_RELEASE
+  assert on == BL.BOSCH_A_BRAKE_FORCE_ON and release <= BL.BOSCH_BRAKE_FORCE_RELEASE
+  # the same thresholds seen from the edge: brake_on exactly -0.20 (strict <), brake_release no higher than -0.02
+  edge = BL.BoschABrakeEdge(0.02)
+  assert not edge.update(BL.BOSCH_A_BRAKE_FORCE_ON, False, True, coast_force=coast_force, hill_brake=hill)
+  assert not edge.update(BL.BOSCH_A_BRAKE_FORCE_ON + 0.05, False, True, coast_force=coast_force, hill_brake=hill)
+  assert edge.update(BL.BOSCH_A_BRAKE_FORCE_ON - 1e-9, False, True, coast_force=coast_force, hill_brake=hill)
+  for _ in range(100):
+    assert edge.update(BL.BOSCH_A_BRAKE_FORCE_ON - 0.01, False, True, coast_force=coast_force, hill_brake=hill)
+  assert edge.update(release, False, True, coast_force=coast_force, hill_brake=hill)  # at the release threshold it still holds
+  assert not edge.update(release + 1e-9, False, True, coast_force=coast_force, hill_brake=hill)
 
 
 @pytest.mark.parametrize("request_accel,brakes", [(-0.51, True), (-0.49, False)])
@@ -163,3 +230,48 @@ def test_worst_case_brake_on_force_is_above_minus_0_55_so_a_steady_minus_0_6_nev
     worst = min(worst, min(BL.BOSCH_A_BRAKE_FORCE_ON, coast_force - BL.BOSCH_A_COAST_BRAKE_MARGIN))
   print(f"worst brake_on force {worst:.3f}")
   assert worst > -0.55
+
+
+# --- wiring: the controller hands the brake edge exactly the terms it added into the pedal force ---
+@pytest.mark.parametrize("identity", [CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G])
+@pytest.mark.parametrize("pitch", [0.04, -0.04])
+def test_the_controller_passes_the_edge_the_wind_and_hill_terms_it_added_to_the_pedal_force(identity, pitch, monkeypatch):
+  seen = []
+  real = BL.BoschABrakeEdge.update
+
+  def spy(self, gas_pedal_force, stopping, long_active, coast_force=None, wind_force=0.0, hill_brake=0.0):
+    seen.append((gas_pedal_force, coast_force, wind_force, hill_brake))
+    return real(self, gas_pedal_force, stopping, long_active, coast_force, wind_force, hill_brake)
+
+  monkeypatch.setattr(BL.BoschABrakeEdge, "update", spy)
+  controller = make(identity=identity, pitch=pitch)
+  cc, cs = frame()
+  for request in (-0.3, -0.45, -0.8):
+    n = len(seen)
+    accel, _, force, _ = controller.update(cc, cs, request)
+    assert len(seen) == n + 1
+    got_force, coast_force, wind, hill = seen[-1]
+    hill_expected = math.sin(pitch) * ACCELERATION_DUE_TO_GRAVITY
+    assert coast_force is not None  # the coast band is live in this test
+    assert hill == pytest.approx(hill_expected) and abs(hill) > 0.3
+    assert wind > 0.0  # a real wind term at 15 m/s, so a dropped term cannot pass by being zero
+    assert wind == pytest.approx(BL.get_honda_bosch_wind_brake_mps2(V) * (
+      controller.civic_learner.windfactor if controller.civic_learner is not None else controller.bosch_wind_factor))
+    # the force the edge saw is request + hill + wind, and the two terms it was given are exactly the two added into it
+    assert got_force == pytest.approx(force) and got_force == pytest.approx(accel + hill + wind)
+
+
+@pytest.mark.parametrize("hill", [0.0, 0.4, -0.4])
+@pytest.mark.parametrize("wind", [0.0, 0.3])
+def test_with_no_coast_force_the_wind_and_hill_terms_do_not_move_the_thresholds(hill, wind):
+  def run(w, h):
+    edge = BL.BoschABrakeEdge(0.02)
+    out = []
+    for i in range(300):  # a falling then rising force: on, hold, release, ramp
+      f = -0.8 * math.sin(i / 300 * math.pi)
+      out.append((edge.update(f, False, True, coast_force=None, wind_force=w, hill_brake=h), edge.limit_gas(100.0)))
+    return out
+  assert run(wind, hill) == run(0.0, 0.0)
+  edge = BL.BoschABrakeEdge(0.02)
+  assert not edge.update(BL.BOSCH_A_BRAKE_FORCE_ON, False, True, wind_force=wind, hill_brake=hill)
+  assert edge.update(BL.BOSCH_A_BRAKE_FORCE_ON - 1e-9, False, True, wind_force=wind, hill_brake=hill)

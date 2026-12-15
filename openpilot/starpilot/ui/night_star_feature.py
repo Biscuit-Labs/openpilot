@@ -36,9 +36,10 @@ BOOL_ROWS = {
                     "(39990+XXX+YYY, '+' in the part number); a torque PTM image keeps torque mode. On a Clarity with any " +
                     'other EPS firmware steering stays unavailable, so turn this off. Applies at the next start.')),
   OVERRIDE_FOLLOW_KEY: ("Follow Wheel During Override",
-                        ("While you steer by hand in angle mode, the steering target follows the wheel, so the EPS has nothing " +
-                         "to pull against. After you let go it eases back onto the planned path from where the wheel is. " +
-                         "Off: the target stays on the plan during an override.")),
+                        ("Below about 27 mph, once you have turned the wheel more than 10 degrees away from where openpilot wants it, " +
+                         "the steering target follows the wheel, so the EPS has nothing to pull against. After you let go it " +
+                         "eases back onto the planned path from where the wheel is. Smaller corrections and higher speeds are " +
+                         "unchanged. Off: the target stays on the plan during an override.")),
   SEATBELT_KEY: ("Disable Seatbelt Check", "Allow engaging and staying engaged with the driver's seatbelt unlatched."),
 }
 # key -> (label, reason, minimum, maximum, step, unit, integer)

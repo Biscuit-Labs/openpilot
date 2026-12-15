@@ -334,11 +334,29 @@ def test_driver_press_changes_nothing_in_the_frames_with_follow_off(angle_file):
     assert f[2] == DRIVE
 
 
+def test_follow_is_off_without_settings_and_by_default(angle_file):
+  # openpilot switches Follow Wheel During Override on through the attached settings (for the Accord only); a controller
+  # without settings, or with the default settings, never follows the wheel
+  from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
+  assert DEFAULT_SETTINGS.override_follow is False
+  ci = clarity(); ready(ci)
+  assert ci.CC.modified_eps_settings is None
+  e4(ci, False, 0.0, 0.0)
+  for _ in range(100):
+    e4(ci, True, 10.0, 0.0)
+  for _ in range(50):
+    _, f = e4(ci, True, 10.0, -20.0, pressed=True)
+  assert struct.unpack(">h", f[0:2])[0] / cam.RAW_PER_DEG == pytest.approx(10.0, abs=0.5)   # the plan, not the wheel
+
+
 def test_driver_press_keeps_drive_and_the_target_follows_the_wheel(angle_file):
-  # Follow Wheel During Override (default on): a press keeps the frames DRIVE (never YIELD; STANDBY would lose the EPS's
+  # Follow Wheel During Override on: a press keeps the frames DRIVE (never YIELD; STANDBY would lose the EPS's
   # damping of the spring-back) and the target follows the wheel, so the EPS has nothing to pull against while the driver
   # steers; after the release the loop takes the wheel back from where the driver left it.
+  import dataclasses
+  from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
   ci = clarity(); ready(ci)
+  ci.CC.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, override_follow=True)})()
   e4(ci, False, 0.0, 0.0)
   for _ in range(100):
     _, f = e4(ci, True, 10.0, 0.0)

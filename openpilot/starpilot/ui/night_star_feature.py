@@ -93,7 +93,10 @@ class NightStarFeature:
       if flags & int(HondaFlags.MEPS_ANGLE_MODE):   # the Clarity like every other angle car: only while it runs its angle image
         # the two rows the honda CarController reads in angle mode, Angle Mode (read once at car start,
         # starpilot/car/honda/angle_mode_settings.py) and Steering Prediction Time (read once when modeld starts; parked only)
-        keys.extend(("HondaEpsAngleRateLimit", "HondaMinSteerSpeed", OVERRIDE_FOLLOW_KEY, ANGLE_MODE_KEY, LOOKAHEAD_KEY))
+        keys.extend(("HondaEpsAngleRateLimit", "HondaMinSteerSpeed"))
+        if capability[0] == "HONDA_ACCORD":   # Follow Wheel During Override: validated on the Accord only (controller_extensions.py reads it only there)
+          keys.append(OVERRIDE_FOLLOW_KEY)
+        keys.extend((ANGLE_MODE_KEY, LOOKAHEAD_KEY))
     keys.append(SEATBELT_KEY)
     return tuple(keys)
 

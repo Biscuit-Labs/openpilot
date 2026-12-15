@@ -63,6 +63,7 @@
   "HondaBoschLaunchTune",
   "HondaClearDashFaults",
   "HondaEpsAngleRateLimit",
+  "HondaEpsOverrideFollow",
   "HondaMepsAngleMode",
   "HondaMinSteerSpeed",
   "ICBM",

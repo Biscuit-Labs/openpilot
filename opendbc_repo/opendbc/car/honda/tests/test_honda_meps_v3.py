@@ -79,8 +79,8 @@ def _e4_rate(ci, lat, angle_des, measured, rate, v, pressed=False, t=[5_000_000_
 
 def test_v3_press_never_yields_and_the_target_follows_the_wheel():
   # build 0x15 owns the override law: a press (and the hold after it) never turns into YIELD frames, every frame stays DRIVE.
-  # Follow Wheel During Override (default on): the target follows the wheel while pressed and walks back to the plan after
-  ci, _ = start_v3()
+  # Follow Wheel During Override on: the target follows the wheel while pressed and walks back to the plan after
+  ci, _ = start_v3(override_follow=True)
   for _ in range(200):
     T.e4(ci, True, 5.0, 0.0, v=10.0)
   press = [T.e4(ci, True, 5.0, -8.0, v=10.0, pressed=True)[1] for _ in range(80)]

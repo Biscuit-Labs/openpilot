@@ -455,11 +455,14 @@ class BoschLongitudinal:
         self.coast_a_ego + (a_ego - self.coast_a_ego) * dt / (BOSCH_A_COAST_GUARD_TAU + dt))
     if self.civic_learner is not None:
       return self._update_civic(CC, CS, hill_brake, wind_brake_mps2, min_gas)
+    insight_gas_offset = self.CP.carFingerprint == CAR.HONDA_INSIGHT and insight_gas_offset_enabled(self.CP)
     gas_pedal_force = self.accel + hill_brake
     wind_force = 0.0
     if self.CP.carFingerprint not in HONDA_BOSCH_RADARLESS:
       wind_force = wind_brake_mps2 * self.bosch_wind_factor
       gas_pedal_force += wind_force
+      if insight_gas_offset:
+        gas_pedal_force += self.gas_alpha
       if (actuators.longControlState == LongCtrlState.pid and (not CS.out.gasPressed) and not self.coast_in and
           not self.launch_window_open and not self.launch_open):
         gas_error = self.accel - CS.out.aEgo
@@ -499,9 +502,14 @@ class BoschLongitudinal:
       launch_factor = BOSCH_A_LAUNCH_FACTOR
     elif self.launch_open and self.launch_learner is not None:
       launch_factor = self.launch_learner.gain
-    gas_lookup_input = (gas_pedal_force + self.gas_alpha) * launch_factor
-    self.gas = float(np.interp(gas_lookup_input, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
-    self._learn_gas_alpha(CC, CS, gas_pedal_force, min_gas)
+    if insight_gas_offset:
+      gas_lookup_input = gas_pedal_force * launch_factor
+      self.gas = float(np.interp(gas_lookup_input, [0.0, self.params.BOSCH_GAS_LOOKUP_BP[1]], self.params.BOSCH_GAS_LOOKUP_V))
+      self._learn_gas_alpha(CC, CS, gas_pedal_force - self.gas_alpha, min_gas)
+    else:
+      gas_lookup_input = (gas_pedal_force + self.gas_alpha) * launch_factor
+      self.gas = float(np.interp(gas_lookup_input, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
+      self._learn_gas_alpha(CC, CS, gas_pedal_force, min_gas)
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
     stopping = self.stopping_flag(actuators.longControlState)
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive, CS.out.vEgo,

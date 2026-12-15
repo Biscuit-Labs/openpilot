@@ -1,10 +1,18 @@
 """Insight gas offset (ported from 43100fb): opt-in via the hondaInsightGasOffset safety model, Insight only."""
+from types import SimpleNamespace
+
 import pytest
 
 from opendbc.can import CANPacker
 from opendbc.car import structs
-from opendbc.car.honda import hondacan
-from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, insight_gas_offset_eligible, insight_gas_offset_enabled
+from opendbc.car.honda import bosch_gas_alpha, hondacan
+from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal
+from opendbc.car.honda.values import CAR, CarControllerParams, HondaFlags, HondaSafetyFlags, insight_gas_offset_eligible, insight_gas_offset_enabled
+
+
+@pytest.fixture(autouse=True)
+def isolated_gas_alpha(tmp_path, monkeypatch):
+  monkeypatch.setenv(bosch_gas_alpha.PATH_ENV, str(tmp_path / "alpha.json"))
 
 SM = structs.CarParams.SafetyModel
 ANGLE_WORD = HondaSafetyFlags.BOSCH_LONG | HondaSafetyFlags.ANGLE | (1 << 13)
@@ -52,10 +60,10 @@ def test_other_safety_params_not_eligible(param):
   assert not insight_gas_offset_eligible(make_cp(param=param))
 
 
-def _acc(cp, use_offset, gas, *, enabled=True, active=True, gas_force=300., accel=0.5, pt=1, **kw):
+def _acc(cp, use_offset, gas, *, enabled=True, active=True, gas_force=300., accel=0.5, braking=False, pt=1, **kw):
   can = type("C", (), {"pt": pt})()
   out = hondacan.create_acc_commands(CANPacker("honda_insight_ex_2019_can_generated"), can, enabled, active, accel, gas, 0, cp,
-                                     gas_force=gas_force, braking=False, coast_hold=False, use_offset=use_offset, **kw)
+                                     gas_force=gas_force, braking=braking, coast_hold=False, use_offset=use_offset, **kw)
   return [c for c in out if c[0] == 0x1DF][0][1]
 
 
@@ -85,7 +93,7 @@ def test_offset_on_shifts_exactly_by_128_in_the_coast_band():
 def test_offset_on_keeps_inactive_sentinel_and_precedence():
   cp = make_cp(SM.hondaInsightGasOffset)
   assert word(_acc(cp, True, 100, active=False)) == -30000
-  assert word(_acc(cp, True, 100, gas_force=0.)) == 100  # not shifted when gas_force is not positive
+  assert word(_acc(cp, True, 100, gas_force=0.)) == -30000  # inactive when gas_force <= 0 with offset on
   assert word(_acc(cp, True, 100, pt=0)) == 100  # only the Insight powertrain bus 1 is shifted
   can = type("C", (), {"pt": 1})()
   out = hondacan.create_acc_commands(CANPacker("honda_insight_ex_2019_can_generated"), can, True, True, 0.5, 100, 0, cp,
@@ -125,3 +133,82 @@ def test_non_insight_on_the_offset_model_is_not_aol_qualified():
                  transmissionType=structs.CarParams.TransmissionType.automatic)
     assert not stock_aol.qualified(cp, marked_only=True)
     assert not stock_aol.qualified(cp)
+
+
+def _make_ctrl(cp, gas_alpha=0.2):
+  ctrl = BoschLongitudinal(cp, CarControllerParams(cp))
+  ctrl.set_factors(1.0, 1.0)
+  ctrl.gas_alpha = gas_alpha
+  return ctrl
+
+
+def _pid_inputs(v_ego=13.0, a_ego=0.0):
+  cc = structs.CarControl(enabled=True, longActive=True)
+  cc.actuators.longControlState = structs.CarControl.Actuators.LongControlState.pid
+  cs = SimpleNamespace(out=SimpleNamespace(vEgo=v_ego, aEgo=a_ego, gasPressed=False, brakePressed=False))
+  return cc, cs
+
+
+def test_insight_offset_gas_continuity():
+  cp = make_cp(SM.hondaInsightGasOffset)
+  ctrl = _make_ctrl(cp, gas_alpha=0.2)
+  prev_wire = None
+  active_pairs = 0
+  print()
+  print(f"{'accel':>6} {'gas_force':>10} {'internal_gas':>13} {'wire_word':>10} {'braking':>8}")
+  for i in range(-60, 61):
+    accel = round(i * 0.01, 2)
+    cc, cs = _pid_inputs(v_ego=13.0, a_ego=accel)
+    out_accel, gas, gas_force, braking = ctrl.update(cc, cs, accel)
+    wire = word(_acc(cp, True, gas, accel=out_accel, gas_force=gas_force, braking=braking))
+    if prev_wire is not None and prev_wire != -30000 and wire != -30000:
+      assert abs(wire - prev_wire) <= 40, f"accel={accel}: wire jumped {prev_wire} -> {wire}"
+      active_pairs += 1
+    prev_wire = wire
+    if -0.3 <= accel <= 0.3:
+      print(f"{accel:6.2f} {gas_force:10.4f} {gas:13.4f} {wire:10d} {str(braking):>8}")
+  assert active_pairs > 0
+
+
+def test_insight_offset_mild_decel_no_braking():
+  cp = make_cp(SM.hondaInsightGasOffset)
+  for v_ego in (13.0, 0.0):
+    ctrl = _make_ctrl(cp, gas_alpha=0.2)
+    cc, cs = _pid_inputs(v_ego=v_ego, a_ego=-0.15)
+    _, _, _, braking = ctrl.update(cc, cs, -0.15)
+    assert braking is False
+
+
+def test_insight_offset_gas_just_above_zero_force():
+  cp = make_cp(SM.hondaInsightGasOffset)
+  ctrl = _make_ctrl(cp, gas_alpha=0.2)
+  cc, cs = _pid_inputs(v_ego=0.0, a_ego=-0.19)
+  _, gas, gas_force, _ = ctrl.update(cc, cs, -0.19)
+  assert 0.0 < gas_force < 0.02
+  assert 0.0 < gas < 20.0
+
+
+@pytest.mark.parametrize("car,gas_alpha,expected_gas,expected_force", [
+  (CAR.HONDA_ACCORD, 0.0, 398.2089552238806, 0.3475373134328358),
+  (CAR.HONDA_ACCORD, 0.2, 543.663500678426, 0.3475373134328358),
+  (CAR.HONDA_CIVIC_BOSCH, 0.0, 291.7007305305275, 0.3475373134328358),
+  (CAR.HONDA_INSIGHT, 0.2, 543.663500678426, 0.3475373134328358),
+])
+def test_other_cars_unchanged_gas_at_fixed_accel(car, gas_alpha, expected_gas, expected_force):
+  cp = make_cp(SM.hondaBosch, car=car)
+  ctrl = _make_ctrl(cp, gas_alpha=gas_alpha)
+  cc, cs = _pid_inputs(v_ego=13.0, a_ego=0.3)
+  for _ in range(15):
+    _, gas, gas_force, _ = ctrl.update(cc, cs, 0.3)
+  assert gas == pytest.approx(expected_gas)
+  assert gas_force == pytest.approx(expected_force)
+
+
+@pytest.mark.parametrize("gas_force", [-0.19, -0.1, -0.01, 0.0])
+def test_insight_offset_inactive_in_negative_band(gas_force):
+  cp_on = make_cp(SM.hondaInsightGasOffset)
+  cp_off = make_cp(SM.hondaBosch)
+  assert word(_acc(cp_on, True, 100, gas_force=gas_force)) == -30000
+  assert word(_acc(cp_off, False, 100, gas_force=gas_force)) == 100
+  assert word(_acc(cp_off, True, 100, gas_force=gas_force)) == 100
+  assert word(_acc(cp_on, False, 100, gas_force=gas_force)) == 100

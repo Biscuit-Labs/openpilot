@@ -1,4 +1,4 @@
-"""Saved angle-mode settings (Min Steer Speed, Steering Angle Rate Limit) for opendbc's Honda angle mode (opendbc/car/honda/meps/modified_eps.py), refreshed
+"""Saved angle-mode settings (Min Steer Speed, Steering Angle Rate Limit, Follow Wheel During Override) for opendbc's Honda angle mode (opendbc/car/honda/meps/modified_eps.py), refreshed
 once a second."""
 import math
 import time
@@ -16,12 +16,20 @@ def _number(params, key, fallback, lo, hi):
   return min(max(value, lo), hi) if math.isfinite(value) else fallback
 
 
+def _flag(params, key, fallback):
+  try:
+    return bool(params.get_bool(key))
+  except (TypeError, ValueError, RuntimeError):
+    return fallback
+
+
 def read_settings(params) -> ModifiedEpsSettings:
   d = DEFAULT_SETTINGS
   return ModifiedEpsSettings(
     min_steer_speed_mph=int(_number(params, "HondaMinSteerSpeed", d.min_steer_speed_mph, 0, 45)),
     angle_rate_limit_deg_s=min(_number(params, "HondaEpsAngleRateLimit", d.angle_rate_limit_deg_s, 0.0, ANGLE_RATE_LIMIT_MAX_DEG_S),
                                ANGLE_RATE_LIMIT_MAX_DEG_S),
+    override_follow=_flag(params, "HondaEpsOverrideFollow", d.override_follow),
   )
 
 

@@ -82,11 +82,11 @@ def test_v3_press_never_yields_and_the_target_follows_the_wheel():
   # Follow Wheel During Override (default on): the target follows the wheel while pressed and walks back to the plan after
   ci, _ = start_v3()
   for _ in range(200):
-    T.e4(ci, True, 5.0, 0.0, v=20.0)
-  press = [T.e4(ci, True, 5.0, -8.0, v=20.0, pressed=True)[1] for _ in range(80)]
+    T.e4(ci, True, 5.0, 0.0, v=10.0)
+  press = [T.e4(ci, True, 5.0, -8.0, v=10.0, pressed=True)[1] for _ in range(80)]
   assert all(f[2] == 0x4C and f[3] == 0 for f in press)
   assert target(press[-1]) == 80                                         # the wheel (-8 deg), not the plan
-  rel = [T.e4(ci, True, 5.0, -8.0, v=20.0)[1] for _ in range(400)]
+  rel = [T.e4(ci, True, 5.0, -8.0, v=10.0)[1] for _ in range(400)]
   assert all(f[2] == 0x4C for f in rel)
   assert abs(target(rel[0]) - 80) <= 5                                   # the release starts at the wheel
   assert target(rel[-1]) == -50                                          # and ends on the plan

@@ -8,7 +8,7 @@ from opendbc.car.common.pid import PIDController
 from opendbc.car.honda.bosch_gas_alpha import ALPHA_MAX, ALPHA_MIN, GasAlphaStore
 from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, clamp_decel, coast_prior
 from opendbc.car.honda.bosch_launch import LaunchGainLearner, LaunchWindow
-from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
+from opendbc.car.honda.brake_onset import BRAKE_ONSET_CALIB, BrakeOnsetCompensation, OVERSHOOT_GAIN, OVERSHOOT_TAU_S
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
 from opendbc.car.honda import odyssey_gas_response
 from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, ODYSSEY_CALIB, CivicGasLearner, LEARN_VERSION, gas_lookup_accel
@@ -274,6 +274,8 @@ class BoschLongitudinal:
     # Odyssey 5G MMR only: the gas-response loop trims the gas in counts, so the learner is frozen while it is on
     # (two integrators on the same aEgo error would fight). Every other car keeps learn_enabled = True and no loop.
     self.gas_response = None
+    self.gas_bridge_active = False
+    self._prev_gas_positive = False
     if odyssey_gas_response.ODYSSEY_GAS_RESPONSE_ENABLED and cp.carFingerprint == CAR.HONDA_ODYSSEY_5G_MMR:
       self.gas_response = odyssey_gas_response.OdysseyGasResponse()
       self.civic_learner.learn_enabled = False
@@ -281,7 +283,8 @@ class BoschLongitudinal:
     # Bosch-A harness cars only (owner 2026-10-24). The brake_onset.py fit and the edge numbers are from the Civic;
     # on the CR-V 5G they are static only. update() runs every other control frame.
     bosch_a = bosch_a_harness(cp)
-    self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL) if bosch_a else None
+    onset_gain, onset_tau = BRAKE_ONSET_CALIB.get(cp.carFingerprint, (OVERSHOOT_GAIN, OVERSHOOT_TAU_S))
+    self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL, gain=onset_gain, tau_s=onset_tau) if bosch_a else None
     self.brake_edge = BoschABrakeEdge(2 * DT_CTRL) if bosch_a else None
     self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL) if bosch_a else None
     # Launch tune: freeze the learner through a launch and boost the launch gas. Off until set_launch_tune
@@ -576,6 +579,15 @@ class BoschLongitudinal:
       self.gas = odyssey_gas_response.apply_gas_response(
         self.gas_response, self.gas, self.accel, CS.out.aEgo, CC.longActive, self.bosch_braking, CS.out.gasPressed,
         self.params.BOSCH_GAS_LOOKUP_V[-1])
+      self.gas_bridge_active, bridge_gas = odyssey_gas_response.update_gas_bridge(
+        self.accel, CS.out.vEgo, gas_pedal_force, min_gas, bool(CC.longActive), self.bosch_braking,
+        self.coast_withhold, bool(CS.out.gasPressed), self._prev_gas_positive, self.gas_bridge_active)
+      if bridge_gas is not None:
+        self.gas = bridge_gas
+        self.bosch_last_gas = 0.0
+        self.gas_response.reset()
+      self._prev_gas_positive = bool(CC.longActive and not self.bosch_braking and not self.coast_withhold and
+                                     gas_pedal_force > min_gas and self.gas > 0.0)
     self.gas_alpha_store.maybe_save(self.gas_alpha)
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 

@@ -70,7 +70,7 @@ def run_controller(candidate, with_logger, monkeypatch, tmp_path):
   if not with_logger:
     controller.insight_coast_log = None
   sent = []
-  for i, accel in enumerate([0.5, 0.0, -0.05, -0.1, -0.3, -0.6, -0.1, 0.4] * 6):
+  for i, accel in enumerate([0.5, 0.0, -0.18, -0.1, -0.3, -0.6, -0.1, 0.4] * 6):
     cc = structs.CarControl(enabled=True, longActive=True, latActive=False)
     cc.actuators.accel = accel
     cc.actuators.longControlState = structs.CarControl.Actuators.LongControlState.pid

@@ -10,7 +10,7 @@ from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, clamp_decel
 from opendbc.car.honda.bosch_launch import LaunchGainLearner, LaunchWindow
 from opendbc.car.honda.brake_onset import BrakeOnsetCompensation
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
-from opendbc.car.honda.insight_long import update_insight_braking
+from opendbc.car.honda.insight_long import INSIGHT_BRAKE_HILL_TAU_S, InsightLongGuard, update_insight_braking
 from opendbc.car.honda import odyssey_gas_response
 from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, ODYSSEY_CALIB, CivicGasLearner, LEARN_VERSION, gas_lookup_accel
 from opendbc.car.honda.values import CAR, HondaFlags, insight_gas_offset_enabled
@@ -289,9 +289,15 @@ class BoschLongitudinal:
     # Bosch-A harness cars only (owner 2026-10-24). The brake_onset.py fit and the edge numbers are from the Civic;
     # on the CR-V 5G they are static only. update() runs every other control frame.
     bosch_a = bosch_a_harness(cp)
-    self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL) if bosch_a else None
+    # Insight uses Zakaria/MVL's brake_pid (k_i=1.0, neg_limit=-2.0, standstill-only release) + stopping ramp
+    # instead of the Civic-fitted BrakeOnsetCompensation and LowSpeedBrakeAssist (V_RESET=0.3 dump, -0.5 cap).
+    bosch_a_civic_brake = bosch_a and cp.carFingerprint != CAR.HONDA_INSIGHT
+    self.brake_onset = BrakeOnsetCompensation(2 * DT_CTRL) if bosch_a_civic_brake else None
     self.brake_edge = BoschABrakeEdge(2 * DT_CTRL) if bosch_a else None
-    self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL) if bosch_a else None
+    self.low_speed_brake = LowSpeedBrakeAssist(2 * DT_CTRL) if bosch_a_civic_brake else None
+    self.insight_hill_brake: float | None = None
+    self.insight_guard = InsightLongGuard() if cp.carFingerprint == CAR.HONDA_INSIGHT else None
+    self.guard_withhold = False  # Insight guard (insight_long.py): gas withheld this tick
     # Launch tune: freeze the learner through a launch and boost the launch gas. Off until set_launch_tune
     # applies the saved preference (the launch_tune argument is a test override).
     self.launch_tune_enabled = bool(bosch_a and cp.carFingerprint == CAR.HONDA_ACCORD and launch_tune is True)
@@ -412,6 +418,12 @@ class BoschLongitudinal:
   def update(self, CC, CS, accel):
     actuators = CC.actuators
     hill_brake = math.sin(self.pitch) * ACCELERATION_DUE_TO_GRAVITY
+    if self.CP.carFingerprint == CAR.HONDA_INSIGHT:
+      if self.insight_hill_brake is None:
+        self.insight_hill_brake = hill_brake
+      else:
+        dt_ctrl = 2 * DT_CTRL
+        self.insight_hill_brake += (hill_brake - self.insight_hill_brake) * dt_ctrl / (INSIGHT_BRAKE_HILL_TAU_S + dt_ctrl)
     wind_brake_mps2 = get_honda_bosch_wind_brake_mps2(CS.out.vEgo)
     self.last_wind_brake = wind_brake_mps2
     min_gas = self.params.BOSCH_GAS_LOOKUP_BP[0]
@@ -455,6 +467,10 @@ class BoschLongitudinal:
         self.coast_a_ego + (a_ego - self.coast_a_ego) * dt / (BOSCH_A_COAST_GUARD_TAU + dt))
     if self.civic_learner is not None:
       return self._update_civic(CC, CS, hill_brake, wind_brake_mps2, min_gas)
+    self.guard_withhold = False
+    if self.insight_guard is not None:
+      self.accel, self.guard_withhold = self.insight_guard.update(
+        bool(CC.longActive), CS.out.vEgo, CC.hudControl.setSpeed, self.accel)
     insight_gas_offset = self.CP.carFingerprint == CAR.HONDA_INSIGHT and insight_gas_offset_enabled(self.CP)
     gas_pedal_force = self.accel + hill_brake
     wind_force = 0.0
@@ -464,7 +480,7 @@ class BoschLongitudinal:
       if insight_gas_offset:
         gas_pedal_force += self.gas_alpha
       if (actuators.longControlState == LongCtrlState.pid and (not CS.out.gasPressed) and not self.coast_in and
-          not self.launch_window_open and not self.launch_open):
+          not self.launch_window_open and not self.launch_open and not self.guard_withhold):
         gas_error = self.accel - CS.out.aEgo
         if gas_error != 0.0 and gas_pedal_force > min_gas:
           if self.CP.carFingerprint == CAR.HONDA_INSIGHT:
@@ -511,6 +527,8 @@ class BoschLongitudinal:
       self.gas = float(np.interp(gas_lookup_input, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
       self._learn_gas_alpha(CC, CS, gas_pedal_force, min_gas)
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
+    if self.guard_withhold:
+      self.gas = 0.0
     stopping = self.stopping_flag(actuators.longControlState)
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive, CS.out.vEgo,
                                               bool(CS.out.gasPressed or CS.out.brakePressed), wind_force, hill_brake)
@@ -532,7 +550,7 @@ class BoschLongitudinal:
       return
     out = CS.out
     if (not CC.enabled or not CC.longActive or CC.actuators.longControlState != LongCtrlState.pid or braking
-        or self.coast_in or self.launch_window_open or self.launch_open
+        or self.coast_in or self.launch_window_open or self.launch_open or self.guard_withhold
         or not out.canValid or out.standstill or out.gasPressed or out.brakePressed or out.stockAeb
         or getattr(out, "brakeHoldActive", False) or out.parkingBrake
         or not math.isfinite(out.vEgo) or out.vEgo <= 0.0 or not math.isfinite(out.aEgo)
@@ -581,7 +599,7 @@ class BoschLongitudinal:
     if self.gas_response is not None:
       return  # the Odyssey gas-response loop owns this error; the saved alpha stays applied but stops learning
     if not (CC.longActive and CC.actuators.longControlState == LongCtrlState.pid and not CS.out.gasPressed and
-            not CS.out.brakePressed and CS.out.vEgo > GAS_ALPHA_MIN_SPEED):
+            not CS.out.brakePressed and CS.out.vEgo > GAS_ALPHA_MIN_SPEED) or self.guard_withhold:
       return
     if not (min_gas + GAS_ALPHA_WINDOW_LO < gas_pedal_force < min_gas + GAS_ALPHA_WINDOW_HI):
       return
@@ -618,6 +636,8 @@ class BoschLongitudinal:
     self.gas = float(np.interp(lookup, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     self._learn_gas_alpha(CC, CS, gas_pedal_force, min_gas)
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
+    if self.guard_withhold:
+      self.gas = 0.0
     stopping = self.stopping_flag(actuators.longControlState)
     self.bosch_braking = self._update_braking(gas_pedal_force, stopping, CC.longActive, CS.out.vEgo,
                                               bool(CS.out.gasPressed or CS.out.brakePressed), wind_force, hill_brake)
@@ -638,7 +658,8 @@ class BoschLongitudinal:
       # Zakaria's Insight: the request is only the plain latch, on every path (no coast band, no edge hold, no ramp, no forced stop brake)
       if self.coast_in or self.coast_active or self.soft_start_s or self.coast_guard_hold_s:
         self._clear_coast_band()
-      return self._update_insight_braking(self.brake_edge, gas_pedal_force, stopping, long_active)
+      brake_force = gas_pedal_force if self.insight_hill_brake is None else (gas_pedal_force - hill_brake + self.insight_hill_brake)
+      return self._update_insight_braking(self.brake_edge, brake_force, stopping, long_active)
     if self.brake_edge is None:
       return update_honda_bosch_braking(self.bosch_braking, gas_pedal_force, stopping, long_active)
     if not (self.coast_enabled and self._coast_band_ready()):

@@ -195,7 +195,11 @@ def test_brake_fixes_run_on_bosch_a_harness_cars_only():
     cp = CarInterface.get_params(identity, gen_empty_fingerprint(), [], True, False, False)
     if qualified(cp):
       controller = BoschLongitudinal(cp, CarControllerParams(cp))
-      assert (controller.brake_edge is not None) == (controller.brake_onset is not None) == bosch_a_harness(cp), identity
+      if identity == CAR.HONDA_INSIGHT:
+        assert (controller.brake_edge is not None) == bosch_a_harness(cp), identity
+        assert controller.brake_onset is None and controller.low_speed_brake is None and controller.brake_pid is not None
+      else:
+        assert (controller.brake_edge is not None) == (controller.brake_onset is not None) == bosch_a_harness(cp), identity
   civic_2022 = owner(CAR.HONDA_CIVIC_2022)
   assert civic_2022.brake_edge is None and civic_2022.brake_onset is None
   cp = CarInterface.get_params(CAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False)

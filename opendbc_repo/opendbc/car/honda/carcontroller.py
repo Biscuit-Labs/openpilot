@@ -480,7 +480,8 @@ class CarController(CarControllerBase):
           self.stopping_counter = self.stopping_counter + 1 if stopping else 0
           acc_commands = hondacan.create_acc_commands(self.packer, self.CAN, CC.enabled, CC.longActive, self.accel, self.gas,
                                                       self.stopping_counter, self.CP, gas_force=gas_force, braking=braking,
-                                                      coast_hold=bool(self.bosch_longitudinal is not None and self.bosch_longitudinal.coast_withhold),
+                                                      coast_hold=bool(self.bosch_longitudinal is not None and
+                                                                      (self.bosch_longitudinal.coast_withhold or self.bosch_longitudinal.guard_withhold)),
                                                       use_offset=self.insight_gas_offset and self._insight_gas_offset_allowed(CC, CS, actuators))
           can_sends.extend(acc_commands)
           if self.bosch_longitudinal is not None and self.bosch_longitudinal.insight_wind_gate:

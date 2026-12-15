@@ -3,6 +3,10 @@ from opendbc.car import DT_CTRL
 # Insight brake request hysteresis on the pedal force (Zakaria 65bc23f57f): on below -0.12, off above -0.02, held in between.
 INSIGHT_BRAKE_FORCE_ON = -0.12
 INSIGHT_BRAKE_FORCE_RELEASE = -0.02
+# Low-pass time constant (s) on hill_brake (sin(pitch)*g) seen by the Insight brake latch so short pitch bumps at
+# steady speed do not flicker BRAKE_REQUEST (39:57-40:12 replay: 16 -> 4 transitions; 14-segment short holds < 1 s: 6 -> 1),
+# while leaving accel itself unfiltered.
+INSIGHT_BRAKE_HILL_TAU_S = 0.5
 
 
 def update_insight_braking(braking: bool, gas_pedal_force: float, long_active: bool) -> bool:
@@ -46,3 +50,32 @@ class InsightCoastLog:
       msg = "INSIGHT_COAST exit " + " ".join(fields)
     self.coasting = coast
     return msg
+
+
+OVERSHOOT_ACCEL = -0.05         # m/s^2: below this request while over set speed + margin, gas is withheld
+OVERSHOOT_ARM_MARGIN = 0.3      # m/s: over the set speed by more than this arms the rule
+OVERSHOOT_RELEASE_MARGIN = 0.1  # m/s: below set + this releases
+
+
+class InsightLongGuard:
+  """Insight only, openpilot long only. update() returns (accel, no_gas).
+
+  Overshoot guard: v > set + OVERSHOOT_ARM_MARGIN with accel < OVERSHOOT_ACCEL withholds gas (coast) while the
+  brake latch decides braking as before. Released when accel > 0, v < set + OVERSHOOT_RELEASE_MARGIN, or
+  set_speed <= 0 (not valid). accel is always returned unchanged."""
+
+  def __init__(self):
+    self.overshoot = False
+
+  def reset(self):
+    self.overshoot = False
+
+  def update(self, long_active, v_ego, set_speed, accel):
+    if not long_active:
+      self.reset()
+      return accel, False
+    if set_speed > 0.0 and v_ego > set_speed + OVERSHOOT_ARM_MARGIN and accel < OVERSHOOT_ACCEL:
+      self.overshoot = True
+    elif self.overshoot and (accel > 0.0 or v_ego < set_speed + OVERSHOOT_RELEASE_MARGIN or set_speed <= 0.0):
+      self.overshoot = False
+    return accel, self.overshoot

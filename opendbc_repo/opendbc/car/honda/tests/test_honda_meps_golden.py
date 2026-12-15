@@ -68,7 +68,7 @@ def scenario_curve_at_limit():
 
 
 def scenario_override_plan_target_and_ramp_back():
-  ci, _ = _start()
+  ci, _ = _start(override_follow=True)
   steps = [(False, 0.0, 0.0, 10.0, False)] + [(True, 5.0, 0.0, 10.0, False)] * 150
   steps += [(True, 5.0, -8.0, 10.0, True)] * 80 + [(True, 5.0, -8.0, 10.0, False)] * 300
   return _frames(ci, steps)

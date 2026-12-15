@@ -32,7 +32,8 @@ Limits (all inside the EPS's own, so its jump-reject fault and its clamps never 
   - engage: the trajectory starts at the measured angle and wheel rate, its limits ramp
     from ENGAGE_FLOOR to full and the effort fade eases the loop in over ENGAGE_FADE_S (no override setting shapes it)
   - |desired| <= panda's 3.6 m/s^2 angle; the sent angle never moves more than panda's 3.6 m/s^3 jerk step per frame
-  - override, setting "Follow Wheel During Override" on (OVERRIDE_FOLLOW_PARAM, default on): once the driver has
+  - override, setting "Follow Wheel During Override" on (OVERRIDE_FOLLOW_PARAM; openpilot reads it for the Accord only, default
+    on there; every other car and a controller without settings run with it off): once the driver has
     pressed the wheel more than FOLLOW_GATE_DEG away from the trajectory below FOLLOW_MAX_SPEED, the target follows the
     wheel until the release
     (frames stay DRIVE, so the EPS keeps damping the spring-back at the release); after the release the trajectory

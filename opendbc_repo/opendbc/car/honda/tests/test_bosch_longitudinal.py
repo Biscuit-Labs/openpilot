@@ -188,7 +188,8 @@ def test_civic_brake_edge_keeps_stopping_and_long_drop_behavior():
 
 
 def test_brake_fixes_run_on_bosch_a_harness_cars_only():
-  for identity in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G, CAR.HONDA_ACCORD):
+  for identity in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G, CAR.HONDA_ACCORD,
+                   CAR.HONDA_ODYSSEY_5G_MMR, CAR.ACURA_RDX_3G_MMR, CAR.ACURA_MDX_4G, CAR.ACURA_TLX_2G):
     controller = owner(identity)
     assert controller.brake_edge is not None and controller.brake_onset is not None
   for identity in CAR:

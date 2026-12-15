@@ -241,7 +241,7 @@ def get_honda_bosch_coast_force(v_ego: float, wind_factor: float, decel: float |
 def bosch_a_harness(cp):
   """A verified classic Bosch car running the Bosch-A radar harness (same car gate as BoschARadar)."""
   return (cp.carFingerprint in VERIFIED_BOSCH_A_CARS and not cp.radarUnavailable and
-          not cp.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD | HondaFlags.BOSCH_ALT_RADAR))
+          not cp.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD))
 
 def qualified(cp):
   return (cp.brand == "honda" and cp.carFingerprint in CLASSIC_BOSCH_CARS and cp.flags & HondaFlags.BOSCH and
@@ -308,11 +308,13 @@ class BoschLongitudinal:
     # Learns the zero-pedal decel behind the table (bosch_coast_learner.py). Updated and persisted whenever the toggle is on,
     # whether or not the band is running, from driver coasts and engaged zero-gas stretches alike.
     self.coast_learner = CivicCoastLearner(2 * DT_CTRL, coast_prior(cp.carFingerprint)) if bosch_a else None
-    # Smooth Launch: always on for every Bosch-A harness car, no toggle. The Accord launch tune above replaces it on that car
-    # when it is enabled (the two never stack): launch_open stays False while launch_tune_enabled.
-    self.launch_window = LaunchWindow(2 * DT_CTRL) if bosch_a else None
+    # Smooth Launch: always on for every Bosch-A harness car, no toggle, except while OdysseyGasResponse owns the gas
+    # error (its frozen 0.5 gasfactor would otherwise jump to LAUNCH_FACTOR 1.1 / GAIN_MIN 0.9 on launch). The Accord
+    # launch tune above replaces it on that car when it is enabled (the two never stack): launch_open stays False while launch_tune_enabled.
+    smooth_launch = bosch_a and self.gas_response is None
+    self.launch_window = LaunchWindow(2 * DT_CTRL) if smooth_launch else None
     self.launch_open = False
-    self.launch_learner = LaunchGainLearner() if bosch_a else None
+    self.launch_learner = LaunchGainLearner() if smooth_launch else None
     self.pitch_valid = False
     # MVL low-speed brake PID. Never on Bosch-A harness cars: BrakeOnsetCompensation / LowSpeedBrakeAssist already own
     # that regime and the two must not stack.

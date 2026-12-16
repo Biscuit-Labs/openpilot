@@ -188,7 +188,8 @@ def test_civic_brake_edge_keeps_stopping_and_long_drop_behavior():
 
 
 def test_brake_fixes_run_on_bosch_a_harness_cars_only():
-  for identity in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G, CAR.HONDA_ACCORD):
+  for identity in (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G, CAR.HONDA_ACCORD,
+                   CAR.HONDA_ODYSSEY_5G_MMR, CAR.ACURA_RDX_3G_MMR, CAR.ACURA_MDX_4G, CAR.ACURA_TLX_2G):
     controller = owner(identity)
     assert controller.brake_edge is not None and controller.brake_onset is not None
   for identity in CAR:
@@ -489,3 +490,50 @@ def test_set_launch_tune_applies_the_preference():
   civic = owner(CAR.HONDA_CIVIC_BOSCH)
   civic.set_launch_tune(True)
   assert not civic.launch_tune_enabled
+
+
+def test_brake_edge_needs_a_slowing_request():
+  """Downhill: a gas request (accel > 0) plus a negative hill term can put the force under the on threshold; no brake then.
+  Ported from bob-unify-car 336bf04370."""
+  from opendbc.car.honda.bosch_longitudinal import BoschABrakeEdge, BOSCH_A_BRAKE_FORCE_ON, BOSCH_A_BRAKE_MIN_HOLD_S
+  edge = BoschABrakeEdge(0.02)
+  low = BOSCH_A_BRAKE_FORCE_ON - 0.5
+  assert not edge.update(low, False, True, accel=0.05)
+  assert edge.update(low, False, True, accel=0.0)
+  # past the minimum hold, a gas request releases even with the force still low
+  for _ in range(int(BOSCH_A_BRAKE_MIN_HOLD_S / 0.02) + 2):
+    edge.update(low, False, True, accel=-0.1)
+  assert not edge.update(low, False, True, accel=0.05)
+  # stopping always brakes
+  assert edge.update(low, True, True, accel=0.05)
+
+
+def test_legacy_brake_path_needs_a_slowing_request():
+  """Odyssey (brake_edge is None) uses update_honda_bosch_braking: same accel guard as BoschABrakeEdge (0bb17c4b54)."""
+  from opendbc.car.honda.bosch_longitudinal import (update_honda_bosch_braking, BOSCH_BRAKE_FORCE_ON, BOSCH_BRAKE_FORCE_RELEASE)
+  low = BOSCH_BRAKE_FORCE_ON - 0.1
+  assert low < BOSCH_BRAKE_FORCE_ON and low <= BOSCH_BRAKE_FORCE_RELEASE
+  # brakes with accel <= 0 and low force
+  assert update_honda_bosch_braking(False, low, False, True, 0.0)
+  assert update_honda_bosch_braking(False, low, False, True, -0.3)
+  # no brake with accel > 0, even with the force under the on threshold
+  assert not update_honda_bosch_braking(False, low, False, True, 0.05)
+  # stopping still brakes with accel > 0
+  assert update_honda_bosch_braking(False, low, True, True, 0.05)
+  # a held brake releases once accel > 0, and keeps holding while accel <= 0
+  assert update_honda_bosch_braking(True, low, False, True, -0.1)
+  assert not update_honda_bosch_braking(True, low, False, True, 0.05)
+  # inactive never brakes
+  assert not update_honda_bosch_braking(True, low, True, False, -0.1)
+
+
+def test_legacy_controller_passes_the_planner_accel_to_the_brake():
+  # the Odyssey's field setup has no brake edge (radar harness off); a radarless Civic is the same legacy path in a unit test
+  controller = owner(CAR.HONDA_CIVIC_2022)
+  assert controller.brake_edge is None
+  controller.accel = 0.05
+  assert not controller._update_braking(-1.0, False, True)
+  controller.accel = -0.05
+  assert controller._update_braking(-1.0, False, True)
+  controller.accel = 0.05
+  assert controller._update_braking(-1.0, True, True)

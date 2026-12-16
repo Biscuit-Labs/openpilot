@@ -34,6 +34,7 @@ def make(identity=CAR.HONDA_CIVIC_BOSCH, coast=True, trusted=True):
 def step(controller, f, v, gas=100.0, stopping=False, active=True, pedal=False):
   """One call of the braking decision with a given pedal force and a nonzero gas command; returns braking."""
   controller.gas = gas
+  controller.accel = 0.0
   return controller._update_braking(f, stopping, active, v, pedal)
 
 
@@ -52,7 +53,7 @@ class Before:
     self.braking, self.hold_s, self.release_s, self.stopping = False, 0.0, math.inf, False
     self.ramp_s = BL.BOSCH_A_RELEASE_GAS_RAMP_S
 
-  def update(self, f, stopping, long_active):
+  def update(self, f, stopping, long_active, accel=0.0):
     if not long_active:
       self.reset()
       return False
@@ -62,9 +63,9 @@ class Before:
       self.braking = True
     elif self.braking:
       held = self.hold_s < BOSCH_A_BRAKE_MIN_HOLD_S and f <= BOSCH_A_BRAKE_HOLD_ESCAPE
-      self.braking = held or f <= BOSCH_BRAKE_FORCE_RELEASE
+      self.braking = held or (accel <= 0.0 and f <= BOSCH_BRAKE_FORCE_RELEASE)
     else:
-      self.braking = f < BOSCH_A_BRAKE_FORCE_ON
+      self.braking = accel <= 0.0 and f < BOSCH_A_BRAKE_FORCE_ON
     if self.braking:
       self.hold_s = self.hold_s + self.dt if was_braking else 0.0
       self.release_s = math.inf
@@ -97,7 +98,7 @@ def test_switch_off_matches_the_code_before_the_change_over_a_swept_grid(identit
       accel = float(rng.uniform(-1.0, 0.5))
       controller.accel = accel
       got = controller._update_braking(float(f[i]), stopping, active, float(v[i]), pedal)
-      want = old.update(float(f[i]), stopping, active)
+      want = old.update(float(f[i]), stopping, active, accel)
       assert got == want
       assert controller.gas == old.limit_gas(gas)
       assert (controller.brake_edge.hold_s, controller.brake_edge.release_s, controller.brake_edge.ramp_s) == \
@@ -213,7 +214,7 @@ def test_below_8_mps_nothing_changes_even_with_the_switch_on():
       a = on._update_braking(float(f), False, True, v)
       b = off._update_braking(float(f), False, True, v)
       if v < 8.0:
-        assert a == b == old.update(float(f), False, True)
+        assert a == b == old.update(float(f), False, True, accel)
         assert on.gas == off.gas
         assert not on.coast_in and not on.coast_withhold
     # exactly 8.0: the brake edge uses the coast thresholds, the hysteresis (v > 8) stays off

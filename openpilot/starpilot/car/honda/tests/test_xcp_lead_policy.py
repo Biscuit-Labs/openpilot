@@ -2212,3 +2212,13 @@ def test_r5_default_cap_is_8_mps_per_s(monkeypatch):
   step(2, -3.0)
   step(3, -3.0)
   assert abs(rad.tracks[22].vRel - (-4.2)) < 1e-6  # -5.0 + 2 cycles * 0.4 m/s (8.0 m/s per s * 0.05 s)
+
+
+def test_lead_policy_key_is_a_listed_param():
+  """Params::clearAll unlinks every file in the params directory whose name is not in params_keys.h (manager start and each
+  onroad/offroad transition), so an unlisted setting is deleted before radard reads it."""
+  import re
+  from pathlib import Path
+  from openpilot.starpilot.car.honda.xcp_radar_assist import LEAD_POLICY_KEY
+  listed = set(re.findall(r'\{"([A-Za-z0-9_]+)",\s*\{', (Path(__file__).resolve().parents[4] / 'common' / 'params_keys.h').read_text()))
+  assert KEY in listed and LEAD_POLICY_KEY in listed

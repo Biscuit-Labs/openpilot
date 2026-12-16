@@ -2261,7 +2261,8 @@ class SelfdriveD:
                      self.conditional_car_state_valid and CS.canValid and not CS.canTimeout and self.sm['deviceState'].started and
                      # controlsd's real CP has olc False under ICBM, so its longActive is False; use plannerd's definition.
                      (self.sm['carControl'].longActive or
-                      (self.icbm_long and CS.cruiseState.enabled and not CS.gasPressed and not CS.brakePressed)) and self.sm.seen['slcState'] and self.sm.alive['slcState'])
+                      (self.icbm_long and CS.cruiseState.enabled and not CS.gasPressed and not CS.brakePressed)) and
+                     self.sm.seen['slcState'] and self.sm.alive['slcState'])
     message_ns = int(self.sm.logMonoTime['slcState'])
     receipt_ns = int(self.sm.recv_time['slcState'] * 1e9)
     model_ns = int(self.sm.logMonoTime['modelV2'])

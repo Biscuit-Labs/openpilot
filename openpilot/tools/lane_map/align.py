@@ -515,6 +515,11 @@ def along(A: Drive, B: Drive, ai: int, bi: int, m: Measurements, holdout, opposi
     if not 0 < k < len(cost) - 1 or cost[k] / np.median(cost[fin]) > ALONG_SHARP:
       continue
     e0, e1, e2 = cost[k - 1:k + 2]
+    if not (np.isfinite(e0) and np.isfinite(e2)):
+      # the best shift is next to one that runs off A's end (or onto its gaps): like a lock at the edge of the
+      # search, the minimum may lie beyond it, so the window is dropped
+      stats['at_end'] = stats.get('at_end', 0) + 1
+      continue
     frac = 0.5 * (e0 - e2) / (e0 - 2 * e1 + e2) if e0 - 2 * e1 + e2 > 0 else 0.0
     sa = pa['s'][ac] + shifts[k] + frac  # B's window center is here on A
     if not 0 <= sa <= pa['s'][-1]:

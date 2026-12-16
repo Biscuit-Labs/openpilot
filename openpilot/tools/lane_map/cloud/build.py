@@ -26,7 +26,7 @@ from collections import defaultdict
 import numpy as np
 import requests
 
-from openpilot.starpilot.lane_map.extract import concat, unpack
+from openpilot.starpilot.lane_map.extract import concat, moved_m, unpack
 
 MIN_DRIVE_KM = 0.5
 MIN_MAP_MEASUREMENTS = 20  # a new drive with fewer against the map is aligned against the drives instead
@@ -90,9 +90,29 @@ def drive_dir(work: str, route_key: str) -> str:
   return os.path.join(work, 'drives', route_key.replace('/', '_'))
 
 
+def _forget(out: str):
+  """Drop a drive's trajectory and alignment, so a drive that no longer builds is not used with stale ones."""
+  for name in ('trajectory.npz', 'alignment.npz'):
+    try:
+      os.unlink(os.path.join(out, name))
+    except OSError:
+      pass
+
+
+def usable(path: str) -> bool:
+  """A drive dir with a trajectory of finite, positive length (an older build saved NaN ones for parked drives)."""
+  try:
+    with np.load(os.path.join(path, 'trajectory.npz')) as z:
+      s_end = float(z['s'][-1])
+  except (OSError, KeyError, IndexError, ValueError):
+    return False
+  return bool(np.isfinite(s_end) and s_end > 0)
+
+
 def build_drive(work: str, route_key: str) -> str | None:
   from openpilot.tools.lane_map.odometry import build_trajectory
   seg_dir = os.path.join(work, 'uploads', route_key)
+  out = drive_dir(work, route_key)
   parts = []
   for name in sorted(os.listdir(seg_dir)):
     if name.endswith('.npz'):
@@ -102,16 +122,29 @@ def build_drive(work: str, route_key: str) -> str | None:
     d = concat(parts)
   except ValueError as e:
     print(f'  {route_key}: {e}')
+    _forget(out)
     return None
   if len(d['gps_t']) < 30 or len(d['mv_t']) < 100:
     print(f'  {route_key}: too little GPS or model data')
+    _forget(out)
     return None
-  out = drive_dir(work, route_key)
+  # a route where the car never moved (ignition on while parked) makes the odometry singular: skip it up front
+  moved = moved_m(d)
+  if not moved >= MIN_DRIVE_KM * 1000:
+    print(f'  {route_key}: moved only {moved:.0f} m (parked)')
+    _forget(out)
+    return None
   os.makedirs(out, exist_ok=True)
   np.savez_compressed(os.path.join(out, 'lane_map_inputs.npz'), **d)
-  tr = build_trajectory(d)
-  if tr.s[-1] < MIN_DRIVE_KM * 1000:
-    print(f'  {route_key}: only {tr.s[-1]:.0f} m')
+  try:
+    tr = build_trajectory(d)
+  except Exception as e:  # one drive must not stop the map
+    print(f'  {route_key}: odometry failed: {type(e).__name__}: {e}')
+    _forget(out)
+    return None
+  if not (np.isfinite(tr.s[-1]) and np.isfinite(tr.gps_pos_rms)) or tr.s[-1] < MIN_DRIVE_KM * 1000:
+    print(f'  {route_key}: odometry gave {tr.s[-1]:.0f} m, GPS residual {tr.gps_pos_rms:.1f} m: skipped')
+    _forget(out)
     return None
   tr.save(os.path.join(out, 'trajectory.npz'))
   # the drive changed: its old alignment no longer fits its distance axis
@@ -197,17 +230,22 @@ def main():
   host = Host(base, token)
   os.makedirs(args.work, exist_ok=True)
 
+  # set while a build is owed: new uploads were synced but no map from them has been exported yet, so a run that
+  # failed after syncing is retried by the next one instead of finding "nothing new"
+  pending = os.path.join(args.work, '.pending')
   changed = sync(host, args.work)
+  if changed:
+    open(pending, 'w').close()
   for route_key in sorted(changed):
     build_drive(args.work, route_key)
   drives_root = os.path.join(args.work, 'drives')
   paths = sorted(os.path.join(drives_root, d) for d in os.listdir(drives_root)) if os.path.isdir(drives_root) else []
-  paths = [d for d in paths if os.path.exists(os.path.join(d, 'trajectory.npz'))]
+  paths = [d for d in paths if usable(d)]
   if not paths:
     print('no drives yet')
     return
   out = os.path.join(args.work, 'map')
-  if changed or args.joint:
+  if changed or args.joint or os.path.exists(pending) or not os.path.exists(os.path.join(out, 'index.json')):
     align_all(paths, args.joint, out)
   else:
     print('nothing new')
@@ -218,6 +256,10 @@ def main():
   print(f'export: {len(index["tiles"])} tiles from {len(paths)} drives')
   if not args.no_publish:
     publish(host, out)
+  try:
+    os.unlink(pending)
+  except OSError:
+    pass
 
 
 if __name__ == '__main__':

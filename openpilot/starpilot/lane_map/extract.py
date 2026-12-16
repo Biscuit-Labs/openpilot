@@ -16,6 +16,7 @@ import numpy as np
 
 MV_X = (0.0, 10.0, 20.0, 40.0)  # metres ahead at which lane lines and edges are sampled
 FORMAT = 1                      # bump when keys or meanings change; uploads carry it
+MIN_MOVED_M = 50.0              # a segment whose wheels covered less is parked: not plotted, kept or uploaded
 
 
 def read_events(path: str):
@@ -98,6 +99,18 @@ def arrays(cs, gps, dm, mv) -> dict[str, np.ndarray]:
     'gps_speed': gps_a[:, 4], 'gps_bearing': gps_a[:, 5], 'gps_hacc': gps_a[:, 6], 'gps_bearing_acc': gps_a[:, 7],
     'gps_unix': gps_a[:, 8], 'gps_external': gps_a[:, 9],
   }
+
+
+def moved_m(data: dict[str, np.ndarray]) -> float:
+  """Metres the wheels covered (carState vEgoRaw over time); 0 for no carState."""
+  t, v = np.asarray(data['cs_t'], dtype=np.float64), np.asarray(data['cs_v'], dtype=np.float64)
+  if len(t) < 2:
+    return 0.0
+  return float(np.nansum(np.abs(v[1:]) * np.diff(t)))
+
+
+def parked(data: dict[str, np.ndarray]) -> bool:
+  return not moved_m(data) >= MIN_MOVED_M
 
 
 def compact(data: dict[str, np.ndarray]) -> dict[str, np.ndarray]:

@@ -43,10 +43,11 @@ export function intersects(bbox, view) {
 export function routes(segments) {
   const byRoute = new Map()
   for (const s of segments) {
-    const r = byRoute.get(s.route) || { route: s.route, segments: [], km: 0, time: null, uploaded: 0, bbox: [...s.bbox] }
+    const r = byRoute.get(s.route) || { route: s.route, segments: [], km: 0, time: null, uploaded: 0, hosts: {}, bbox: [...s.bbox] }
     r.segments.push(s)
     r.km += s.km || 0
     r.uploaded += s.uploaded ? 1 : 0
+    for (const h of s.hosts || []) r.hosts[h] = (r.hosts[h] || 0) + 1
     if (s.time && (!r.time || s.time < r.time)) r.time = s.time
     r.bbox = [Math.min(r.bbox[0], s.bbox[0]), Math.min(r.bbox[1], s.bbox[1]), Math.max(r.bbox[2], s.bbox[2]), Math.max(r.bbox[3], s.bbox[3])]
     byRoute.set(s.route, r)
@@ -243,6 +244,14 @@ export const LaneMapPage = {
     this.map?.close()
   },
   methods: {
+    // which hosts have this drive's segments, e.g. "192.168.2.250:8790 (14/14)"
+    hostsText(drive) {
+      return Object.entries(drive.hosts).map(([h, n]) => {
+        let label = h
+        try { label = new URL(h).host } catch {}
+        return `${label} (${n}/${drive.segments.length})`
+      }).join(", ")
+    },
     ensureMap() {
       if (this.map || !this.$refs.canvas) return
       this.map = markRaw(new RasterMap(this.$refs.canvas, () => { this.zoom = this.map?.zoom ?? this.zoom }))
@@ -360,7 +369,7 @@ export const LaneMapPage = {
               <ul>
                 <li v-for="drive in drives" :key="drive.route">
                   <button type="button" class="gx-lane-map__drive" :class="{ 'gx-lane-map__drive--selected': selected === drive.route }" @click="focus(drive)">
-                    <span><strong>{{ when(drive.time) }}</strong><small>{{ drive.route }}</small></span>
+                    <span><strong>{{ when(drive.time) }}</strong><small>{{ drive.route }}</small><small v-if="status.upload && Object.keys(drive.hosts).length" class="gx-lane-map__drive-hosts">on {{ hostsText(drive) }}</small></span>
                     <span class="gx-lane-map__drive-meta">{{ distance(drive.km) }} · {{ drive.segments.length }} seg<template v-if="status.upload"> · {{ drive.uploaded }}/{{ drive.segments.length }} up</template></span>
                   </button>
                 </li>

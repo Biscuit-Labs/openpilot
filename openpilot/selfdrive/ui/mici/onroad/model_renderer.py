@@ -12,6 +12,7 @@ from openpilot.starpilot.ui.long_state import lane_style_from_sm
 from openpilot.starpilot.ui.onroad_customization import ROAD_COLORS
 from openpilot.starpilot.lateral.lane_feedback import BLUE, direction as lane_centering_direction
 from openpilot.starpilot.ui.blendful_renderer import BlendfulRenderer
+from openpilot.starpilot.ui.lane_map_renderer import LaneMapRenderer
 from openpilot.starpilot.ui.radar_points import RadarPointsRenderer
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
@@ -109,6 +110,7 @@ class ModelRenderer(ModelGeometry, Widget):
     )
     self._rainbow_path = RainbowPath()
     self.blendful = BlendfulRenderer(rect_relative=True)
+    self.lane_map = LaneMapRenderer(rect_relative=True)
     # Smaller dots for the 536 px screen; points off the view are dropped.
     self.radar_points = RadarPointsRenderer(4.0, 5.5, rect_relative=True)
     self.road_style = {}
@@ -197,6 +199,8 @@ class ModelRenderer(ModelGeometry, Widget):
     # Draw elements (hide when disengaged)
     if self._visual_status() != UIStatus.DISENGAGED:
       self._draw_lane_lines()
+      if lane_map := getattr(self, 'lane_map', None):
+        lane_map.draw(self._rect)
       self._draw_path(sm)
       if blendful := getattr(self, 'blendful', None):
         blendful.draw(self._rect)
@@ -339,6 +343,8 @@ class ModelRenderer(ModelGeometry, Widget):
     self._update_experimental_gradient()
     if blendful := getattr(self, 'blendful', None):
       blendful.update(self, max_idx)
+    if lane_map := getattr(self, 'lane_map', None):
+      lane_map.update(self, max_idx)
 
   def _update_experimental_gradient(self):
     """Pre-calculate experimental mode gradient colors"""

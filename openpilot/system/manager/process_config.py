@@ -128,6 +128,11 @@ def lane_map(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started and (params.get_bool("LaneMapEnabled") or params.get_bool("LaneMapUpload"))
 
 
+def lane_map_live(started: bool, params: Params, CP: car.CarParams) -> bool:
+  from openpilot.starpilot.lane_map.settings import read
+  return started and read(params).live
+
+
 def sentry_motion(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started and sentry_enabled(params)
 
@@ -213,6 +218,7 @@ procs = [
   PythonProcess("locationd", "openpilot.selfdrive.locationd.locationd", only_onroad),
   MapdShadowProcess(),
   PythonProcess("lane_mapd", "openpilot.starpilot.lane_map.daemon", lane_map, enabled=platform.system() == "Linux"),
+  PythonProcess("lane_map_live", "openpilot.starpilot.lane_map.live", lane_map_live, enabled=platform.system() == "Linux"),
   PythonProcess("map_snapshot_operations", "openpilot.starpilot.maps.operation_owner", only_offroad, enabled=platform.system() == "Linux"),
   NativeProcess("_pandad", "openpilot/selfdrive/pandad", ["./pandad"], always_run, enabled=False),
   PythonProcess("calibrationd", "openpilot.selfdrive.locationd.calibrationd", only_onroad),

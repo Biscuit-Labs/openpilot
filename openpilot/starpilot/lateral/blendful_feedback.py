@@ -13,7 +13,8 @@ SERVICE = 'starpilotBlendfulState'
 VERSION = 1
 
 
-def feedback_message(blendful, *, model_valid: bool, model_mono_time: int):
+def feedback_message(blendful, *, model_valid: bool, model_mono_time: int, lane_map=None):
+  """lane_map: the frame's lane_map.assist.AssistState, or None while the Lane Map's Blendful options are off."""
   event = messaging.new_message(SERVICE, valid=model_valid)
   state = event.starpilotBlendfulState
   state.version = VERSION
@@ -25,6 +26,11 @@ def feedback_message(blendful, *, model_valid: bool, model_mono_time: int):
   state.rightProb = float(blendful.r_prob)
   state.laneWidth = float(blendful.lane_width.x)
   state.modelMonoTime = model_mono_time
+  if lane_map is not None:
+    state.laneMapUsed = bool(lane_map.used)
+    state.laneMapFilled = [bool(v) for v in lane_map.filled]
+    state.laneMapBlendWeight = float(lane_map.blend_weight)
+    state.laneMapReason = str(lane_map.reason)[:40]
   return event
 
 

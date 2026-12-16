@@ -264,11 +264,55 @@ km 8-11 of 14, where the map is drive 7b alone, the joint solve leaves 14 0.2-0.
 puts it on 7b's lines. Along the road, the map's curvature is the road's while a drive's includes its lane changes
 and its wander in the lane, so along-road residuals against the map stay around 1 m even for a drive in the map.
 
+## Live: the map attached to the model
+
+The **Lane Map** page (Driving Controls on the device, its own section in Galaxy) has five settings, all off by default
+(`starpilot/lane_map/settings.py`):
+
+- **Shadow Mode** (`LaneMapShadow`): match each drive to the map and log map against model. Never steers.
+- **Show Map Lanes** (`LaneMapOverlay`): draw the map's lines (violet) and edges on the driving view while matched.
+- **Fill Gaps** (`LaneMapFillGaps`): Blendful takes the left or right line from the map when the model is unsure of it.
+- **Blend Into Path** (`LaneMapBlend`, **Blend Strength** `LaneMapBlendStrength`, default 30%): the map's lines are mixed
+  into the model's for Blendful.
+
+Any of them starts `lane_map_live` onroad (`starpilot/lane_map/live.py`, matching in `localize.py`). It publishes
+`starpilotLaneMapState` at 20 Hz: the map's lines and edges ahead at the model's `X_IDXS`, `valid`, `confidence`, the
+GPS correction, and the map-minus-model disagreement at 10-30 m with running shadow statistics (also saved every
+minute to `<lane map root>/shadow/<start time>.json` while Shadow is on). Where along the road comes from lag-compensated
+GPS. Which way the car faces comes from the yaw rate, pulled toward the GPS bearing, then corrected by the slope
+between the model's confident lines and the map's. Across the road the drive is placed as `mapmatch.py` places
+whole drives:
+the model's lines and edges at the car against the map's at every correction within 12 m, summed over the last 200 m
+with the correction allowed to drift (GPS's moves ~0.2 m/s), decided only when it fits and no other minimum more than
+1.2 m away fits nearly as well. Within the decided basin each frame's own lines set the exact place.
+
+The two steering modes act only through Blendful (`starpilot/lane_map/assist.py`, called in modeld): they replace or
+blend the lane lines Blendful reads, never modelV2. The map is used only while valid, confident (>= 0.3) and under
+300 ms old, and is dropped for 2 s whenever a confident model line disagrees with the map's by more than 0.5 m.
+`starpilotBlendfulState.laneMapUsed / laneMapFilled / laneMapReason` log what it did.
+
+Replay of route `12` against a map built from the other eight drives (leave-one-out, `export.py` on eight dirs):
+
+| | |
+|---|---|
+| valid | 24.7 of 39.1 km moving (63%); most of the rest is road the other drives never covered (`offMap`) |
+| map minus model, 10-30 m | median 0.08 m, p90 0.28 m, 4.7% over 0.5 m (mostly 0.5-2 m: splits, merges, intersections) |
+| at 40 m, model line p > 0.7 | median 0.11 m, p90 0.37 m |
+| confidence | median 0.72 |
+| update | 0.4 ms median on a laptop |
+
+Before the drift allowance and per-frame placement it was valid on 20% with a p90 of 0.79 m: GPS's error across the
+road moves 0.4 m in 5 s, so a fixed correction over 200 m smeared it.
+
+New in `params_keys.h` and the cereal schema: `libparams_c.so` must be rebuilt for the settings to save on the device,
+and loggerd (services.h) for `starpilotLaneMapState` to be logged.
+
 ## Next
 
 1. The merge should reject a drive whose line is 0.5-1 m off the others rather than average it in (a weighted median
    per cluster, or a gate against the consensus). Drive 14's km 1-2 above is probably one.
 2. Matched drives on roads the map does not have yet are tied to each other only by the `--onto` fallback, and a drive
    half on the map is not: run `build.py --joint` once in a while.
-3. Planner: on the device, match the live drive to the map the same way (the lateral window decision works on
-   200 m), and publish the road ahead with a validity that the planner must check before using it.
+3. Planner: the live match and its validity are in place (above) and feed Blendful. Next: Shadow drives on more roads,
+   the disagreement tail (lane splits and merges, where the map's line tracking can pick the other branch), and
+   showing the shadow statistics in Galaxy.

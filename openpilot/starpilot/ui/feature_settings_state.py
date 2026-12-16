@@ -65,6 +65,7 @@ class FeaturePage(StrEnum):
   CONDITIONAL_CEM = "conditional/cem"
   CONDITIONAL_CCM = "conditional/ccm"
   NIGHT_STAR = "night_star"
+  LANE_MAP = "lane_map"
 
 
 TORQUE_CONFIRM_ACTIONS = frozenset(("torque_adopt", "torque_reset", "torque_reset_profile", "torque_rebase",

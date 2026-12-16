@@ -1,0 +1,76 @@
+import tempfile
+import unittest
+
+from openpilot.common.params import Params
+from openpilot.starpilot.galaxy.settings import AuthorityContext, SettingsChanged, SettingsGateway
+from openpilot.starpilot.galaxy.tests.test_night_star_settings import vehicle
+from openpilot.starpilot.saved_source import read_saved
+
+
+class TestLaneMapSettings(unittest.TestCase):
+  def setUp(self):
+    temporary = tempfile.TemporaryDirectory()
+    self.addCleanup(temporary.cleanup)
+    self.params = Params(temporary.name)
+    cp = vehicle()
+    self.context = AuthorityContext(False, cp, cp.to_bytes())   # driving: every row is live
+    self.gateway = SettingsGateway(self.params, self, clock=lambda: 100.0)
+
+  def sample(self) -> AuthorityContext:
+    return self.context
+
+  def page(self, page='lane_map'):
+    return self.gateway.page(page, 'session', b'generation')
+
+  def row(self, label):
+    return next(row for row in self.page()['rows'] if row['label'] == label)
+
+  def saved(self, key):
+    return read_saved(self.params, key, 16)[0]
+
+  def set(self, label, value=None, direction=0):
+    page = self.page()
+    index = next(i for i, row in enumerate(page['rows']) if row['label'] == label)
+    intent = self.gateway.preview(page['view'], index, direction, 'session', b'generation', value=value)
+    return self.gateway.confirm(intent['intent'], 'session', b'generation')
+
+  def test_the_hub_links_the_page(self):
+    self.assertIn('Lane Map', {row['label'] for row in self.page('hub')['rows']})
+
+  def test_rows_default_off(self):
+    self.assertEqual([row['label'] for row in self.page()['rows']],
+                     ['Shadow Mode', 'Show Map Lanes', 'Fill Gaps', 'Blend Into Path', 'Blend Strength'])
+    for label in ('Shadow Mode', 'Show Map Lanes', 'Fill Gaps', 'Blend Into Path'):
+      self.assertEqual(self.row(label)['value'], 'Off')
+      self.assertTrue(self.row(label)['available'])
+    self.assertEqual(self.row('Blend Strength')['value'], '30')
+    self.assertFalse(self.row('Blend Strength')['available'])
+
+  def test_toggles_save_onroad(self):
+    self.assertTrue(self.set('Shadow Mode', 'On'))
+    self.assertEqual(self.saved('LaneMapShadow'), b'1')
+    self.assertTrue(self.set('Show Map Lanes', 'On'))
+    self.assertEqual(self.saved('LaneMapOverlay'), b'1')
+    self.assertTrue(self.set('Fill Gaps', 'On'))
+    self.assertEqual(self.saved('LaneMapFillGaps'), b'1')
+    self.assertTrue(self.set('Fill Gaps', 'Off'))
+    self.assertEqual(self.saved('LaneMapFillGaps'), b'0')
+
+  def test_blendful_modes_say_when_blendful_is_off(self):
+    self.params.put_bool('LaneCentering', False, block=True)
+    self.assertIn('Needs Blendful on', self.row('Fill Gaps')['reason'])
+    self.params.put_bool('Blendful', True, block=True)
+    self.assertNotIn('no effect until then', self.row('Fill Gaps')['reason'])
+    self.params.put_bool('LaneCentering', True, block=True)
+    self.assertIn('Needs Lane Centering off', self.row('Blend Into Path')['reason'])
+
+  def test_strength_needs_blend_and_saves_a_fraction(self):
+    self.assertTrue(self.set('Blend Into Path', 'On'))
+    row = self.row('Blend Strength')
+    self.assertTrue(row['available'])
+    self.assertEqual((row['minimum'], row['maximum'], row['unit']), (5.0, 100.0, '%'))
+    self.assertTrue(self.set('Blend Strength', '45'))
+    self.assertEqual(self.saved('LaneMapBlendStrength'), b'0.45')
+    self.assertEqual(self.row('Blend Strength')['value'], '45')
+    with self.assertRaises(SettingsChanged):
+      self.set('Blend Strength', '150')

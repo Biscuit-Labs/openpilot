@@ -47,6 +47,8 @@ from openpilot.starpilot.lateral.auto_lane_change import (
 )
 from openpilot.starpilot.lateral.blendful import MIN_SPEED as BLENDFUL_MIN_SPEED, Blendful, read_min_speed as blendful_min_speed
 from openpilot.starpilot.lateral.blendful_feedback import feedback_message
+from openpilot.starpilot.lane_map.assist import MapAssist
+from openpilot.starpilot.lane_map.settings import LaneMapSettings, read as read_lane_map_settings
 from openpilot.starpilot.lateral.lane_change_status_wire import (
   Direction as StatusDirection, LaneChangeStatus, Phase as StatusPhase, encode_optional as encode_lane_status,
 )
@@ -504,7 +506,8 @@ def main(demo=False):
     (["chestnutGpuState"] if CHESTNUT else [])
   pm = PubMaster(pub_socks)
   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
-                  "carControl", "controlsState", "lateralDelay", "starpilotNavigation", "longitudinalPlan"])
+                  "carControl", "controlsState", "lateralDelay", "starpilotNavigation", "longitudinalPlan",
+                  "starpilotLaneMapState"])
 
   publish_state = PublishState()
   params = Params()
@@ -546,6 +549,9 @@ def main(demo=False):
   blendful = Blendful()
   blendful_enabled = False
   blendful_engage_speed = BLENDFUL_MIN_SPEED
+  # Lane Map: the lines Blendful steers by may carry the map's (starpilot/lane_map/assist.py); off unless asked for.
+  lane_map_assist = MapAssist()
+  lane_map_opts = LaneMapSettings()
   params_ticks = 0
 
   while True:
@@ -596,6 +602,7 @@ def main(demo=False):
       custom_model = isinstance(model_id, str) and model_id not in (DEFAULT_SMALL, BUNDLED_CURRENT)
       blendful_enabled = params.get_bool("Blendful") and not params.get_bool("LaneCentering") and custom_model
       blendful_engage_speed = blendful_min_speed(params)
+      lane_map_opts = read_lane_map_settings(params)
     params_ticks += 1
     lateral_delay = scheduled_lateral_delay(lat_delay_schedule, v_ego, sm["lateralDelay"].lateralDelay)
     subaru_tau = subaru_smooth_seconds(v_ego, subaru_smoothing)
@@ -698,8 +705,12 @@ def main(demo=False):
         assert laboratory_action is not None
         action = laboratory_action
       else:
+        blendful_lines = model_output
+        if blendful_enabled and lane_map_opts.control:
+          blendful_lines = lane_map_assist.lines(model_output, sm["starpilotLaneMapState"] if sm.seen["starpilotLaneMapState"] else None,
+                                                 sm.logMonoTime["starpilotLaneMapState"], time.monotonic_ns(), lane_map_opts)
         action = model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
-                                             blendful=partial(blendful.update, model_output, v_ego, blendful_active,
+                                             blendful=partial(blendful.update, blendful_lines, v_ego, blendful_active,
                                                               enabled=blendful_enabled, min_speed=blendful_engage_speed))
       filter_action(action, prev_action, v_ego, subaru_tau)
       prev_action = action
@@ -751,7 +762,8 @@ def main(demo=False):
 
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, extrinsics_calibration_seen)
-      blendful_send = feedback_message(blendful, model_valid=bool(modelv2_send.valid), model_mono_time=modelv2_send.logMonoTime)
+      blendful_send = feedback_message(blendful, model_valid=bool(modelv2_send.valid), model_mono_time=modelv2_send.logMonoTime,
+                                       lane_map=lane_map_assist.state if blendful_enabled and lane_map_opts.control else None)
       receipt_owner.publish(pm, time.monotonic_ns())
       pm.send('modelV2', modelv2_send)
       pm.send('starpilotBlendfulState', blendful_send)

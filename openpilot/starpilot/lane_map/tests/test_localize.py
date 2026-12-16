@@ -1,0 +1,135 @@
+import json
+import math
+
+import numpy as np
+import pytest
+
+from openpilot.starpilot.lane_map.geometry import enu_to_latlon
+from openpilot.starpilot.lane_map.localize import (X_IDXS, Fix, Localizer, MapIndex, ModelLines, join_roads, load_index,
+                                                   tile_keys)
+
+REF = (40.0, -75.0)
+LINES = [-5.4, -1.8, 1.8, 5.4]       # three lanes about the axis, right-positive
+EDGES = [-6.6, 6.6]
+
+
+def road_feature(e0, n0, heading_deg, length, lines=LINES, edges=EDGES, step=8.0):
+  """A straight 'road' feature (roadmap.features' form) starting at ENU (e0, n0), heading degrees clockwise from north."""
+  h = math.radians(heading_deg)
+  s = np.arange(0.0, length + 1e-6, step)
+  e, n = e0 + s * math.sin(h), n0 + s * math.cos(h)
+  lat, lon = enu_to_latlon(e, n, *REF)
+  k = len(s)
+  return {'k': 'road', 'i': 0, 'n': 5, 'p': np.c_[lat, lon].tolist(), 'h': [heading_deg] * k, 'c': [0.0] * k,
+          'g': [0.0] * k, 'nl': [len(lines) - 1] * k, 'w': [[3.6] * (len(lines) - 1)] * k, 'y': [list(lines)] * k,
+          'e': [list(edges) if edges else [None, None]] * k}
+
+
+def model_seeing(offset, lines=LINES, edges=EDGES, heading_err=0.0):
+  """What a perfect model sees from offset (m right of the axis) on the straight road, heading_err rad left of it."""
+  ys = np.asarray(lines)[:, None] - offset + heading_err * X_IDXS[None, :]
+  near = np.argsort(np.abs(ys[:, 0]))
+  left = sorted([i for i in near if ys[i, 0] < 0], key=lambda i: -ys[i, 0])
+  right = sorted([i for i in near if ys[i, 0] >= 0], key=lambda i: ys[i, 0])
+  out = np.full((4, len(X_IDXS)), np.nan)
+  probs = np.zeros(4)
+  for slot, group, j in ((1, left, 0), (0, left, 1), (2, right, 0), (3, right, 1)):
+    if len(group) > j:
+      out[slot], probs[slot] = ys[group[j]], 0.95
+  edge_y = (np.asarray(edges)[:, None] - offset + heading_err * X_IDXS[None, :]) if edges else np.full((2, len(X_IDXS)), np.nan)
+  return ModelLines(np.nan_to_num(out), probs, np.full(4, 0.1), np.nan_to_num(edge_y), np.full(2, 0.3 if edges else 5.0))
+
+
+def drive(loc, index, model, gps_east_error, n=200, v=25.0, start_n=50.0, offset=0.0):
+  res = None
+  for i in range(n):
+    t = i * 0.05
+    north = start_n + v * t
+    # the GPS fix is GPS_LAG behind; place it where the car was then, plus the error
+    lat, lon = enu_to_latlon(offset + gps_east_error, north - v * 0.5, *REF)
+    fix = Fix(float(lat), float(lon), 0.0, v, 3.0, t)
+    res = loc.update(t, v, 0.0, fix, model, index)
+  return res
+
+
+def straight_index(**kw):
+  return MapIndex(join_roads([road_feature(0.0, 0.0, 0.0, 2000.0, **kw)], *REF), REF)
+
+
+def test_matches_and_removes_gps_error():
+  loc = Localizer()
+  res = drive(loc, straight_index(), model_seeing(0.0), gps_east_error=2.5)
+  assert res.status == 'matched' and res.valid
+  assert res.gps_bias == pytest.approx(-2.5, abs=0.1)
+  assert res.axis_offset == pytest.approx(0.0, abs=0.1)
+  # the map's ego lines come out where the model sees them, all the way out
+  assert np.nanmax(np.abs(res.lines[1] - (-1.8))) < 0.15
+  assert np.nanmax(np.abs(res.lines[2] - 1.8)) < 0.15
+  assert res.coverage > 150
+  assert np.all(np.abs(res.disagreement[1:3]) < 0.15)
+  n, mean, p90 = loc.shadow_stats()
+  assert n > 0 and mean < 0.15
+
+
+def test_off_center_lane():
+  loc = Localizer()
+  res = drive(loc, straight_index(), model_seeing(3.6), gps_east_error=-1.5, offset=3.6)
+  assert res.status == 'matched'
+  assert res.axis_offset == pytest.approx(3.6, abs=0.15)
+  assert np.nanmean(res.lines[1]) == pytest.approx(-1.8, abs=0.15)
+
+
+def test_repeating_lines_without_edges_are_ambiguous():
+  lines = [-9.0, -5.4, -1.8, 1.8, 5.4, 9.0]
+  loc = Localizer()
+  res = drive(loc, straight_index(lines=lines, edges=None), model_seeing(0.0, lines=lines, edges=None), gps_east_error=0.0)
+  assert res.status == 'ambiguous' and not res.valid
+
+
+def test_wrong_direction_and_off_road():
+  loc = Localizer()
+  index = MapIndex(join_roads([road_feature(0.0, 2000.0, 180.0, 2000.0)], *REF), REF)   # southbound only
+  assert drive(loc, index, model_seeing(0.0), 0.0, n=20).status == 'offMap'
+  far = MapIndex(join_roads([road_feature(500.0, 0.0, 0.0, 2000.0)], *REF), REF)
+  assert drive(Localizer(), far, model_seeing(0.0), 0.0, n=20).status == 'offMap'
+
+
+def test_no_gps_and_stale_gps():
+  loc = Localizer()
+  m = model_seeing(0.0)
+  assert loc.update(0.0, 20.0, 0.0, None, m, straight_index()).status == 'noGps'
+  lat, lon = enu_to_latlon(0.0, 100.0, *REF)
+  assert loc.update(10.0, 20.0, 0.0, Fix(float(lat), float(lon), 0.0, 20.0, 3.0, 5.0), m, straight_index()).status == 'noGps'
+  assert loc.update(10.0, 20.0, 0.0, Fix(float(lat), float(lon), 0.0, 20.0, 50.0, 10.0), m, straight_index()).status == 'noGps'
+
+
+def test_heading_refined_from_lines():
+  # the GPS bearing is 1 degree off; the model's lines show the road straight ahead
+  loc = Localizer()
+  index = straight_index()
+  m = model_seeing(0.0)
+  res = None
+  for i in range(400):
+    t = i * 0.05
+    lat, lon = enu_to_latlon(0.0, 50.0 + 25.0 * t - 12.5, *REF)
+    res = loc.update(t, 25.0, 0.0, Fix(float(lat), float(lon), 1.0, 25.0, 3.0, t), m, index)
+  assert res.status == 'matched'
+  assert abs(res.heading_error) < math.radians(0.2)
+  assert np.nanmax(np.abs(res.lines[2] - 1.8)) < 0.3
+
+
+def test_pieces_cut_at_tiles_are_joined(tmp_path):
+  a = road_feature(0.0, 0.0, 0.0, 400.0)
+  b = road_feature(0.0, 400.0, 0.0, 400.0)   # starts at a's last point, as export.split_by_tile leaves them
+  roads = join_roads([b, a], *REF)
+  assert len(roads) == 1 and roads[0].s[-1] == pytest.approx(800.0, abs=0.5)
+
+  deg = 0.05
+  (tmp_path / 'tiles').mkdir()
+  (tmp_path / 'index.json').write_text(json.dumps({'version': 'v1', 'tile_deg': deg, 'tiles': []}))
+  lat, lon = enu_to_latlon(0.0, 100.0, *REF)
+  key = sorted(tile_keys(float(lat), float(lon), deg, radius=0))[0]
+  (tmp_path / 'tiles' / f'{key}.json').write_text(json.dumps({'features': [a, b, {'k': 'line', 'i': 1, 'p': []}]}))
+  index = load_index(str(tmp_path), float(lat), float(lon))
+  assert index.version == 'v1' and len(index.roads) == 1
+  assert load_index(str(tmp_path / 'missing'), float(lat), float(lon)).roads == []

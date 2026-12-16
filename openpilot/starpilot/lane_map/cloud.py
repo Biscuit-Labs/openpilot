@@ -158,10 +158,12 @@ class Client:
     return data
 
   def sync_map(self, area: list[float] | None) -> int:
-    """Download the aligned map's tiles that touch area [lat0, lon0, lat1, lon1]. Returns the tile count kept."""
+    """Download the aligned map's tiles that touch area [lat0, lon0, lat1, lon1]. Returns the tile count kept.
+    The local map is this host's only: a host without a map leaves none, and another host's tiles are replaced."""
     try:
       raw = self._get(f'{self.base}/v1/map/index.json', MAX_INDEX_BYTES)
     except FileNotFoundError:
+      store.clear_map()
       return 0
     index = json.loads(raw)
     deg = float(index.get('tile_deg', 0.05))
@@ -184,7 +186,10 @@ class Client:
         have = json.load(f)
     except (OSError, ValueError):
       have = {}
-    have_version = have.get('version') if isinstance(have, dict) else None
+    same_host = isinstance(have, dict) and have.get('host') == self.base
+    if not same_host:
+      store.clear_map()
+    have_version = have.get('version') if same_host else None
     for key in want:
       dest = os.path.join(local, 'tiles', key + '.json')
       if have_version == version and os.path.exists(dest):
@@ -194,5 +199,5 @@ class Client:
       if name.endswith('.json') and name[:-5] not in want:
         os.unlink(os.path.join(local, 'tiles', name))
     store.write_atomic(os.path.join(local, 'index.json'),
-                       json.dumps({'version': version, 'tile_deg': deg, 'tiles': sorted(want)}).encode())
+                       json.dumps({'host': self.base, 'version': version, 'tile_deg': deg, 'tiles': sorted(want)}).encode())
     return len(want)

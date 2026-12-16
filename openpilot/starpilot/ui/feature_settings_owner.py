@@ -62,6 +62,7 @@ from openpilot.starpilot.longitudinal.output_max import KEY as OUTPUT_MAX_KEY
 from openpilot.starpilot.ui.tesla_coop_feature import TeslaCoopFeature
 from openpilot.starpilot.ui.tesla_screen_feature import TeslaScreenFeature, KEYS as TESLA_SCREEN_KEYS
 from openpilot.starpilot.ui.night_star_feature import NightStarFeature, KEYS as NIGHT_STAR_KEYS
+from openpilot.starpilot.ui.lane_map_feature import LaneMapFeature, KEYS as LANE_MAP_KEYS
 from openpilot.starpilot.ui.ford_bluepilot_feature import FordBluePilotFeature, KEYS as FORD_BLUEPILOT_KEYS
 from openpilot.starpilot.ui.ford_cluster_feature import FordClusterFeature
 from openpilot.starpilot.ui.ford_rear_fog_feature import FordRearFogFeature
@@ -184,6 +185,7 @@ class FeatureSettingsOwner:
     self.long_profiles = LongProfileFeature(self)
     self.tesla_screen = TeslaScreenFeature(self)
     self.night_star = NightStarFeature(self)
+    self.lane_map = LaneMapFeature(self)
     self.tesla_coop = TeslaCoopFeature(self)
     from openpilot.starpilot.ui.gm_cancel_remap_feature import GmCancelRemapFeature
     self.gm_cancel_remap = GmCancelRemapFeature(self)
@@ -947,7 +949,9 @@ class FeatureSettingsOwner:
               FeatureRow("", "Steering and Torque", "Select the steering controller and tune its response", page=FeaturePage.TORQUE, available=True),
               FeatureRow("", "Always On Lateral", "Keep steering assistance active independently of cruise control", page=FeaturePage.AOL, available=True),
               FeatureRow("", "Wheel Controls", "Assign steering-wheel buttons and cruise behavior", page=FeaturePage.WHEEL, available=True),
-              FeatureRow("", "Night Star", "Modified-EPS steering and this fork's own settings", page=FeaturePage.NIGHT_STAR, available=True)]
+              FeatureRow("", "Night Star", "Modified-EPS steering and this fork's own settings", page=FeaturePage.NIGHT_STAR, available=True),
+              FeatureRow("", "Lane Map", "Attach the lane map to the model: shadow logging, map lanes on screen, Blendful gap filling and blending",
+                         page=FeaturePage.LANE_MAP, available=True)]
       if (self._long_pitch_capability() is not None or self._bolt_disable_capability() is not None or
           self._auto_hold_capability() is not None or self._toyota_sng_capability() is not None or self._jeep_hold_capability() is not None or
           self._pedal_setup_capability() is not None or
@@ -1233,6 +1237,9 @@ class FeatureSettingsOwner:
     elif page == FeaturePage.NIGHT_STAR:
       title = "Night Star"
       rows.extend(self.night_star.rows(parked))
+    elif page == FeaturePage.LANE_MAP:
+      title = "Lane Map"
+      rows.extend(self.lane_map.rows(parked))
     elif page == FeaturePage.SLC:
       system_long = (system_long if self.vehicle_params() is None else self.longitudinal_available()) and self.authority("slc")
       allowed = configurable and system_long
@@ -1555,6 +1562,8 @@ class FeatureSettingsOwner:
       return self.tesla_screen.apply(request)
     if key in NIGHT_STAR_KEYS:
       return self.night_star.apply(request)
+    if key in LANE_MAP_KEYS:
+      return self.lane_map.apply(request)
     if key == GM_TUNE_KEY:
       return self.gm_tune.apply(request)
     if key in PANDA_WAKE_KEYS:

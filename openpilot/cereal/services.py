@@ -33,6 +33,7 @@ _services: dict[str, tuple] = {
   "controlsState": (True, 100., 10, QueueSize.MEDIUM),
   "starpilotLateralState": (True, 100., 10),
   "starpilotBlendfulState": (True, 20., 10),
+  "starpilotLaneMapState": (True, 20., 10),
   "selfdriveState": (True, 100., 10),
   "starpilotSelfdriveState": (True, 100., 10),
   "pandaStates": (True, 10., 1),

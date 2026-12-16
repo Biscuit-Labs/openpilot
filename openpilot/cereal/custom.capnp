@@ -1626,5 +1626,48 @@ struct StarPilotBlendfulState @0xf7b1a9d3e5c2f486 {
  rightProb @6 :Float32;
  laneWidth @7 :Float32;
  modelMonoTime @8 :UInt64;
+ laneMapUsed @9 :Bool;               # Blendful steered by lines carrying the lane map's (starpilot/lane_map/assist.py)
+ laneMapFilled @10 :List(Bool);      # [left, right]: the line was the map's
+ laneMapBlendWeight @11 :Float32;    # the map's share in blended lines
+ laneMapReason @12 :Text;            # why the map was not used ('used' when it was); empty while the options are off
 }
 
+struct StarPilotLaneMapState @0x8f049cc441f55f75 {
+ # lane_map_live (starpilot/lane_map/live.py): the drive matched to the downloaded lane map, ahead of the car in the
+ # model's frame (x forward at ModelConstants.X_IDXS, y right-positive, m). NaN where the map has nothing.
+ version @0 :UInt16;
+ status @1 :Status;
+ valid @2 :Bool;                     # matched, fresh GPS, and enough map ahead: consumers must check this
+ confidence @3 :Float32;             # 0..1
+ gpsBias @4 :Float32;                # m, right-positive: the correction across the road applied to GPS
+ axisOffset @5 :Float32;             # m, right-positive: the car from the map's road axis
+ headingError @6 :Float32;           # rad, left-positive: the car's heading minus the road's
+ matchedDistance @7 :Float32;        # m driven since the match was decided
+ coverage @8 :Float32;               # m of map ahead
+ laneLines @9 :List(Line);           # 4, as the model: left-left, left, right, right-right
+ roadEdges @10 :List(Line);          # 2: left, right
+ lanes @11 :UInt8;                   # 0 unknown
+ curvature @12 :Float32;             # 1/m, left-positive, the road's at the car
+ modelDisagreement @13 :List(Float32);  # per lane line, m: map minus model at 10-30 m ahead; NaN unknown
+ shadowSamples @14 :UInt32;          # this drive: frames compared
+ shadowMeanAbs @15 :Float32;         # this drive: mean |disagreement|, m
+ shadowP90 @16 :Float32;             # this drive: 90th percentile |disagreement|, m
+ modelMonoTime @17 :UInt64;          # logMonoTime of the modelV2 used
+ gpsMonoTime @18 :UInt64;            # logMonoTime of the GPS fix used
+ mapVersion @19 :Text;
+
+ enum Status {
+  off @0;
+  noMap @1;       # no downloaded tiles here
+  noGps @2;       # no recent fix
+  offMap @3;      # tiles, but no mapped road under the car in this direction
+  searching @4;   # on a mapped road, too little evidence yet
+  ambiguous @5;   # more than one lateral position fits
+  matched @6;
+ }
+
+ struct Line {
+  y @0 :List(Float32);
+  valid @1 :Bool;
+ }
+}

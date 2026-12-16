@@ -125,6 +125,7 @@ class UIState:
         "starpilotSelfdriveState",
         "starpilotLateralState",
         "starpilotBlendfulState",
+        "starpilotLaneMapState",
         "starpilotNavigation",
         "longitudinalPlan",
         "gpsLocationExternal",
@@ -143,11 +144,14 @@ class UIState:
         *(["customReserved6", "cabinCameraState", "narrowRoadEncodeIdx", "wideRoadEncodeIdx", "cabinEncodeIdx"]
           if self.replay_clock is not None else []),
       ],
-      ignore_alive=["slcVisionObservation", "starpilotSelfdriveState", "starpilotLateralState", "starpilotBlendfulState", "aolAxisState",
+      ignore_alive=["slcVisionObservation", "starpilotSelfdriveState", "starpilotLateralState", "starpilotBlendfulState",
+                    "starpilotLaneMapState", "aolAxisState",
                     "starpilotCarState", "radarTracks"],
-      ignore_valid=["slcVisionObservation", "starpilotSelfdriveState", "starpilotLateralState", "starpilotBlendfulState", "aolAxisState",
+      ignore_valid=["slcVisionObservation", "starpilotSelfdriveState", "starpilotLateralState", "starpilotBlendfulState",
+                    "starpilotLaneMapState", "aolAxisState",
                     "starpilotCarState", "radarTracks"],
-      ignore_avg_freq=["slcVisionObservation", "starpilotSelfdriveState", "starpilotLateralState", "starpilotBlendfulState", "aolAxisState",
+      ignore_avg_freq=["slcVisionObservation", "starpilotSelfdriveState", "starpilotLateralState", "starpilotBlendfulState",
+                       "starpilotLaneMapState", "aolAxisState",
                        "starpilotCarState", "radarTracks"],
     )
 

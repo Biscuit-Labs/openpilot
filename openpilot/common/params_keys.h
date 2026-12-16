@@ -84,6 +84,11 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LaneMapUpload", {PERSISTENT, BOOL, "1"}},  // lane_mapd: upload those extracts to the lane-map host
     {"LaneMapUploadUrl", {PERSISTENT, STRING}},  // lane-map host override; empty uses the built-in one
     {"LaneMapStatus", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},  // lane_mapd progress for Galaxy
+    {"LaneMapShadow", {PERSISTENT, BOOL, "0"}},  // lane_map_live: match the drive to the map and log map vs model
+    {"LaneMapOverlay", {PERSISTENT, BOOL, "0"}},  // onroad UI: draw the map's lane lines
+    {"LaneMapFillGaps", {PERSISTENT, BOOL, "0"}},  // Blendful: take a weak or missing lane line from the map
+    {"LaneMapBlend", {PERSISTENT, BOOL, "0"}},  // Blendful: mix the map's lane lines into the model's
+    {"LaneMapBlendStrength", {PERSISTENT, FLOAT, "0.3"}},  // share of the map in LaneMapBlend, 0.05-1
     {"UsageStatsState", {PERSISTENT | DONT_LOG, JSON}},
     {"UsageStatsStatus", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"TeslaCoopSteering", {PERSISTENT, BOOL, "0"}},

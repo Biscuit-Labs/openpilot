@@ -108,6 +108,14 @@ DESCRIPTIONS = {
                      'The Lane Map page shows them; turning this off stops new plotting and keeps what exists.'),
   'LaneMapUpload': ('Uploads compact lane-map extracts from plotted drives so drives can be aligned into one shared map. ' +
                     'About 3 to 5 MB per hour of driving, on Wi-Fi unless Always Allow Uploads is on.'),
+  'LaneMapShadow': ('Matches each drive to the downloaded lane map and logs how far the map\'s lane lines are from the model\'s. ' +
+                    'Never steers. Use it to see whether the map is good enough on your roads before letting it steer.'),
+  'LaneMapOverlay': 'Draws the lane map\'s lane lines and road edges on the driving view while the drive is matched to the map.',
+  'LaneMapFillGaps': ('When the model cannot see the left or right lane line well, Blendful uses the map\'s line in its place. ' +
+                      'Only while the drive is confidently matched to the map and the map agrees with the lines the model does see. Needs Blendful.'),
+  'LaneMapBlend': ('Mixes the map\'s lane lines into the ones the model sees, for Blendful. ' +
+                   'The map is dropped whenever it disagrees with a clearly seen line. Needs Blendful.'),
+  'LaneMapBlendStrength': 'Sets the map\'s share of each lane line Blendful sees in Blend Into Path, scaled by how sure the map match is. Default 30%.',
   'UseVOACC': ('Use vision-only adaptive cruise control instead of radar-assisted lead detection. ' +
                'Requires StarPilot longitudinal control. Applies next drive; radar faults and safety checks remain active.'),
   'ToyotaAutoHold': ('Holds the brakes after you press the brake for over one second at a complete stop ' +

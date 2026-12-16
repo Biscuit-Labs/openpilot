@@ -76,17 +76,19 @@ class LaneMapSource:
     except Exception as e:
       raise LaneMapUnavailable('Lane map settings are unavailable') from e
     segments, complete = self._summaries_now()
-    uploaded = store.names('uploaded')
-    for s in segments:
-      s['uploaded'] = s['name'] in uploaded
     from openpilot.starpilot.lane_map.cloud import host
+    base = host(params) or None
+    hosts = store.upload_hosts()
+    for s in segments:
+      s['hosts'] = hosts.get(s['name'], [])        # every host that has this segment
+      s['uploaded'] = base in s['hosts']            # the current host has it
     custom = params.get('LaneMapUploadUrl')
     return {
-      'plotting': plotting, 'upload': upload, 'host': host(params) or None, 'custom_host': bool(custom),
+      'plotting': plotting, 'upload': upload, 'host': base, 'custom_host': bool(custom),
       'daemon': daemon if isinstance(daemon, dict) else None,
       'segments': segments, 'complete': complete,
       'km': round(sum(s['km'] or 0 for s in segments), 1),
-      'aligned': self.aligned_index(),
+      'aligned': self.aligned_index(base),
     }
 
   def set_host(self, value: str) -> dict:
@@ -112,16 +114,17 @@ class LaneMapSource:
       raise FileNotFoundError(name)
     return {'segment': name, 'bbox': p.get('bbox'), 'features': p.get('features', [])}
 
-  def aligned_index(self) -> dict | None:
+  def aligned_index(self, base: str | None) -> dict | None:
+    """The downloaded map, if it came from the current host (another host's map is never shown)."""
     try:
       with open(store.path('map', 'index.json'), 'rb') as f:
         index = json.loads(f.read(1024 * 1024))
     except (OSError, ValueError):
       return None
-    if not isinstance(index, dict):
+    if not isinstance(index, dict) or not base or index.get('host') != base:
       return None
     tiles = [t for t in index.get('tiles', []) if isinstance(t, str) and store.TILE_RE.match(t)]
-    return {'version': str(index.get('version', '')), 'tile_deg': index.get('tile_deg'), 'tiles': tiles}
+    return {'host': base, 'version': str(index.get('version', '')), 'tile_deg': index.get('tile_deg'), 'tiles': tiles}
 
   def aligned_tile(self, key: str) -> bytes:
     if not store.TILE_RE.match(key):

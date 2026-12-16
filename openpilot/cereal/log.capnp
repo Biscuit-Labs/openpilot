@@ -2665,6 +2665,7 @@ struct Event {
     mapdIn @144 :Custom.MapdIn;
     mapdOut @145 :Custom.MapdOut;
     starpilotBlendfulState @154 :Custom.StarPilotBlendfulState;
+    starpilotLaneMapState @155 :Custom.StarPilotLaneMapState;
 
     # *********** legacy + deprecated ***********
     model @9 :Deprecated.ModelData; # TODO: rename modelV2 and mark this as deprecated

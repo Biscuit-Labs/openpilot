@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""lane_map_live: while driving, match the drive to the downloaded lane map and publish starpilotLaneMapState.
+
+Runs while any Lane Map option is on (settings.py). On every modelV2 it updates localize.Localizer from the latest
+GPS fix, the yaw rate and the model's lines, and publishes the map's lines ahead in the model's frame with a
+validity the consumers must check. The tiles around the car (lane_mapd keeps them in store.path('map')) are loaded
+on a background thread, so the loop never waits on a tile.
+
+With Shadow on it also keeps this drive's map-against-model statistics in store.path('shadow', <boot>.json).
+"""
+import json
+import math
+import threading
+import time
+
+import numpy as np
+
+from openpilot.cereal import messaging
+from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
+from openpilot.starpilot.lane_map import settings, store
+from openpilot.starpilot.lane_map.localize import VERSION, Fix, Localizer, MapIndex, ModelLines, Result, X_IDXS, load_index, tile_keys
+
+SERVICE = 'starpilotLaneMapState'
+SETTINGS_S = 1.0
+INDEX_CHECK_S = 30.0       # how often the downloaded map's version is checked for a re-sync by lane_mapd
+SHADOW_SAVE_S = 60.0
+FALLBACK_TILE_DEG = 0.05
+
+
+class TileLoader:
+  """The MapIndex for the tiles around the car, (re)loaded off the loop when the car's tile or the map changes."""
+
+  def __init__(self, map_dir: str | None = None):
+    self.map_dir = map_dir or store.path('map')
+    self.index: MapIndex | None = None
+    self.deg = FALLBACK_TILE_DEG
+    self.version = ''
+    self.checked = -math.inf
+    self.thread: threading.Thread | None = None
+    self.lock = threading.Lock()
+
+  def _read_meta(self):
+    try:
+      with open(f'{self.map_dir}/index.json') as f:
+        meta = json.load(f)
+      self.deg = float(meta.get('tile_deg', FALLBACK_TILE_DEG))
+      self.version = str(meta.get('version', ''))
+    except (OSError, ValueError, TypeError, AttributeError):
+      self.version = ''
+
+  def get(self, lat: float, lon: float, now: float) -> MapIndex | None:
+    if now - self.checked > INDEX_CHECK_S:
+      self.checked = now
+      self._read_meta()
+    with self.lock:
+      index = self.index
+    stale = index is None or index.keys != tile_keys(lat, lon, self.deg) or index.version != self.version
+    if stale and (self.thread is None or not self.thread.is_alive()):
+      self.thread = threading.Thread(target=self._load, args=(lat, lon), daemon=True)
+      self.thread.start()
+    return index
+
+  def _load(self, lat: float, lon: float):
+    try:
+      index = load_index(self.map_dir, lat, lon)
+    except Exception:
+      cloudlog.exception('lane_map_live: tile load failed')
+      index = MapIndex([], (lat, lon), self.version, tile_keys(lat, lon, self.deg))
+    if not index.keys:   # no index.json: remember where we looked so it is not retried every frame
+      index.keys, index.version = tile_keys(lat, lon, self.deg), self.version
+    with self.lock:
+      self.index = index
+
+
+def model_lines(m) -> ModelLines | None:
+  if len(m.laneLines) != 4 or len(m.roadEdges) != 2 or len(m.laneLineProbs) != 4:
+    return None
+  lines = np.array([np.interp(X_IDXS, line.x, line.y) if len(line.x) > 1 else np.full(len(X_IDXS), np.nan) for line in m.laneLines])
+  edges = np.array([np.interp(X_IDXS, e.x, e.y) if len(e.x) > 1 else np.full(len(X_IDXS), np.nan) for e in m.roadEdges])
+  return ModelLines(lines, np.array(m.laneLineProbs), np.array(m.laneLineStds), edges, np.array(m.roadEdgeStds))
+
+
+def latest_fix(sm) -> Fix | None:
+  best = None
+  for name in ('gpsLocationExternal', 'gpsLocation'):
+    if not sm.seen[name]:
+      continue
+    g = sm[name]
+    if not g.hasFix:
+      continue
+    t = sm.logMonoTime[name] * 1e-9
+    if best is None or t > best.t:
+      best = Fix(g.latitude, g.longitude, g.bearingDeg, g.speed, g.horizontalAccuracy, t)
+  return best
+
+
+def yaw_rate(sm) -> float:
+  """carState's (calibrated VSA on Hondas) when the car reports one, else deviceMotion's (device z is down)."""
+  cs = sm['carState'].yawRate
+  if cs != 0.0 or not sm.seen['deviceMotion']:
+    return float(cs)
+  return float(-sm['deviceMotion'].angularVelocityDevice.z)
+
+
+def _line(builder, y: np.ndarray):
+  builder.valid = bool(np.isfinite(y[0]))
+  builder.y = [float(v) for v in y]
+
+
+def build_message(res: Result, loc: Localizer, model_mono: int, gps_mono: int, version: str, valid_inputs: bool):
+  msg = messaging.new_message(SERVICE, valid=valid_inputs)
+  s = msg.starpilotLaneMapState
+  s.version = VERSION
+  s.status = res.status
+  s.valid = bool(res.valid)
+  s.confidence = float(res.confidence)
+  s.gpsBias = float(res.gps_bias)
+  s.axisOffset = float(res.axis_offset)
+  s.headingError = float(res.heading_error)
+  s.matchedDistance = float(res.matched_distance)
+  s.coverage = float(res.coverage)
+  for builder, y in zip(s.init('laneLines', 4), res.lines, strict=True):
+    _line(builder, y)
+  for builder, y in zip(s.init('roadEdges', 2), res.edges, strict=True):
+    _line(builder, y)
+  s.lanes = max(0, min(255, int(res.lanes)))
+  s.curvature = float(res.curvature)
+  s.modelDisagreement = [float(v) for v in res.disagreement]
+  n, mean, p90 = loc.shadow_stats()
+  s.shadowSamples, s.shadowMeanAbs, s.shadowP90 = n, mean, p90
+  s.modelMonoTime = model_mono
+  s.gpsMonoTime = gps_mono
+  s.mapVersion = version
+  return msg
+
+
+def save_shadow(loc: Localizer, name: str, status_counts: dict, version: str):
+  n, mean, p90 = loc.shadow_stats()
+  body = {'samples': n, 'mean_abs': None if not n else round(mean, 3), 'p90': None if not n else round(p90, 3),
+          'status': status_counts, 'map_version': version, 'updated': int(time.time())}  # noqa: TID251  shown as a date
+  store.write_atomic(store.path('shadow', name + '.json'), json.dumps(body).encode())
+
+
+def main():
+  params = Params()
+  sm = messaging.SubMaster(['modelV2', 'carState', 'gpsLocationExternal', 'gpsLocation', 'deviceMotion'], poll='modelV2',
+                           ignore_alive=['gpsLocation', 'gpsLocationExternal', 'deviceMotion'],
+                           ignore_avg_freq=['gpsLocation', 'gpsLocationExternal', 'deviceMotion'],
+                           ignore_valid=['gpsLocation', 'gpsLocationExternal', 'deviceMotion'])
+  pm = messaging.PubMaster([SERVICE])
+  loader = TileLoader()
+  loc = Localizer()
+  opts = settings.read(params)
+  opts_at = time.monotonic()
+  shadow_name = time.strftime('%Y-%m-%d--%H-%M-%S')
+  shadow_at = time.monotonic()
+  counts: dict[str, int] = {}
+
+  while True:
+    sm.update()
+    now = time.monotonic()
+    if now - opts_at > SETTINGS_S:
+      opts, opts_at = settings.read(params), now
+    if not sm.updated['modelV2']:
+      continue
+    lines = model_lines(sm['modelV2'])
+    fix = latest_fix(sm)
+    t = sm.logMonoTime['modelV2'] * 1e-9
+    index = loader.get(fix.lat, fix.lon, now) if fix is not None else None
+    if lines is None:
+      res = Result('searching')
+    else:
+      res = loc.update(t, max(float(sm['carState'].vEgo), 0.0), yaw_rate(sm), fix, lines, index)
+    counts[res.status] = counts.get(res.status, 0) + 1
+    gps_mono = 0 if fix is None else int(fix.t * 1e9)
+    pm.send(SERVICE, build_message(res, loc, sm.logMonoTime['modelV2'], gps_mono, loader.version,
+                                   valid_inputs=sm.all_checks(['modelV2', 'carState'])))
+    if opts.shadow and now - shadow_at > SHADOW_SAVE_S:
+      shadow_at = now
+      try:
+        save_shadow(loc, shadow_name, counts, loader.version)
+      except OSError as e:
+        cloudlog.warning(f'lane_map_live: shadow save failed: {e}')
+
+
+if __name__ == '__main__':
+  main()

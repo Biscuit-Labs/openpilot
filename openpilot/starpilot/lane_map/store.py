@@ -3,8 +3,11 @@
   <root>/extracts/<segment>.npz     packed lane-map inputs of one segment (extract.pack), the upload unit
   <root>/preview/<segment>.json     the segment's GPS-placed lane lines (preview.py)
   <root>/skipped/<segment>          a segment that cannot be plotted, and why (one line)
-  <root>/uploaded/<segment>         the extract was accepted by the lane-map host
-  <root>/map/index.json, tiles/     the shared, aligned map downloaded from the host, for the area this device drove
+  <root>/uploaded/<host>/<segment>  the extract was accepted by that lane-map host (<host> is host_key(); its .host
+                                    file holds the address). A segment can be on several hosts; pending uploads,
+                                    budgets and Galaxy count only the current one.
+  <root>/map/index.json, tiles/     the shared, aligned map downloaded from the host, for the area this device drove;
+                                    index.json's "host" says which host it came from
 
 Every file is written to a temporary name and renamed, so readers never see a partial file. Segment names are
 loggerd's: <route>--<n>.
@@ -77,6 +80,87 @@ def mark(kind: str, name: str, text: str = ''):
   write_atomic(path(kind, name), text.encode())
 
 
+def host_key(host: str) -> str:
+  """A host address as a directory name: http://192.168.2.250:8790 -> http_192.168.2.250_8790."""
+  return re.sub(r'[^A-Za-z0-9.-]+', '_', host).strip('_')[:200] or '_'
+
+
+def mark_uploaded(name: str, host: str):
+  key = host_key(host)
+  if not os.path.isfile(path('uploaded', os.path.join(key, '.host'))):
+    write_atomic(path('uploaded', os.path.join(key, '.host')), host.encode())
+  write_atomic(path('uploaded', os.path.join(key, name)), b'')
+
+
+def uploaded(host: str | None) -> set[str]:
+  """Segments the given host has accepted (none without a host)."""
+  return names(os.path.join('uploaded', host_key(host))) if host else set()
+
+
+def upload_hosts() -> dict[str, list[str]]:
+  """Every segment that some host accepted, with the addresses of the hosts that have it."""
+  out: dict[str, list[str]] = {}
+  try:
+    keys = sorted(os.listdir(path('uploaded')))
+  except OSError:
+    return out
+  for key in keys:
+    if not os.path.isdir(path('uploaded', key)):
+      continue  # a marker from before markers were per host: which host took it is unknown
+    try:
+      with open(path('uploaded', os.path.join(key, '.host'))) as f:
+        host = f.read().strip() or key
+    except OSError:
+      host = key
+    for n in names(os.path.join('uploaded', key)):
+      out.setdefault(n, []).append(host)
+  return out
+
+
+def drop_legacy_upload_markers() -> int:
+  """Remove uploaded/<segment> markers written before they were per host: they do not say which host has the
+  segment, so the current host is offered every extract still kept, and the ones it has are stored again as is."""
+  n = 0
+  try:
+    entries = os.listdir(path('uploaded'))
+  except OSError:
+    return 0
+  for e in entries:
+    p = path('uploaded', e)
+    if valid_segment(e) and os.path.isfile(p):
+      try:
+        os.unlink(p)
+        n += 1
+      except OSError:
+        pass
+  return n
+
+
+def map_host() -> str | None:
+  """The host the downloaded map came from; None when there is no map or it predates the "host" field."""
+  try:
+    with open(path('map', 'index.json'), 'rb') as f:
+      index = json.loads(f.read(1024 * 1024))
+  except (OSError, ValueError):
+    return None
+  h = index.get('host') if isinstance(index, dict) else None
+  return h if isinstance(h, str) else None
+
+
+def clear_map():
+  """Forget the downloaded map (another host's, or one its host no longer has)."""
+  try:
+    os.unlink(path('map', 'index.json'))
+  except OSError:
+    pass
+  tiles = path('map', 'tiles')
+  for name in os.listdir(tiles) if os.path.isdir(tiles) else []:
+    try:
+      os.unlink(os.path.join(tiles, name))
+    except OSError:
+      pass
+
+
 def read_preview(name: str) -> dict | None:
   if not valid_segment(name):
     return None
@@ -100,9 +184,10 @@ def _usage(kind: str, suffix: str) -> list[tuple[str, int]]:
   return sorted(out, key=lambda e: segment_key(e[0]))
 
 
-def enforce_budgets():
-  """Drop the oldest files over budget: extracts already uploaded first, then any; previews oldest first."""
-  uploaded = names('uploaded')
+def enforce_budgets(done: set[str] | None = None):
+  """Drop the oldest files over budget: extracts in done (those the current host has) first, then any; previews
+  oldest first. Without done, an extract that any host has counts as done."""
+  uploaded = set(upload_hosts()) if done is None else done
   extracts = _usage('extracts', '.npz')
   total = sum(sz for _, sz in extracts)
   for prefer_uploaded in (True, False):

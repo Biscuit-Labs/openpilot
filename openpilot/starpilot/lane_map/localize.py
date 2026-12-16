@@ -1,0 +1,553 @@
+"""The live drive matched to the downloaded lane map, and the map's lines ahead in the model's frame. Pure numpy.
+
+lane_map_live (live.py) runs this on every modelV2 while driving; the result (starpilotLaneMapState) is what the
+Lane Map options use: logging map against model (shadow), the onroad overlay, and Blendful's gap filling and blending
+(assist.py). Nothing downstream may use the lines unless `valid` is set.
+
+Map. The tiles' 'road' features (tools/lane_map/roadmap.py): a road axis every 8 m with its heading, curvature and
+lane lines and road edges as offsets from the axis (right-positive). export.py cuts them at tile edges keeping the
+crossing point in both pieces, so pieces whose ends meet are joined back into one road here.
+
+Where along the road and which way the car faces come from GPS (lag-compensated as preview.py) and the yaw rate, the
+heading pulled to the GPS bearing. Along the road GPS is good enough: a few metres along a lane line moves it little.
+Across the road it is not (a few metres is a lane), so the car's lateral place comes from its own lane lines, as
+tools/lane_map/mapmatch.py does for whole drives: the model's lines and edges near the car are compared with the
+map's at every GPS correction across the road within LAT_SEARCH, the costs summed over the last LAT_WINDOW metres
+driven (exponentially forgotten). A correction is decided only when it fits (mean cost under LAT_MAX_COST) and no
+correction more than LAT_EXCLUDE away fits nearly as well (LAT_AMBIGUOUS): lines repeat every lane, so on a road
+with several lanes and no edge in view the answer is often "ambiguous", and then nothing is valid.
+
+Once decided, the heading is refined from the slope between the model's confident lines and the map's over the near
+field, which matters most far ahead (1 degree is 3 m at 190 m).
+"""
+import json
+import math
+import os
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from openpilot.starpilot.lane_map.geometry import latlon_to_enu
+from openpilot.starpilot.lane_map.preview import GPS_LAG
+
+X_IDXS = np.array([192.0 * (i / 32) ** 2 for i in range(33)])  # ModelConstants.X_IDXS
+VERSION = 1
+
+# map
+MAX_LINES = 8
+JOIN_DIST = 1.0            # m: a piece starting this close to another's end continues it
+JOIN_HEADING = math.radians(30)
+# position
+GPS_MAX_AGE = 1.5          # s
+MAX_HACC = 15.0            # m
+MIN_GPS_SPEED = 4.0        # m/s, below which the GPS bearing is ignored
+HEADING_TAU = 3.0          # s, pull of the heading toward the GPS bearing
+MIN_SPEED = 3.0            # m/s: no evidence gathered, nothing valid, below this
+# road match
+MATCH_RADIUS = 20.0        # m, plus the current GPS correction
+MATCH_HEADING = math.radians(30)
+# lateral search (tools/lane_map/mapmatch.py's values)
+LAT_SEARCH = 12.0
+LAT_STEP = 0.05
+LAT_WINDOW = 200.0
+LAT_EXCLUDE = 1.2
+LAT_AMBIGUOUS = 0.5
+LAT_MAX_COST = 2.0
+LAT_PRIOR = 8.0            # m, a weak pull toward GPS's own answer, only to break ties
+PRIOR_WEIGHT = 0.05        # per term at LAT_PRIOR; a line a lane off costs up to (LINE_CAP / LINE_SIGMA)^2 = 9
+NOISE_FLOOR = 0.05         # per term, added to both sides of the ambiguity ratio so two perfect fits tie
+LINE_SIGMA, LINE_CAP = 0.3, 0.9
+EDGE_SIGMA, EDGE_CAP = 1.0, 3.0
+MIN_TERMS = 10.0
+DRIFT_STEPS = 1             # grid steps the correction may move per frame (0.05 m at 20 Hz: 1 m/s; GPS's moves ~0.2 m/s)
+DRIFT_PENALTY = 0.5        # per step moved, so following GPS's drift is cheap but sliding a lane over in a second is not
+FINE_RANGE = 0.6           # m about the decided correction in which one frame's lines place the car
+FINE_TAU = 0.2             # s
+REGISTER_MAX_AGE = 3.0     # s without a frame that placed the car before the result stops being valid
+MIN_LINE_PROB = 0.5
+MAX_LINE_STD = 0.5
+MAX_EDGE_STD = 1.0
+# refinement
+REFINE_X = (5.0, 40.0)     # m ahead
+REFINE_PROB = 0.7
+REFINE_TOL = 0.5           # m: a model line this close to a map line is the same line
+REFINE_TAU = 1.0           # s
+MAX_HEADING_FIX = math.radians(5)
+# output
+TRACK_STEP = 0.6           # m a map line may move sideways from one road point to the next
+MIN_COVERAGE = 40.0        # m of map ahead for the result to be valid
+DISAGREE_X = (10.0, 30.0)  # m ahead where map and model are compared
+HIST_STEP = 0.05           # m, shadow histogram of |map - model|, last bin open-ended
+HIST_BINS = np.arange(0.0, 3.0 + HIST_STEP / 2, HIST_STEP)
+
+
+def wrap(a):
+  return (a + np.pi) % (2 * np.pi) - np.pi
+
+
+@dataclass
+class Road:
+  xy: np.ndarray        # (n, 2) m, ENU
+  s: np.ndarray         # (n,) m, station
+  heading: np.ndarray   # (n,) rad, ENU (counterclockwise from east), unwrapped
+  curv: np.ndarray      # (n,) 1/m, left-positive
+  lines: np.ndarray     # (n, MAX_LINES) m from the axis, right-positive, left to right, NaN padded
+  edges: np.ndarray     # (n, 2) m from the axis, [left, right], NaN unknown
+  lanes: np.ndarray     # (n,) int
+
+  @property
+  def right(self) -> np.ndarray:
+    return np.c_[np.sin(self.heading), -np.cos(self.heading)]
+
+
+def _floats(values, n=None) -> np.ndarray:
+  out = np.array([np.nan if v is None else float(v) for v in (values or [])], dtype=np.float64)
+  return out if n is None else np.r_[out, np.full(max(n - len(out), 0), np.nan)][:n]
+
+
+def _piece(f: dict, ref_lat: float, ref_lon: float) -> dict | None:
+  p = np.asarray(f.get('p') or [], dtype=np.float64).reshape(-1, 2)
+  n = len(p)
+  if n < 2 or any(len(f.get(k) or []) != n for k in ('h', 'y')):
+    return None
+  e, nn = latlon_to_enu(p[:, 0], p[:, 1], ref_lat, ref_lon)
+  lines = np.full((n, MAX_LINES), np.nan)
+  for i, ys in enumerate(f['y']):
+    ys = np.sort(_floats(ys)[:MAX_LINES])
+    lines[i, :len(ys)] = ys
+  e_raw = f.get('e') if isinstance(f.get('e'), list) and len(f['e']) == n else [None] * n
+  edges = np.array([_floats(v, 2) if isinstance(v, list) else [np.nan, np.nan] for v in e_raw])
+  nl = f.get('nl') if isinstance(f.get('nl'), list) and len(f['nl']) == n else [0] * n
+  return {'xy': np.c_[e, nn], 'h': np.radians(90.0 - _floats(f['h'])), 'c': _floats(f.get('c') or [0.0] * n, n),
+          'lines': lines, 'edges': edges.reshape(n, 2), 'nl': np.array([int(v or 0) for v in nl])}
+
+
+def join_roads(features: list[dict], ref_lat: float, ref_lon: float) -> list[Road]:
+  """'road' features as Roads in ENU about the reference, pieces that continue each other joined."""
+  pieces = [pc for f in features if f.get('k') == 'road' for pc in [_piece(f, ref_lat, ref_lon)] if pc is not None]
+  if not pieces:
+    return []
+  starts = np.array([pc['xy'][0] for pc in pieces])
+  nxt: dict[int, int] = {}
+  has_prev = set()
+  for a, pc in enumerate(pieces):
+    d = np.hypot(*(starts - pc['xy'][-1]).T)
+    for b in np.argsort(d)[:4]:
+      if b != a and d[b] < JOIN_DIST and b not in has_prev and abs(wrap(pieces[b]['h'][0] - pc['h'][-1])) < JOIN_HEADING:
+        nxt[a] = int(b)
+        has_prev.add(int(b))
+        break
+  roads, used = [], set()
+  for first in [i for i in range(len(pieces)) if i not in has_prev] + list(range(len(pieces))):
+    if first in used:
+      continue
+    chain, i = [], first
+    while i is not None and i not in used:
+      used.add(i)
+      chain.append(pieces[i])
+      i = nxt.get(i)
+    cat = {k: np.concatenate([c[k][(1 if j else 0):] for j, c in enumerate(chain)]) for k in ('xy', 'h', 'c', 'lines', 'edges', 'nl')}
+    s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(cat['xy'], axis=0).T))]
+    roads.append(Road(cat['xy'], s, np.unwrap(cat['h']), np.nan_to_num(cat['c']), cat['lines'], cat['edges'], cat['nl']))
+  return roads
+
+
+@dataclass
+class RoadMatch:
+  road: int
+  k: int                # nearest point
+  s: float              # station of the car's projection
+  d: float              # m, the GPS position from the axis, right-positive
+  heading: float        # rad, the road's at s
+
+
+class MapIndex:
+  """The roads of the loaded tiles, and the nearest one to a pose."""
+
+  def __init__(self, roads: list[Road], ref: tuple[float, float], version: str = '', keys: frozenset = frozenset()):
+    self.roads = roads
+    self.ref = ref
+    self.version = version
+    self.keys = keys
+    if roads:
+      self.pts = np.concatenate([r.xy for r in roads])
+      self.hdg = np.concatenate([r.heading for r in roads])
+      self.rid = np.concatenate([np.full(len(r.s), i) for i, r in enumerate(roads)])
+      self.kid = np.concatenate([np.arange(len(r.s)) for r in roads])
+    else:
+      self.pts = np.zeros((0, 2))
+
+  def match(self, p: np.ndarray, psi: float, radius: float) -> list[RoadMatch]:
+    """Roads under p heading within MATCH_HEADING of psi, nearest first."""
+    if not len(self.pts):
+      return []
+    d2 = np.sum((self.pts - p) ** 2, axis=1)
+    ok = (d2 < (radius + 10.0) ** 2) & (np.cos(self.hdg - psi) > math.cos(MATCH_HEADING))
+    out = []
+    for rid in np.unique(self.rid[ok]):
+      sel = np.flatnonzero(ok & (self.rid == rid))
+      k = int(self.kid[sel[np.argmin(d2[sel])]])
+      m = self._project(int(rid), k, p)
+      if m is not None and abs(m.d) < radius:
+        out.append(m)
+    return sorted(out, key=lambda m: abs(m.d))
+
+  def _project(self, rid: int, k: int, p: np.ndarray) -> RoadMatch | None:
+    r = self.roads[rid]
+    best = None
+    for a in (k - 1, k):
+      if a < 0 or a + 1 >= len(r.s):
+        continue
+      seg = r.xy[a + 1] - r.xy[a]
+      L = float(np.hypot(*seg))
+      if L < 1e-3:
+        continue
+      u = float(np.dot(p - r.xy[a], seg) / L)
+      t = min(max(u / L, 0.0), 1.0)
+      foot = r.xy[a] + t * seg
+      dist = float(np.hypot(*(p - foot)))
+      if best is None or dist < best[0]:
+        h = r.heading[a] + t * (r.heading[a + 1] - r.heading[a])
+        d = float(np.dot(p - foot, [math.sin(h), -math.cos(h)]))
+        best = (dist, RoadMatch(rid, k, float(r.s[a] + t * L), d, float(h)), u, L)
+    if best is None:
+      return None
+    _, m, u, L = best
+    if (m.s <= 0.0 and u < -5.0) or (m.s >= r.s[-1] and u > L + 5.0):   # beyond the road's ends
+      return None
+    return m
+
+
+def tile_keys(lat: float, lon: float, deg: float, radius: int = 1) -> frozenset:
+  i, j = int(math.floor(lat / deg)), int(math.floor(lon / deg))
+  return frozenset(f'{i + a}_{j + b}' for a in range(-radius, radius + 1) for b in range(-radius, radius + 1))
+
+
+def load_index(map_dir: str, lat: float, lon: float) -> MapIndex:
+  """The downloaded tiles around (lat, lon) as a MapIndex about the center of the tile under it."""
+  try:
+    with open(os.path.join(map_dir, 'index.json')) as f:
+      index = json.load(f)
+    deg = float(index.get('tile_deg', 0.05))
+    version = str(index.get('version', ''))
+  except (OSError, ValueError, TypeError, AttributeError):
+    return MapIndex([], (lat, lon))
+  keys = tile_keys(lat, lon, deg)
+  ref = ((math.floor(lat / deg) + 0.5) * deg, (math.floor(lon / deg) + 0.5) * deg)
+  features = []
+  for key in keys:
+    try:
+      with open(os.path.join(map_dir, 'tiles', key + '.json')) as f:
+        features += [ft for ft in json.load(f).get('features', []) if isinstance(ft, dict) and ft.get('k') == 'road']
+    except (OSError, ValueError, AttributeError):
+      continue
+  return MapIndex(join_roads(features, *ref), ref, version, keys)
+
+
+@dataclass
+class ModelLines:
+  """The model's lane lines and road edges at X_IDXS (modelV2), y right-positive."""
+  lines: np.ndarray            # (4, 33)
+  line_probs: np.ndarray       # (4,)
+  line_stds: np.ndarray        # (4,)
+  edges: np.ndarray            # (2, 33)
+  edge_stds: np.ndarray        # (2,)
+
+
+@dataclass
+class Fix:
+  lat: float
+  lon: float
+  bearing_deg: float
+  speed: float
+  hacc: float
+  t: float                     # s, logMonoTime of the fix
+
+
+@dataclass
+class Result:
+  status: str = 'off'
+  valid: bool = False
+  confidence: float = 0.0
+  gps_bias: float = 0.0
+  axis_offset: float = 0.0
+  heading_error: float = 0.0
+  matched_distance: float = 0.0
+  coverage: float = 0.0
+  lines: np.ndarray = field(default_factory=lambda: np.full((4, len(X_IDXS)), np.nan))
+  edges: np.ndarray = field(default_factory=lambda: np.full((2, len(X_IDXS)), np.nan))
+  lanes: int = 0
+  curvature: float = 0.0
+  disagreement: np.ndarray = field(default_factory=lambda: np.full(4, np.nan))
+
+
+def drift(cost: np.ndarray, steps: int, penalty: float) -> np.ndarray:
+  """Each correction's cost as the cheapest within `steps` grid steps, plus `penalty` a step: lets the decided correction
+  follow GPS's drift (a path through the grid, as Viterbi)."""
+  out = cost.copy()
+  for k in range(1, steps + 1):
+    out[k:] = np.minimum(out[k:], cost[:-k] + k * penalty)
+    out[:-k] = np.minimum(out[:-k], cost[k:] + k * penalty)
+  return out
+
+
+def local_minima(cost: np.ndarray, half: int) -> np.ndarray:
+  """Indices that are the lowest within `half` steps either side."""
+  padded = np.r_[np.full(half, np.inf), cost, np.full(half, np.inf)]
+  window = np.lib.stride_tricks.sliding_window_view(padded, 2 * half + 1).min(axis=1)
+  return np.flatnonzero(cost <= window)
+
+
+def refined_min(B: np.ndarray, cost: np.ndarray, idx: np.ndarray) -> float:
+  """The minimum of cost over B[idx], refined between grid steps by a parabola."""
+  i = int(idx[np.argmin(cost[idx])])
+  b = float(B[i])
+  if 0 < i < len(B) - 1:
+    den = cost[i - 1] - 2 * cost[i] + cost[i + 1]
+    if den > 0:
+      b += float(np.clip(0.5 * (cost[i - 1] - cost[i + 1]) / den, -0.5, 0.5)) * (B[1] - B[0])
+  return b
+
+
+def _tracks(lines: np.ndarray, k0: int) -> list[np.ndarray]:
+  """Map lines followed from point k0 onward: per starting line, its offset at every point (NaN after it ends)."""
+  n = len(lines)
+  start = lines[k0][np.isfinite(lines[k0])]
+  out = np.full((len(start), n), np.nan)
+  out[:, k0] = start
+  alive = np.ones(len(start), dtype=bool)
+  for k in range(k0 + 1, n):
+    cand = lines[k][np.isfinite(lines[k])]
+    if not len(cand) or not alive.any():
+      break
+    for t in np.flatnonzero(alive):
+      j = np.argmin(np.abs(cand - out[t, k - 1]))
+      if abs(cand[j] - out[t, k - 1]) < TRACK_STEP:
+        out[t, k] = cand[j]
+      else:
+        alive[t] = False
+  return list(out)
+
+
+def _to_car(q: np.ndarray, p: np.ndarray, psi: float) -> tuple[np.ndarray, np.ndarray]:
+  dq = q - p
+  return dq @ np.array([math.cos(psi), math.sin(psi)]), dq @ np.array([math.sin(psi), -math.cos(psi)])
+
+
+def _at_x(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+  """y at X_IDXS from a polyline (x, y) running forward; NaN outside it."""
+  ok = np.isfinite(x) & np.isfinite(y)
+  x, y = x[ok], y[ok]
+  if len(x) < 2:
+    return np.full(len(X_IDXS), np.nan)
+  keep = np.r_[True, np.diff(np.maximum.accumulate(x)) > 0.05]   # forward only
+  x, y = x[keep], y[keep]
+  out = np.interp(X_IDXS, x, y)
+  out[(X_IDXS < x[0] - 1.0) | (X_IDXS > x[-1])] = np.nan
+  return out
+
+
+class Localizer:
+  def __init__(self):
+    self.B = np.arange(-LAT_SEARCH, LAT_SEARCH + LAT_STEP / 2, LAT_STEP)
+    self.reset()
+    self.hist = np.zeros(len(HIST_BINS) - 1)
+
+  def reset(self):
+    self.t = None
+    self.psi = None
+    self.heading_fix = 0.0
+    self.cost = np.zeros(len(self.B))
+    self.terms = 0.0
+    self.bias = None
+    self.fine = None
+    self.fine_t = -math.inf
+    self.matched_distance = 0.0
+    self.road = None
+
+  def shadow_stats(self) -> tuple[int, float, float]:
+    n = int(self.hist.sum())
+    if n == 0:
+      return 0, math.nan, math.nan
+    mids = (HIST_BINS[:-1] + HIST_BINS[1:]) / 2
+    cdf = np.cumsum(self.hist) / n
+    return n, float(np.sum(mids * self.hist) / n), float(mids[min(np.searchsorted(cdf, 0.9), len(mids) - 1)])
+
+  def update(self, t: float, v: float, yaw_rate: float, fix: Fix | None, model: ModelLines, index: MapIndex | None) -> Result:
+    dt = 0.0 if self.t is None else min(max(t - self.t, 0.0), 0.5)
+    self.t = t
+    if self.psi is not None:
+      self.psi += yaw_rate * dt
+    if fix is None or not 0.0 <= t - fix.t <= GPS_MAX_AGE or not fix.hacc < MAX_HACC:
+      return Result('noGps')
+    bearing = math.radians(90.0 - fix.bearing_deg)
+    if fix.speed > MIN_GPS_SPEED:
+      self.psi = bearing if self.psi is None else self.psi + wrap(bearing - self.psi) * min(1.0, dt / HEADING_TAU)
+    if self.psi is None:
+      return Result('noGps')
+    if index is None or not index.roads:
+      return Result('noMap')
+
+    psi = self.psi + self.heading_fix
+    lag = (t - fix.t) + GPS_LAG
+    e, n = latlon_to_enu(fix.lat, fix.lon, *index.ref)
+    p = np.array([float(e), float(n)]) + v * lag * np.array([math.cos(psi), math.sin(psi)])
+    matches = index.match(p, psi, MATCH_RADIUS + abs(self.bias or 0.0))
+    if not matches:
+      self.matched_distance = 0.0
+      return Result('offMap')
+    m = min(matches, key=lambda c: abs(c.d + (self.bias or 0.0)))
+    road = index.roads[m.road]
+    if self.road != (id(index), m.road):
+      self.road = (id(index), m.road)
+
+    # evidence across the road
+    k = int(np.clip(np.searchsorted(road.s, m.s), 0, len(road.s) - 1))
+    k = k - 1 if k > 0 and m.s - road.s[k - 1] < road.s[k] - m.s else k   # nearest point
+    kb = max(int(np.searchsorted(road.s, m.s, side='right')) - 1, 0)       # the point at or behind the car
+    decay = math.exp(-v * dt / LAT_WINDOW)
+    frame_cost, frame_terms = None, 0
+    if v >= MIN_SPEED:
+      frame_cost, frame_terms = self._frame_cost(m.d, road.lines[k], road.edges[k], model)
+      self.cost = drift(self.cost, DRIFT_STEPS, DRIFT_PENALTY) * decay + frame_cost
+      self.terms = self.terms * decay + frame_terms
+
+    status, confidence = self._decide()
+    if status != 'matched':
+      self.matched_distance = 0.0
+      self.fine = None
+      return Result(status, gps_bias=self.bias or 0.0, axis_offset=m.d + (self.bias or 0.0))
+    self.matched_distance += v * dt
+    self._place(t, dt, frame_cost, frame_terms)
+
+    # the map's lines ahead in the car's frame
+    offset = m.d + self.fine
+    rel = wrap(psi - m.heading)
+    p_car = p + self.fine * np.array([math.sin(m.heading), -math.cos(m.heading)])
+    res = self._ahead(road, kb, p_car, psi, model)
+    res.status, res.confidence = status, confidence
+    res.gps_bias, res.axis_offset, res.heading_error = float(self.fine), float(offset), float(rel)
+    res.matched_distance = float(self.matched_distance)
+    res.lanes = int(road.lanes[k])
+    res.curvature = float(road.curv[k])
+    res.valid = bool(v >= MIN_SPEED and res.coverage >= MIN_COVERAGE and np.isfinite(res.lines[1:3, 0]).any() and
+                     t - self.fine_t < REGISTER_MAX_AGE)
+
+    self._refine(res, model, dt)
+    if res.valid:
+      for i in (1, 2):
+        if np.isfinite(res.disagreement[i]):
+          self.hist[min(int(abs(res.disagreement[i]) / HIST_STEP), len(self.hist) - 1)] += 1
+    return res
+
+  def _frame_cost(self, d_gps: float, map_lines: np.ndarray, map_edges: np.ndarray, model: ModelLines) -> tuple[np.ndarray, float]:
+    """Each lateral correction's cost from this frame's lines and edges at the car (x = 0), and the number of terms."""
+    P = d_gps + self.B                                   # the car's offset from the axis under each correction
+    cost = np.zeros(len(self.B))
+    terms = 0
+    ml = map_lines[np.isfinite(map_lines)]
+    if len(ml):
+      for i in range(4):
+        if model.line_probs[i] > MIN_LINE_PROB and model.line_stds[i] < MAX_LINE_STD and np.isfinite(model.lines[i, 0]):
+          diff = np.min(np.abs(model.lines[i, 0] - (ml[None, :] - P[:, None])), axis=1)
+          cost += np.minimum(diff, LINE_CAP) ** 2 / LINE_SIGMA ** 2
+          terms += 1
+    for i in range(2):
+      if model.edge_stds[i] < MAX_EDGE_STD and np.isfinite(map_edges[i]) and np.isfinite(model.edges[i, 0]):
+        diff = np.abs(model.edges[i, 0] - (map_edges[i] - P))
+        cost += np.minimum(diff, EDGE_CAP) ** 2 / EDGE_SIGMA ** 2
+        terms += 1
+    return cost, terms
+
+  def _place(self, t: float, dt: float, frame_cost: np.ndarray | None, frame_terms: int):
+    """The correction this frame's own lines give, within FINE_RANGE of the decided one; held while they give none."""
+    near = np.flatnonzero(np.abs(self.B - self.bias) <= FINE_RANGE)
+    if frame_cost is None or frame_terms == 0 or not len(near):
+      if self.fine is None or abs(self.fine - self.bias) > FINE_RANGE:
+        self.fine = self.bias
+      return
+    b = refined_min(self.B, frame_cost, near)
+    if self.fine is None or abs(self.fine - self.bias) > FINE_RANGE:
+      self.fine = b
+    else:
+      self.fine += (b - self.fine) * min(1.0, dt / FINE_TAU)
+    self.fine_t = t
+
+  def _decide(self) -> tuple[str, float]:
+    if self.terms < MIN_TERMS:
+      self.bias = None
+      return 'searching', 0.0
+    total = self.cost + self.terms * PRIOR_WEIGHT * (self.B / LAT_PRIOR) ** 2
+    i = int(np.argmin(total))
+    # another minimum (not the best's own flank) more than LAT_EXCLUDE away competes. The prior picks among equals but
+    # must not make a tie look decided, so the test is on the fit alone.
+    minima = local_minima(self.cost, int(round(LAT_EXCLUDE / 2 / LAT_STEP)))
+    far = minima[np.abs(self.B[minima] - self.B[i]) > LAT_EXCLUDE]
+    floor = NOISE_FLOOR * self.terms
+    rival = float(np.min(self.cost[far])) if len(far) else math.inf
+    mean = self.cost[i] / self.terms
+    if mean > LAT_MAX_COST:
+      self.bias = None
+      return 'searching', 0.0
+    ratio = (self.cost[i] + floor) / (rival + floor)
+    if ratio > LAT_AMBIGUOUS:
+      self.bias = None
+      return 'ambiguous', 0.0
+    b = refined_min(self.B, total, np.arange(len(self.B)))
+    if self.bias is not None and abs(b - self.bias) > LAT_EXCLUDE:
+      self.matched_distance = 0.0
+    self.bias = b
+    confidence = math.sqrt(max(0.0, 1.0 - ratio / LAT_AMBIGUOUS)) * max(0.0, 1.0 - mean / LAT_MAX_COST)
+    return 'matched', float(confidence * min(1.0, 0.25 + self.matched_distance / 100.0))
+
+  def _ahead(self, road: Road, k: int, p_car: np.ndarray, psi: float, model: ModelLines) -> Result:
+    res = Result()
+    s_end = road.s[k] + X_IDXS[-1] + 16.0
+    k0 = k
+    k1 = int(min(np.searchsorted(road.s, s_end) + 1, len(road.s)))
+    sl = slice(k0, k1)
+    axis, right = road.xy[sl], road.right[sl]
+    ax_x, _ = _to_car(axis, p_car, psi)
+    res.coverage = float(max(np.max(ax_x), 0.0))
+
+    tracks = _tracks(road.lines[sl], k - k0)
+    starts = []
+    for tr in tracks:
+      x, y = _to_car(axis + right * tr[:, None], p_car, psi)
+      line = _at_x(x, y)
+      if np.isfinite(line[0]):
+        starts.append((line[0], line))
+    lefts = sorted([s for s in starts if s[0] < 0], key=lambda s: -s[0])
+    rights = sorted([s for s in starts if s[0] >= 0], key=lambda s: s[0])
+    for slot, group, j in ((1, lefts, 0), (0, lefts, 1), (2, rights, 0), (3, rights, 1)):
+      if len(group) > j:
+        res.lines[slot] = group[j][1]
+    for i in range(2):
+      x, y = _to_car(axis + right * road.edges[sl, i][:, None], p_car, psi)
+      res.edges[i] = _at_x(x, y)
+
+    win = (X_IDXS >= DISAGREE_X[0]) & (X_IDXS <= DISAGREE_X[1])
+    for i in range(4):
+      if model.line_probs[i] > MIN_LINE_PROB:
+        d = res.lines[i, win] - model.lines[i, win]
+        if np.isfinite(d).sum() >= 2:
+          res.disagreement[i] = float(np.nanmean(d))
+    return res
+
+  def _refine(self, res: Result, model: ModelLines, dt: float):
+    """Pull the heading so that the map's lines run parallel to the model's confident ones near the car."""
+    win = (X_IDXS >= REFINE_X[0]) & (X_IDXS <= REFINE_X[1])
+    xs, rs = [], []
+    for i in range(4):
+      if model.line_probs[i] < REFINE_PROB or model.line_stds[i] > MAX_LINE_STD:
+        continue
+      r = model.lines[i, win] - res.lines[i, win]
+      ok = np.isfinite(r)
+      if ok.sum() >= 3 and abs(np.median(r[ok])) < REFINE_TOL:
+        xs.append(X_IDXS[win][ok])
+        rs.append(r[ok])
+    if not xs:
+      return
+    x, r = np.concatenate(xs), np.concatenate(rs)
+    slope = float(np.polyfit(x, r, 1)[0])
+    self.heading_fix = float(np.clip(self.heading_fix + slope * min(1.0, dt / REFINE_TAU), -MAX_HEADING_FIX, MAX_HEADING_FIX))

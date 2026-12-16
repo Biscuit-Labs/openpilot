@@ -161,8 +161,9 @@ def test_store_budgets_drop_uploaded_extracts_first(tmp_path, monkeypatch):
   monkeypatch.setattr(store, 'EXTRACT_BUDGET', 250)
   for n in range(4):
     store.write_atomic(store.path('extracts', f'0000000a--0123456789--{n}.npz'), b'x' * 100)
-  store.mark('uploaded', '0000000a--0123456789--2')
-  store.enforce_budgets()
+  store.mark_uploaded('0000000a--0123456789--2', 'https://a.workers.dev')
+  store.mark_uploaded('0000000a--0123456789--0', 'https://b.workers.dev')  # another host's: not preferred
+  store.enforce_budgets(store.uploaded('https://a.workers.dev'))
   left = sorted(store.names('extracts', '.npz'))
   assert left == ['0000000a--0123456789--1', '0000000a--0123456789--3']
 
@@ -255,12 +256,23 @@ def test_galaxy_source_summarizes_and_serves_segments(tmp_path, monkeypatch):
   monkeypatch.setenv('LANE_MAP_ROOT', str(tmp_path))
   p = preview(synthetic(), '0000000a--0123456789--0')
   store.write_atomic(store.path('preview', '0000000a--0123456789--0.json'), json.dumps(p).encode())
-  store.mark('uploaded', '0000000a--0123456789--0')
-  src = LaneMapSource(params_factory=lambda: FakeParams(LaneMapEnabled=True, LaneMapUpload=True))
+  q = preview(synthetic(), '0000000a--0123456789--1')
+  store.write_atomic(store.path('preview', '0000000a--0123456789--1.json'), json.dumps(q).encode())
+  here, other = 'http://192.168.2.250:8790', 'https://lane-map.x.workers.dev'
+  store.mark_uploaded('0000000a--0123456789--0', here)
+  store.mark_uploaded('0000000a--0123456789--0', other)
+  store.mark_uploaded('0000000a--0123456789--1', other)
+  # a map downloaded from the other host is not shown for this one
+  store.write_atomic(store.path('map', 'index.json'), json.dumps({'host': other, 'version': 'v', 'tiles': ['832_-1630']}).encode())
+  src = LaneMapSource(params_factory=lambda: FakeParams(LaneMapEnabled=True, LaneMapUpload=True, LaneMapUploadUrl=here))
   status = src.status()
-  assert status['plotting'] and status['upload'] and status['aligned'] is None
-  [s] = status['segments']
+  assert status['plotting'] and status['upload'] and status['aligned'] is None and status['host'] == here
+  s, t = sorted(status['segments'], key=lambda e: e['segment'])
   assert s['route'] == '0000000a--0123456789' and s['uploaded'] and s['path'] and len(s['bbox']) == 4
+  assert sorted(s['hosts']) == sorted([here, other])
+  assert not t['uploaded'] and t['hosts'] == [other]
+  store.write_atomic(store.path('map', 'index.json'), json.dumps({'host': here, 'version': 'v', 'tiles': ['832_-1630']}).encode())
+  assert src.status()['aligned'] == {'host': here, 'version': 'v', 'tile_deg': None, 'tiles': ['832_-1630']}
   assert src.segment('0000000a--0123456789--0')['features']
   with pytest.raises(ValueError):
     src.segment('../../etc/passwd')
@@ -321,3 +333,111 @@ def test_daemon_retries_at_once_when_the_host_changes(tmp_path, monkeypatch):
   params.values['LaneMapUploadUrl'] = 'https://b.workers.dev'
   d.upload_one()
   assert (d.upload_retry_at, d.upload_failures, d.seen_host) == (0.0, 0, 'https://b.workers.dev')
+
+
+def test_daemon_skips_parked_segments(tmp_path, monkeypatch):
+  from openpilot.starpilot.lane_map import daemon
+  monkeypatch.setenv('LANE_MAP_ROOT', str(tmp_path / 'lane_map'))
+  logs = tmp_path / 'realdata'
+  seg = logs / '0000000a--0123456789--0'
+  seg.mkdir(parents=True)
+  (seg / 'rlog.zst').write_bytes(b'')
+  os.utime(seg, (1e9, 1e9))
+  monkeypatch.setattr(daemon, 'extract_events', lambda events: synthetic(speed=0.0))
+  monkeypatch.setattr(daemon, 'read_events', lambda path: [])
+  params = FakeParams(LaneMapEnabled=True, LaneMapUpload=False)
+  d = daemon.LaneMapd(params=params, log_root=str(logs))
+  assert d.step()
+  assert not d.step()
+  assert store.names('extracts', '.npz') == set() and store.names('preview', '.json') == set()
+  with open(store.path('skipped', '0000000a--0123456789--0')) as f:
+    assert f.read() == 'parked'
+
+
+class FakeClient:
+  def __init__(self, base):
+    self.base, self.sent = base, []
+
+  def upload(self, name, filename):
+    self.sent.append(name)
+
+
+def write_extract(name, data):
+  buf = io.BytesIO()
+  np.savez_compressed(buf, **pack(data))
+  store.write_atomic(store.path('extracts', name + '.npz'), buf.getvalue())
+
+
+def test_uploads_are_recorded_per_host(tmp_path, monkeypatch):
+  from openpilot.starpilot.lane_map import daemon
+  monkeypatch.setenv('LANE_MAP_ROOT', str(tmp_path))
+  a, b = 'http://192.168.2.250:8790', 'https://lane-map.x.workers.dev'
+  moving, parked_seg = '0000000a--0123456789--0', '0000000a--0123456789--1'
+  write_extract(moving, synthetic())
+  write_extract(parked_seg, synthetic(speed=0.0))   # kept before parked segments were skipped
+  store.mark('uploaded', moving)                    # a marker from before they were per host
+  params = FakeParams(LaneMapUpload=True, LaneMapUploadUrl=a)
+  d = daemon.LaneMapd(params=params, log_root=str(tmp_path / 'none'))
+  assert not os.path.exists(store.path('uploaded', moving))   # unknown host: offered to the current one again
+  clients = {}
+  monkeypatch.setattr(d, 'get_client', lambda: clients.setdefault(d.current_host(), FakeClient(d.current_host())))
+  while d.upload_one():
+    pass
+  assert clients[a].sent == [moving]
+  assert store.names('extracts', '.npz') == {moving}            # the parked one is dropped, not sent
+  assert open(store.path('skipped', parked_seg)).read() == 'parked'
+  assert store.uploaded(a) == {moving} and store.upload_hosts() == {moving: [a]}
+  d.publish()
+  assert params.values['LaneMapStatus']['uploaded'] == 1 and params.values['LaneMapStatus']['upload_pending'] == 0
+
+  params.values['LaneMapUploadUrl'] = b                         # a new host is sent what the old one has
+  d.publish()
+  assert params.values['LaneMapStatus']['upload_pending'] == 1
+  while d.upload_one():
+    pass
+  assert clients[b].sent == [moving]
+  assert sorted(store.upload_hosts()[moving]) == sorted([a, b])
+
+
+def test_map_belongs_to_its_host(tmp_path, monkeypatch):
+  from openpilot.starpilot.lane_map import cloud, daemon
+  monkeypatch.setenv('LANE_MAP_ROOT', str(tmp_path))
+  a, b = 'http://192.168.2.250:8790', 'https://lane-map.x.workers.dev'
+
+  def fake_client(base, index, tiles):
+    c = cloud.Client.__new__(cloud.Client)
+    c.base = base
+
+    def get(url, limit):
+      if url.endswith('/v1/map/index.json'):
+        if index is None:
+          raise FileNotFoundError(url)
+        return json.dumps(index).encode()
+      return tiles[url.rsplit('/', 1)[1][:-5]]
+    c._get = get
+    return c
+
+  area = [41.55, -81.55, 41.65, -81.45]
+  index = {'version': '1', 'tile_deg': 0.05, 'tiles': {'831_-1631': {}}}
+  assert fake_client(a, index, {'831_-1631': b'{"features":[]}'}).sync_map(area) == 1
+  assert store.map_host() == a and os.listdir(store.path('map', 'tiles')) == ['831_-1631.json']
+
+  # another host with the same version string still replaces the tiles
+  assert fake_client(b, index, {'831_-1631': b'{"features":[1]}'}).sync_map(area) == 1
+  assert store.map_host() == b
+  assert open(os.path.join(store.path('map', 'tiles'), '831_-1631.json')).read() == '{"features":[1]}'
+
+  # a host with no map leaves none
+  assert fake_client(b, None, {}).sync_map(area) == 0
+  assert store.map_host() is None and not os.path.exists(store.path('map', 'index.json'))
+  assert os.listdir(store.path('map', 'tiles')) == []
+
+  # switching hosts in Galaxy drops the old host's map at once
+  fake_client(a, index, {'831_-1631': b'{"features":[]}'}).sync_map(area)
+  params = FakeParams(LaneMapUpload=True, LaneMapUploadUrl=a)
+  d = daemon.LaneMapd(params=params, log_root=str(tmp_path / 'none'))
+  d.current_host()
+  assert store.map_host() == a
+  params.values['LaneMapUploadUrl'] = b
+  d.current_host()
+  assert store.map_host() is None and os.listdir(store.path('map', 'tiles')) == []

@@ -1901,6 +1901,7 @@ progress { max-width: 100%; accent-color: var(--primary); }
 .gx-lane-map__drive > span:first-child { display: grid; min-width: 0; }
 .gx-lane-map__drive small { color: var(--text-muted); font-family: ui-monospace, monospace; font-size: 11px; }
 .gx-lane-map__drive-meta { color: var(--text-muted); font-size: var(--fs-sm); white-space: nowrap; }
+.gx-lane-map__drive small.gx-lane-map__drive-hosts { font-family: inherit; overflow-wrap: anywhere; }
 .gx-lane-map__host { padding: var(--panel-padding, 16px); margin: 12px 0; display: grid; gap: 10px; }
 .gx-lane-map__host-form { border: 0; padding: 0; margin: 0; min-width: 0; display: flex; flex-wrap: wrap; gap: 8px; }
 .gx-lane-map__host-form .gx-field { flex: 1 1 260px; min-width: 0; }

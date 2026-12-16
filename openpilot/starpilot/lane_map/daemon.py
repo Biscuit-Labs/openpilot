@@ -4,8 +4,11 @@ Runs offroad only (the manager stops it at ignition), at low priority, one segme
   1. LaneMapEnabled: the newest closed segment with an rlog and no extract yet is read once into a packed extract
      (extract.py) and a GPS-placed preview (preview.py), both in store.root(). With nothing new, previews made by
      an older preview.VERSION are redrawn from their extract, newest first (the rlog may be gone by then).
-  2. LaneMapUpload: extracts not yet accepted by the lane-map host are uploaded, newest first, on unmetered networks
-     (or any network with AlwaysAllowUploads), and the host's aligned map is fetched for the area this device drove.
+     A parked segment (the wheels covered under extract.MIN_MOVED_M) is only marked skipped: nothing is kept or sent.
+  2. LaneMapUpload: extracts the current lane-map host has not accepted are uploaded, newest first, on unmetered
+     networks (or any network with AlwaysAllowUploads), and that host's aligned map is fetched for the area this device
+     drove. Uploads are recorded per host, so after a host change the new host is sent every extract still kept, and a
+     map downloaded from another host is dropped rather than shown.
 Progress goes to the LaneMapStatus param for Galaxy.
 """
 import io
@@ -19,7 +22,7 @@ import numpy as np
 
 from openpilot.common.hardware.hw import Paths
 from openpilot.starpilot.lane_map import store
-from openpilot.starpilot.lane_map.extract import extract_events, pack, read_events, unpack
+from openpilot.starpilot.lane_map.extract import extract_events, pack, parked, read_events, unpack
 from openpilot.starpilot.lane_map.preview import VERSION, NotPlaceable, preview
 
 RLOG_NAMES = ('rlog.zst', 'rlog', 'rlog.bz2')
@@ -79,6 +82,9 @@ def closed_segments(log_root: str, now: float) -> list[tuple[str, str]]:
 def process(name: str, rlog: str) -> str:
   """Extract and preview one segment. Returns 'plotted' or the reason it was skipped."""
   data = extract_events(read_events(rlog))
+  if parked(data):
+    store.mark('skipped', name, 'parked')
+    return 'parked'
   buf = io.BytesIO()
   np.savez_compressed(buf, **pack(data))
   try:
@@ -153,6 +159,7 @@ class LaneMapd:
     self.map_sync_at = 0.0
     self.status = {'state': 'starting', 'last_error': None, 'host': None}
     self.stale: list[str] | None = None  # previews to redraw, newest last; found on first use
+    store.drop_legacy_upload_markers()
 
   # ---- conditions
   def network_ok(self) -> bool:
@@ -226,22 +233,32 @@ class LaneMapd:
       return True
     return False
 
-  def upload_one(self) -> bool:
+  def current_host(self) -> str:
     from openpilot.starpilot.lane_map.cloud import host
     base = host(self.params)
     if base != self.seen_host:
-      # a new host (set in Galaxy) is tried right away, not after the old one's backoff
+      # a new host (set in Galaxy) is tried right away, not after the old one's backoff, and the old host's map goes
       self.seen_host = base
       self.upload_retry_at, self.upload_failures, self.map_sync_at = 0.0, 0, 0.0
+      if store.map_host() != base:
+        store.clear_map()
+        self.status.pop('map_tiles', None)
+        self.status.pop('map_synced', None)
+    return base
+
+  def upload_one(self) -> bool:
+    base = self.current_host()
     if self.clock() < self.upload_retry_at:
       return False
-    pending = sorted(store.names('extracts', '.npz') - store.names('uploaded'), key=store.segment_key, reverse=True)
+    pending = sorted(store.names('extracts', '.npz') - store.uploaded(base), key=store.segment_key, reverse=True)
     if not pending or not self.network_ok():
       return False
     client = self.get_client()
     if client is None:
       return False
     name = pending[0]
+    if self.drop_if_parked(name):
+      return True
     self.status['state'] = 'uploading'
     self.status['current'] = name
     self.publish()
@@ -256,8 +273,25 @@ class LaneMapd:
     finally:
       self.status.pop('current', None)
     self.upload_failures = 0
-    store.mark('uploaded', name)
+    store.mark_uploaded(name, client.base)
     self.status['last_error'] = None
+    return True
+
+  def drop_if_parked(self, name: str) -> bool:
+    """An extract kept before parked segments were skipped is dropped instead of uploaded."""
+    try:
+      with np.load(store.path('extracts', name + '.npz')) as z:
+        if not parked(unpack(z)):
+          return False
+    except Exception:  # an unreadable extract is not parked; the host decides
+      return False
+    store.mark('skipped', name, 'parked')
+    for kind, suffix in (('extracts', '.npz'), ('preview', '.json')):
+      try:
+        os.unlink(store.path(kind, name + suffix))
+      except OSError:
+        pass
+    cloudlog.event('lane_mapd_segment', segment=name, result='parked')
     return True
 
   def sync_map(self):
@@ -277,7 +311,7 @@ class LaneMapd:
   def publish(self):
     previews = store.names('preview', '.json')
     extracts = store.names('extracts', '.npz')
-    uploaded = store.names('uploaded')
+    uploaded = store.uploaded(self.current_host())
     self.status.update({
       'plotting': self.params.get_bool('LaneMapEnabled'),
       'upload': self.params.get_bool('LaneMapUpload'),
@@ -301,7 +335,7 @@ class LaneMapd:
       if not worked:
         self.sync_map()
     if not worked:
-      store.enforce_budgets()
+      store.enforce_budgets(store.uploaded(self.current_host()))
       self.status['state'] = 'idle'
     self.publish()
     return worked

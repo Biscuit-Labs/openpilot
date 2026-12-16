@@ -1,4 +1,5 @@
-"""Saved angle-mode settings (Min Steer Speed, Steering Angle Rate Limit, Follow Wheel During Override) for opendbc's Honda angle mode (opendbc/car/honda/meps/modified_eps.py), refreshed
+"""Saved angle-mode settings (Min Steer Speed, Steering Angle Rate Limit, Follow Wheel During Override) for opendbc's Honda angle mode
+(opendbc/car/honda/meps/modified_eps.py), refreshed
 once a second."""
 import math
 import time

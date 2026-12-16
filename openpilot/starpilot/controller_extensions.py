@@ -159,7 +159,7 @@ def configure_controller(CI, params):
     controller.reverse_cruise_input = ToyotaCruisePreference(cp, params)
   if controller is not None and cp.brand == "honda" and getattr(controller, "angle_sender", None) is not None:
     # the angle-mode settings source (Min Steer Speed, Steering Angle Rate Limit)
-    from openpilot.starpilot.car.honda.modified_eps import ModifiedEpsPreferences
+    from openpilot.starpilot.car.honda.modified_eps_settings import ModifiedEpsPreferences
     controller.modified_eps_settings = ModifiedEpsPreferences(params)
 
   if controller is not None and cp.brand == "honda" and getattr(controller, "bcan_blinker", None) is not None:
@@ -245,6 +245,9 @@ def configure_controller(CI, params):
 
 
 def observe_controller_can(CI, can_list):
+  if getattr(CI, 'preap_radar_runtime', None) is not None:
+    from openpilot.starpilot.car.tesla.radar_donor_runtime import observe as observe_preap_radar
+    observe_preap_radar(CI, can_list)
   controller = getattr(CI, "CC", None)
   if controller is not None and CI.CP.brand == 'ford':
     from openpilot.starpilot.car.ford.bluepilot import FordBluePilotController
@@ -253,6 +256,9 @@ def observe_controller_can(CI, can_list):
 
 
 def order_controller_can(CI, frames):
+  if getattr(CI, 'preap_radar_runtime', None) is not None:
+    from openpilot.starpilot.car.tesla.radar_donor_runtime import extend as extend_preap_radar
+    return extend_preap_radar(CI, frames)
   controller = getattr(CI, "CC", None)
   if controller is not None and getattr(getattr(CI, 'CP', None), 'brand', None) == 'ford':
     from openpilot.starpilot.car.ford.bluepilot import FordBluePilotController

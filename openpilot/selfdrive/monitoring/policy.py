@@ -49,7 +49,7 @@ class DRIVER_MONITOR_SETTINGS:
     self._TIMEOUT_RECOVERY_FACTOR_MIN = 1.25
 
     if night_star_timing:
-      # Testing Mode (DmSilentMode, Developer settings, default on): vfn's DM timing. The warning spacing near terminal is
+      # Testing Mode (DmSilentMode, Developer settings, default off): vfn's DM timing. The warning spacing near terminal is
       # kept, but the awareness window is stretched to 24 h so it effectively never decays, and lockout never trips.
       self._WHEELTOUCH_POLICY_ALERT_1_TIMEOUT = 86400. - 15.
       self._WHEELTOUCH_POLICY_ALERT_2_TIMEOUT = 86400. - 6.
@@ -113,16 +113,15 @@ class DRIVER_MONITOR_SETTINGS:
 def monitoring_settings_for(params):
   """Build the driver monitoring settings from the saved Testing Mode preference (DmSilentMode).
 
-  On (the default) selects the 24-hour timing; off keeps the stock warning schedule.
+  On selects the 24-hour timing; off (the default) keeps the stock warning schedule. Only an explicit saved on selects
+  the 24-hour timing: an unset, unreadable or unknown key keeps stock monitoring.
   dmonitoringd reads this once at start, so a change takes effect on the next start.
   """
-  # get_bool() reads an unset key as False and ignores the "1" default in params_keys.h; manager writes defaults on a
-  # device, but anything that starts dmonitoringd without it (process replay, tests) must still get the 24-hour timing.
   try:
     value = params.get("DmSilentMode", return_default=True)
   except Exception:
     value = None
-  return DRIVER_MONITOR_SETTINGS(night_star_timing=value is not False)
+  return DRIVER_MONITOR_SETTINGS(night_star_timing=value is True)
 
 
 class DriverPose:

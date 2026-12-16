@@ -5,6 +5,8 @@
   segment(name)     one segment's lane lines and road edges (GPS-placed preview)
   aligned_index()   the shared aligned map's tiles downloaded for this area, if any
   aligned_tile(key) one of those tiles
+  tailscale()       tailnetd's status (starpilot/tailnet), for the Tailscale card
+  tailscale_action  turn Tailscale on or off, or log this device out of its tailnet
 """
 import json
 import os
@@ -89,7 +91,43 @@ class LaneMapSource:
       'segments': segments, 'complete': complete,
       'km': round(sum(s['km'] or 0 for s in segments), 1),
       'aligned': self.aligned_index(base),
+      'tailscale': self.tailscale(),
     }
+
+  def tailscale(self) -> dict:
+    from openpilot.starpilot import tailnet
+    from openpilot.starpilot.tailnet.install import VERSION
+    on = tailnet.enabled()
+    st = tailnet.read_status() if on else {}
+    keep = ('state', 'message', 'auth_url', 'ips', 'dns_name', 'tailnet', 'key_expiry', 'downloaded', 'updated')
+    return {'enabled': on, 'version': VERSION, **{k: st[k] for k in keep if k in st}}
+
+  def tailscale_action(self, action: str) -> dict:
+    from openpilot.starpilot import tailnet
+    if action == 'enable':
+      tailnet.set_enabled(True)
+    elif action == 'disable':
+      tailnet.set_enabled(False)
+    elif action == 'logout':
+      self._tailscale_logout(tailnet.Layout())
+    else:
+      raise ValueError('Unknown action')
+    return self.tailscale()
+
+  @staticmethod
+  def _tailscale_logout(layout) -> None:
+    """Forget this device's tailnet login: through tailscaled when it runs, else by clearing its saved state."""
+    import shutil
+    import subprocess
+    from openpilot.starpilot.tailnet.install import binary, installed
+    if installed(layout) and layout.socket.exists():
+      try:
+        subprocess.run([str(binary('tailscale', layout)), f'--socket={layout.socket}', 'logout'],
+                       capture_output=True, timeout=15, check=True)
+        return
+      except (OSError, subprocess.SubprocessError):
+        pass
+    shutil.rmtree(layout.state, ignore_errors=True)
 
   def set_host(self, value: str) -> dict:
     """Save the lane-map host for this device ('' for the built-in one) and say whether it answers."""

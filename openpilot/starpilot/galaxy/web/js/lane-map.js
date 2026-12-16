@@ -212,7 +212,7 @@ export const LaneMapPage = {
   props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true } },
   data() {
     return { tab: "map", status: null, error: "", loaded: false, selected: null, show: { device: true, aligned: true }, zoom: 2,
-      hostDraft: "", hostEdited: false, hostBusy: false, hostResult: null, hostError: "" }
+      hostDraft: "", hostEdited: false, hostBusy: false, hostResult: null, hostError: "", tsBusy: false, tsError: "" }
   },
   computed: {
     drives() { return this.status ? routes(this.status.segments) : [] },
@@ -231,6 +231,26 @@ export const LaneMapPage = {
       return "Idle"
     },
     detailed() { return this.zoom >= DETAIL_ZOOM },
+    tailscale() { return this.status?.tailscale || null },
+    // https only: the link comes from tailscaled's status and is opened in a new tab
+    tsLoginUrl() {
+      const url = this.tailscale?.auth_url
+      try { return url && new URL(url).protocol === "https:" ? url : "" } catch { return "" }
+    },
+    tsSummary() {
+      const t = this.tailscale
+      if (!t?.enabled) return "Off"
+      switch (t.state) {
+        case "connected": return `Connected${t.tailnet ? " to " + t.tailnet : ""}${t.ips?.length ? " as " + t.ips[0] : ""}`
+        case "needs_login": return "Waiting for you to log in"
+        case "needs_approval": return "Waiting for approval in the Tailscale admin console"
+        case "installing": return `Downloading Tailscale ${t.version}${t.downloaded ? ` (${Math.round(t.downloaded / 1048576)} MB)` : ""}`
+        case "waiting_network": return "Waiting for Wi-Fi to download Tailscale (38 MB)"
+        case "error": return t.message || "Tailscale ran into a problem"
+        case "stopped": case undefined: return "Starts when the car is parked"
+        default: return t.message || "Starting"
+      }
+    },
   },
   mounted() {
     if (this.mode !== "local") return
@@ -319,6 +339,22 @@ export const LaneMapPage = {
         this.hostBusy = false
       }
     },
+    async tailscaleAction(action) {
+      if (action === "logout" && !window.confirm("Log this device out of your tailnet? It will need a new login to reconnect.")) return
+      this.tsBusy = true
+      this.tsError = ""
+      try {
+        const result = await requestJson("./api/lane-map/tailscale", { timeout: 20000, request: {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }),
+        } })
+        if (this.status) this.status.tailscale = result
+      } catch (error) {
+        if (error?.status === 401) { this.unauthorized(); return }
+        this.tsError = error?.message || "Tailscale could not be changed"
+      } finally {
+        this.tsBusy = false
+      }
+    },
     when(seconds) {
       if (!seconds) return "Unknown time"
       return new Date(seconds * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })
@@ -380,11 +416,12 @@ export const LaneMapPage = {
         </div>
         <section v-if="tab === 'settings'" class="gx-card gx-lane-map__host" aria-label="Lane-map host">
           <div class="gx-section__header"><i class="bi bi-cloud-upload" aria-hidden="true"></i><span class="gx-section__title">Lane-map host</span></div>
-          <p class="gx-note">Where this device uploads lane-map extracts and downloads the shared map: an https:// address, or http:// with a local network IP for a host at home (it is then only reached on that network).
+          <p class="gx-note">Where this device uploads lane-map extracts and downloads the shared map: an https:// address, http:// with a local network IP for a host at home (it is then only reached on that network),
+            or http:// with the host's Tailscale IP or .ts.net name (reached from anywhere once Tailscale below is connected).
             Leave it empty to use the built-in host<template v-if="status && !status.custom_host && status.host"> ({{ status.host }})</template>.</p>
           <form @submit.prevent="saveHost()">
             <fieldset :disabled="hostBusy" class="gx-lane-map__host-form">
-              <input class="gx-field" type="url" v-model="hostDraft" @input="hostEdited = true" placeholder="https://lane-map.example.workers.dev or http://192.168.1.10:8790"
+              <input class="gx-field" type="url" v-model="hostDraft" @input="hostEdited = true" placeholder="https://lane-map.example.workers.dev, http://192.168.1.10:8790 or http://100.101.102.103:8790"
                 maxlength="300" autocomplete="off" spellcheck="false" aria-label="Lane-map host address">
               <button class="gx-btn" type="submit"><i class="bi bi-check-lg" aria-hidden="true"></i> {{ hostBusy ? 'Checking…' : 'Save & test' }}</button>
               <button v-if="status?.custom_host" class="gx-btn gx-btn--tonal" type="button" @click="saveHost('')">Use built-in</button>
@@ -393,6 +430,21 @@ export const LaneMapPage = {
           <GxNotice v-if="hostError" tone="danger">{{ hostError }}</GxNotice>
           <GxNotice v-else-if="hostResult && hostResult.reachable" tone="success">Saved. {{ hostResult.host }} answers as a lane-map host; uploads start within a minute while parked.</GxNotice>
           <GxNotice v-else-if="hostResult" tone="warn">Saved, but {{ hostResult.problem }}. Uploads wait until it answers.</GxNotice>
+        </section>
+        <section v-if="tab === 'settings'" class="gx-card gx-lane-map__host" aria-label="Tailscale">
+          <div class="gx-section__header"><i class="bi bi-diagram-3" aria-hidden="true"></i><span class="gx-section__title">Tailscale</span></div>
+          <p class="gx-note">Puts this device on your tailnet while the car is parked, so a lane-map host at home is reached from any network. Only lane-map traffic to a Tailscale address uses it.
+            The first start downloads Tailscale {{ tailscale?.version || "" }} (38 MB) on Wi-Fi.</p>
+          <p><strong>{{ tsSummary }}</strong><template v-if="tailscale?.dns_name"> · {{ tailscale.dns_name }}</template></p>
+          <GxNotice v-if="tailscale?.enabled && tailscale.state === 'needs_login' && tsLoginUrl" tone="warn">Open the login link, sign in to Tailscale and add this device.
+            <template #actions><a class="gx-btn" :href="tsLoginUrl" target="_blank" rel="noopener noreferrer">Log in</a></template></GxNotice>
+          <GxNotice v-if="tailscale?.enabled && tailscale.state === 'connected' && tailscale.key_expiry" tone="warn">This device's login expires {{ new Date(tailscale.key_expiry).toLocaleDateString() }}. Turn off key expiry for it in the Tailscale admin console so it stays connected.</GxNotice>
+          <div class="gx-lane-map__host-form">
+            <button v-if="!tailscale?.enabled" class="gx-btn" type="button" :disabled="tsBusy" @click="tailscaleAction('enable')"><i class="bi bi-power" aria-hidden="true"></i> Turn on</button>
+            <button v-else class="gx-btn gx-btn--tonal" type="button" :disabled="tsBusy" @click="tailscaleAction('disable')">Turn off</button>
+            <button v-if="tailscale?.enabled && ['connected', 'needs_approval'].includes(tailscale.state)" class="gx-btn gx-btn--tonal" type="button" :disabled="tsBusy" @click="tailscaleAction('logout')">Log out</button>
+          </div>
+          <GxNotice v-if="tsError" tone="danger">{{ tsError }}</GxNotice>
         </section>
         <SettingsPage v-if="tab === 'settings'" :mode="mode" :unauthorized="unauthorized" initial-page="data" title="Plotting & Uploads" />
       </template>

@@ -1922,7 +1922,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                       '/api/spotify/enable', '/api/spotify/key', '/api/spotify/preferences', '/api/spotify/test-alert',
                       '/api/spotify/control', '/api/spotify/maintenance',
                       '/api/ui/layout', '/api/ui/layout/preview', '/api/favorites/slots',
-                      '/api/maps/start', '/api/maps/cancel', '/api/lane-map/host',
+                      '/api/maps/start', '/api/maps/cancel', '/api/lane-map/host', '/api/lane-map/tailscale',
                         '/api/bluetooth/action', '/api/bluetooth/uniden', '/api/controllers/action',
                       '/api/models/active', '/api/models/preferences', '/api/models/download', '/api/models/download_all',
                       '/api/models/cancel', '/api/models/delete', '/api/models/refresh_manifest', '/api/models/jetlink',
@@ -2854,6 +2854,28 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           if identity is not None and starport_registry_source is not None:
             starport_registry_source.revoke(identity)
         self.respond(200, b'{"authenticated":false}', cookie='galaxy_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
+        return
+      if path == '/api/lane-map/tailscale':
+        identity = self.settings_session()
+        if identity is None:
+          self.json(401, {'error': 'Sign in to Galaxy'})
+          return
+        if type(payload) is not dict or set(payload) != {'action'} or payload['action'] not in ('enable', 'disable', 'logout'):
+          self.json(400, {'error': 'Expected {"action": "enable" | "disable" | "logout"}'})
+          return
+        try:
+          with effect_lock:
+            if self.settings_session() != identity:
+              self.json(401, {'error': 'Sign in to Galaxy'})
+              return
+            result = lane_map_owner().tailscale_action(payload['action'])
+        except (OSError, ValueError):
+          self.json(503, {'error': 'Tailscale could not be changed'})
+        else:
+          if self.settings_session() == identity:
+            self.json(200, result)
+          else:
+            self.json(401, {'error': 'Sign in to Galaxy'})
         return
       if path == '/api/lane-map/host':
         identity = self.settings_session()

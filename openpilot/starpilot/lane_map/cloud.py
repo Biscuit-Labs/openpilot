@@ -9,6 +9,9 @@ checks against the registered key. No shared secret is stored on the device or i
   PUT  {host}/v1/segments/{dongle}/{segment}   packed extract (.npz), Authorization: JWT <token>
   GET  {host}/v1/map/index.json                {"version", "tile_deg", "tiles": {"<lat>_<lon>": {"bytes"}}}
   GET  {host}/v1/map/tiles/{key}.json          {"features": [...]} (geometry.py format)
+
+A host on the user's tailnet (http://100.x.y.z:port or a *.ts.net name) is reached through tailnetd's local proxy
+(starpilot/tailnet); every other host goes the normal way.
 """
 import json
 import os
@@ -19,6 +22,7 @@ import requests
 
 from openpilot.starpilot.lane_map import store
 from openpilot.starpilot.lane_map.extract import FORMAT
+from openpilot.starpilot.tailnet import proxies_for
 
 # Set this to the deployed Worker's URL (wrangler deploy prints it). LaneMapUploadUrl overrides it per device.
 DEFAULT_HOST = ''
@@ -32,10 +36,13 @@ class HostError(Exception):
   pass
 
 
-# https anywhere; plain http only to loopback or a private LAN address (a self-hosted host at home, selfhost/)
+# https anywhere; plain http only to loopback, a private LAN address (a self-hosted host at home, selfhost/), or a
+# tailnet host (100.64.0.0/10 or *.ts.net: WireGuard already encrypts that traffic end to end)
 _OCTET = r'(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)'
 _PRIVATE_IP = rf'(?:127\.0\.0\.1|10(?:\.{_OCTET}){{3}}|172\.(?:1[6-9]|2\d|3[01])(?:\.{_OCTET}){{2}}|192\.168(?:\.{_OCTET}){{2}})'
-HOST_RE = re.compile(rf'^https://[A-Za-z0-9.-]{{1,253}}(?::\d{{1,5}})?$|^http://{_PRIVATE_IP}(?::\d{{1,5}})?$')
+_TAILNET_IP = rf'100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])(?:\.{_OCTET}){{2}}'
+_TS_NET = r'(?:[A-Za-z0-9-]{1,63}\.){1,8}ts\.net'
+HOST_RE = re.compile(rf'^https://[A-Za-z0-9.-]{{1,253}}(?::\d{{1,5}})?$|^http://(?:{_PRIVATE_IP}|{_TAILNET_IP}|{_TS_NET})(?::\d{{1,5}})?$')
 
 
 def normalize_host(value: str) -> str:
@@ -46,7 +53,7 @@ def normalize_host(value: str) -> str:
     value = value[:-3].rstrip('/')
   if value and not HOST_RE.match(value):
     raise ValueError('Enter an https:// address with no path, like https://lane-map.example.workers.dev, '
-                     'or http:// with a local network IP, like http://192.168.1.10:8790')
+                     'or http:// with a local network or Tailscale IP, like http://192.168.1.10:8790 or http://100.101.102.103:8790')
   return value
 
 
@@ -60,10 +67,20 @@ def host(params) -> str:
     return DEFAULT_HOST
 
 
+def session_for(base: str) -> requests.Session:
+  """A session for this host: through tailnetd's proxy for a tailnet host (and never the environment's proxies)."""
+  s = requests.Session()
+  proxies = proxies_for(base)
+  if proxies:
+    s.trust_env = False
+    s.proxies.update(proxies)
+  return s
+
+
 def check_host(base: str, session=None) -> str | None:
   """None when base answers as a lane-map host, else why not."""
   try:
-    r = (session or requests).get(f'{base}/v1', timeout=8, headers={'User-Agent': 'lane_mapd'})
+    r = (session or session_for(base)).get(f'{base}/v1', timeout=8, headers={'User-Agent': 'lane_mapd'})
     if r.status_code == 200 and r.json().get('service') == 'lane-map':
       return None
     return f'{base} answered HTTP {r.status_code}, not as a lane-map host'
@@ -103,7 +120,7 @@ class Client:
     self.dongle_id = dongle_id
     self.alg, self.private = key_pair()
     self.public_pem = _public_key_pem(self.private)
-    self.session = session or requests.Session()
+    self.session = session or session_for(base)
     self.session.headers['User-Agent'] = 'lane_mapd'
 
   def _registered_marker(self) -> str:

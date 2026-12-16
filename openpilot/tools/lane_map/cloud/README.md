@@ -24,9 +24,29 @@ It copies the lane_map code to the server, writes `.env` with a fresh `ADMIN_TOK
 `docker compose up -d --build`; run it again after changing the lane_map code. On the server, `data/` holds the
 bucket's keys as files (`devices/`, `uploads/`, `map/`), `work/` holds build.py's state, and `.env` holds the
 settings (`ADMIN_TOKEN`, `ALLOW_DONGLES`, `LANE_MAP_PORT` (8790), `BUILD_INTERVAL`, `JOINT_DAYS`). To reset a
-device, delete `data/devices/<dongle>.json`. Devices accept plain `http://` only for a private LAN IP: set the
-device's host on Galaxy's Lane Map page (Settings) to e.g. `http://192.168.2.250:8790`, and it uploads and downloads
-the map only while on that network. For anywhere else, put the host behind TLS (a tunnel or reverse proxy).
+device, delete `data/devices/<dongle>.json`. Devices accept plain `http://` only for a private LAN IP or a tailnet
+address: set the device's host on Galaxy's Lane Map page (Settings) to e.g. `http://192.168.2.250:8790`, and it uploads
+and downloads the map only while on that network. For anywhere else, use Tailscale (below), or put the host behind
+TLS (a tunnel or reverse proxy).
+
+### From anywhere: Tailscale
+
+The device can join your tailnet itself (`starpilot/tailnet`, the `tailnetd` process), so the host stays private and
+is still reached from any network. It runs Tailscale's own static build in userspace-networking mode while parked; only
+lane-map requests to a tailnet address (`100.64.0.0/10` or `*.ts.net`) go through it.
+
+1. On the server, join the tailnet (Unraid: the Tailscale plugin from Community Applications) and note its Tailscale IP
+   (`tailscale ip -4`, a `100.x.y.z`) or MagicDNS name. The compose file publishes 8790 on every interface, so the
+   container answers there as is.
+2. In Galaxy, Lane Map > Settings > Tailscale: **Turn on**. While parked on Wi-Fi the device downloads Tailscale
+   (38 MB, pinned version and SHA-256), then shows **Log in**; open it, sign in, and add the device (`comma-<dongle>`).
+3. In the Tailscale admin console, turn off key expiry for the device, or it must log in again after about 180 days.
+4. Set the lane-map host to `http://<server Tailscale IP>:8790` (or `http://<name>.<tailnet>.ts.net:8790`) and
+   **Save & test**. Plain http is fine here: WireGuard encrypts the traffic end to end.
+
+Tailscale runs only while the car is parked, like the uploads themselves. To upgrade it, change `VERSION` and
+`SHA256` in `starpilot/tailnet/install.py` (from `https://pkgs.tailscale.com/stable/?mode=json` and the tarball's
+`.sha256`).
 
 ## Deploy on Cloudflare (once)
 
@@ -41,7 +61,7 @@ npx wrangler deploy                          # prints https://lane-map.<account>
 ```
 
 Then put that URL in `DEFAULT_HOST` in `openpilot/starpilot/lane_map/cloud.py`, so every device on this fork uploads
-by default. A single device can override it with the `LaneMapUploadUrl` param (an `https://` URL, or `http://` with a private LAN IP).
+by default. A single device can override it with the `LaneMapUploadUrl` param (an `https://` URL, or `http://` with a private LAN IP or a tailnet address).
 
 To accept only your own devices, set `ALLOW_DONGLES` in `wrangler.toml` to a comma-separated list of dongle IDs and
 deploy again. With `*`, any device running the fork can register.

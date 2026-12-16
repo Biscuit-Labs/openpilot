@@ -470,6 +470,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaAccordT2FAngleEps", {PERSISTENT, BOOL, "0"}},  // 9th-gen Accord: the T2F EPS runs the angle image (39990+T2F+L310); declared, the EPS has no CAN diagnostics
     {"HondaAngleLookaheadMs", {PERSISTENT, INT, "0"}},  // Steering Prediction Time (nrdr 25f309ef): Honda angle mode, absolute lateral horizon 5-400 ms step 5 for a timed action head; 0 = previous timing; read at modeld start (offroad). Was NrdrClarityAngleLookaheadMs (migrated once, honda_eps_settings)
     {"DisableSeatbeltCheck", {PERSISTENT, BOOL, "0"}},  // Night Star: card clears seatbeltUnlatched
+    {"HondaEpsOverrideFollow", {PERSISTENT, BOOL, "1"}},  // angle mode: the steering target follows the wheel while the driver presses, capped hand-back after the release
     {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},  // mph; angle mode sends no steering below this
     // B-CAN turn signals in the car controller (opendbc/car/honda/bcan_blinker.py)
     {"HondaBcanTurnSignals", {PERSISTENT, BOOL, "0"}},

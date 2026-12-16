@@ -25,7 +25,9 @@ DESCRIPTIONS = {
   'TurnByTurnAutoHide': 'Keeps turn-by-turn as a small nav icon on the comma screen until a turn, maneuver or lane change is coming up.',
   'TurnByTurnPopout': 'Chooses what opens from the nav icon when a turn is coming up: the full card or a compact arrow and distance.',
   'ReduceMotion': 'Reduces interface animations for a steadier display.',
-  'RadarPoints': ('Draws a dot on the road view for every point the radar reports, on vehicles whose radar is read. ' +
+  'RadarPoints': ('Draws a dot on the road view for every object the car reports. Red: the object list the car publishes, which on Bosch ' +
+                  'Hondas comes from the Bosch LKAS Camera and not the radar. Blue: points read from the radar itself. ' +
+                  'Purple: a camera object the radar confirms. ' +
                   'Display only; it does not change how the car drives.'),
   'IsMetric': 'On displays speed and distance in kilometers; Off uses miles. Saved speed-limit offsets keep their physical values.',
   'IsRhdDetected': 'Sets the initial steering-wheel side used by driver monitoring. Applies next drive; automatic side detection continues.',
@@ -568,7 +570,7 @@ def description(row):
   warning = row.reason.strip().removeprefix('Saved for this vehicle. ')
   related = any(word in warning.lower() for word in
     ('temporarily ignored', 'temporarily ignores', 'stock power policy applies', 'fixed torque conversion', 'inactive while', 'custom display is off',
-     'require', 'needs', 'uses its vehicle tune', 'unavailable', 'paused'))
+     'require', 'needs', 'uses its vehicle tune', 'unavailable', 'paused', 'starpilot planner'))
   actionable = warning and (related or (not row.available or row.repair_value) and any(word in warning.lower() for word in
     ('invalid', 'unreadable', 'cannot be read', 'unavailable', 'not supported', 'not available', 'turn on', 'repair', 'not detected', 'paused', 'required')))
   if actionable and warning not in base and warning not in suffix:

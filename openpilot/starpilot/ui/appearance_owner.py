@@ -126,10 +126,10 @@ class AppearanceOwner:
                           choices=('Off', 'On'), available=parked and document is not None, default_value='Off',
                           reason='Show Quick Select without transitions' if document is not None else 'Repair the saved layout in Colors & Layout'),)
     raw, document = self._motion_source()
-    rows += (FeatureRow(RADAR_POINTS_ROW, 'Radar Point Display',
+    rows += (FeatureRow(RADAR_POINTS_ROW, 'Camera & Radar Points',
                         ('On' if radar_points_enabled(document) else 'Off') if document is not None else 'Unavailable', source=raw,
                         choices=('Off', 'On'), available=parked and document is not None, default_value='Off',
-                        reason='Draws a dot on the road view for every point the radar reports' if document is not None else
+                        reason='Red: Bosch LKAS Camera objects. Blue: radar. Purple: both agree' if document is not None else
                                'Repair the saved layout in Colors & Layout'),)
     return FeatureSettingsState(page="appearance", title="Onroad HUD" if profile == Profile.LARGE else "Visuals",
                                 subtitle="Display preferences; border highlights apply to C4 only.",

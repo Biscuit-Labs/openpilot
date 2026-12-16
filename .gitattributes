@@ -25,6 +25,9 @@ openpilot/starpilot/soloist/bluealsa/bin/bluealsad -text
 
 openpilot/selfdrive/car/tests/test_models_segs.txt -text
 openpilot/common/hardware/comma/updater -text
+# StarPilot 7.1.2 updater bundles: a python3 shebang on a zip of the UI runtime
+openpilot/common/hardware/comma/updater_pyray -text
+openpilot/common/hardware/comma/updater_raylib_nb -text
 
 # Dependency snapshots keep their own storage attributes.
 msgq_repo/** !filter !diff !merge -text

@@ -137,7 +137,16 @@ def test_non_enrolled_words_never_offset(param):
     p.engage()  # Some words cannot even engage (different RX layout); the offset must be refused either way.
   except AssertionError:
     pass
-  assert not p.tx(-1)
+  # Odyssey long (bit 2 with long) legitimately allows gas down to -60 on every Bosch model, so -1 is accepted there
+  # with or without the offset; every other non-enrolled word must refuse it.
+  odyssey_long = (int(param) & 0x6) == 0x6
+  assert p.tx(-1) == odyssey_long
+  plain = InsightPolicy(param, model=BOSCH)
+  try:
+    plain.engage()
+  except AssertionError:
+    pass
+  assert p.tx(-1) == plain.tx(-1)  # The offset model adds nothing over plain hondaBosch for these words.
 
 
 @pytest.mark.parametrize("param", ENROLLED)

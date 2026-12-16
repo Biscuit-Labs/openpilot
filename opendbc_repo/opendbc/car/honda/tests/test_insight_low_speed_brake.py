@@ -88,7 +88,8 @@ def test_insight_brake_latch_filters_pitch_bumps_without_delaying_accel():
   for i in range(40):
     pitch = -0.02 if (i % 10 in (0, 1)) else 0.0
     out_accel, _, force, braking = tick(ctrl, accel=-0.09, v_ego=13.5, a_ego=-0.09, pitch=pitch)
-    raw_hill = math.sin(pitch) * ACCELERATION_DUE_TO_GRAVITY
+    # atmv3 feeds the hill term from the clipped, slew limited hill_pitch (issue #305), not the raw observed pitch
+    raw_hill = math.sin(ctrl.hill_pitch) * ACCELERATION_DUE_TO_GRAVITY
     wind = get_honda_bosch_wind_brake_mps2(13.5) * ctrl.bosch_wind_factor
     assert force == pytest.approx(out_accel + raw_hill + wind, abs=1e-12)
     braking_trace.append(braking)

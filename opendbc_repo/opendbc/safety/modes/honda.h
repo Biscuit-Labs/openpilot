@@ -33,6 +33,7 @@ static bool honda_brake_switch_prev = false;
 static bool honda_alt_brake_msg = false;
 static bool honda_fwd_brake = false;
 static bool honda_bosch_long = false;
+static bool honda_bosch_odyssey_long = false;
 static bool honda_bosch_radarless = false;
 static bool honda_bosch_canfd = false;
 static bool honda_accord_angle = false;
@@ -721,8 +722,13 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
     gas = to_signed(gas, 16);
 
     bool violation = false;
+    const LongitudinalLimits gas_limits = {
+      .min_gas = honda_bosch_odyssey_long ? -60 : HONDA_BOSCH_LONG_LIMITS.min_gas,
+      .max_gas = HONDA_BOSCH_LONG_LIMITS.max_gas,
+      .inactive_gas = HONDA_BOSCH_LONG_LIMITS.inactive_gas,
+    };
     violation |= longitudinal_accel_checks(accel, HONDA_BOSCH_LONG_LIMITS);
-    violation |= longitudinal_gas_checks(gas, HONDA_BOSCH_LONG_LIMITS);
+    violation |= longitudinal_gas_checks(gas, gas_limits);
 
     // AEB: block all actuation
     violation |= GET_BIT(msg, 33U);  // AEB_STATUS
@@ -906,6 +912,7 @@ static safety_config honda_nidec_init(uint16_t param_raw) {
   honda_fwd_brake = false;
   honda_alt_brake_msg = false;
   honda_bosch_long = false;
+  honda_bosch_odyssey_long = false;
   honda_bosch_radarless = false;
   honda_bosch_canfd = false;
   honda_rdx_high_gas = false;
@@ -1063,13 +1070,16 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
   // Checking for alternate brake override from safety parameter
   honda_alt_brake_msg = GET_FLAG(param, HONDA_PARAM_ALT_BRAKE);
   honda_rdx_high_gas = false;
+  honda_bosch_odyssey_long = false;
 
   // radar disabled so allow gas/brakes
 #ifdef ALLOW_DEBUG
   const uint16_t HONDA_PARAM_BOSCH_LONG = 2;
+  const uint16_t HONDA_PARAM_ODYSSEY_LONG = 4;
   honda_bosch_long = GET_FLAG(param, HONDA_PARAM_BOSCH_LONG);
+  honda_bosch_odyssey_long = honda_bosch_long && GET_FLAG(param, HONDA_PARAM_ODYSSEY_LONG);
   honda_rdx_high_gas = (param == 131U) || (param == 163U) || (param == 2211U);
-  aol_honda_bosch_long = honda_bosch_long && ((param == 34U) || (param == 35U) || (param == 163U));
+  aol_honda_bosch_long = honda_bosch_long && ((param == 34U) || (param == 35U) || (param == 39U) || (param == 163U));
 #endif
   if (aol_honda_bosch_long) {
     static const AolSafetyPolicy aol_honda_policy = {

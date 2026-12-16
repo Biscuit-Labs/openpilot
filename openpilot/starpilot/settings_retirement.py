@@ -36,6 +36,15 @@ def retire_settings(params):
     params.put_bool("HighwaySmoothingZeroDefaultApplied", True, block=True)
   elif not readable or smoothing_migrated != b"1":
     issues.append("Invalid highway smoothing enrollment state retained; saved strength unchanged")
+  # Driver monitoring Testing Mode (DmSilentMode) used to default on and is hidden behind Developer options; turn a
+  # saved value off once so existing devices get stock monitoring too. A later choice to turn it on is kept.
+  dm_reset, readable = read_saved(params, "DmTestingModeDefaultOffApplied", 8)
+  if readable and dm_reset is None:
+    if os.path.lexists(params.get_param_path("DmSilentMode")):
+      params.put_bool("DmSilentMode", False, block=True)
+    params.put_bool("DmTestingModeDefaultOffApplied", True, block=True)
+  elif not readable or dm_reset != b"1":
+    issues.append("Invalid Testing Mode reset state retained; saved Testing Mode unchanged")
   evidence = {}
   evidence_writable = True
   raw, readable = read_saved(params, EVIDENCE_KEY, 65536)

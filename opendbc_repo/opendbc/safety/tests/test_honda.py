@@ -1763,6 +1763,7 @@ class TestHondaBoschLongSafety(HondaButtonEnableBase, TestHondaBoschBcanTurnSign
   SAFETY_PARAM = HondaSafetyFlags.BOSCH_LONG
 
   NO_GAS = -30000
+  MIN_GAS = 0
   MAX_GAS = 2000
   MAX_ACCEL = 3.5  # accel is used for brakes, but openpilot can set positive values
   MIN_ACCEL = -3.5
@@ -1796,10 +1797,10 @@ class TestHondaBoschLongSafety(HondaButtonEnableBase, TestHondaBoschBcanTurnSign
 
   def test_gas_safety_check(self):
     for controls_allowed in [True, False]:
-      for gas in np.arange(self.NO_GAS, self.MAX_GAS + 2000, 100):
+      for gas in [*np.arange(self.NO_GAS, self.MAX_GAS + 2000, 100), self.MIN_GAS - 1, self.MIN_GAS, self.MIN_GAS + 1]:
         accel = 0 if gas < 0 else gas / 1000
         self.safety.set_controls_allowed(controls_allowed)
-        send = (controls_allowed and 0 <= gas <= self.MAX_GAS) or gas == self.NO_GAS
+        send = (controls_allowed and self.MIN_GAS <= gas <= self.MAX_GAS) or gas == self.NO_GAS
         self.assertEqual(send, self._tx(self._send_gas_brake_msg(gas, accel)), (controls_allowed, gas, accel))
 
   def test_brake_safety_check(self):
@@ -1818,6 +1819,13 @@ class TestHondaBoschLongSafety(HondaButtonEnableBase, TestHondaBoschBcanTurnSign
         msg = self.packer.make_can_msg_safety("ACC_CONTROL", self.PT_BUS, values)
         self.assertFalse(self._tx(msg), msg=aeb_signals)
       self.assertTrue(self._tx(self._send_gas_brake_msg(self.NO_GAS, 0)))
+
+
+class TestHondaBoschLongOdysseySafety(TestHondaBoschLongSafety, TestHondaBoschAltBrakeSafetyBase):
+  """Covers Honda Bosch Odyssey 5G MMR safety mode with the -60 gas bridge."""
+  SAFETY_PARAM = HondaSafetyFlags.BOSCH_LONG | HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.ODYSSEY_LONG
+  MAX_GAS = 2000
+  MIN_GAS = -60
 
 
 class TestHondaBoschRadarlessSafetyBase(TestHondaBoschSafetyBase, HondaBcanTurnSignalNotSentBase):

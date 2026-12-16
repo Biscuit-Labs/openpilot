@@ -506,3 +506,34 @@ def test_brake_edge_needs_a_slowing_request():
   assert not edge.update(low, False, True, accel=0.05)
   # stopping always brakes
   assert edge.update(low, True, True, accel=0.05)
+
+
+def test_legacy_brake_path_needs_a_slowing_request():
+  """Odyssey (brake_edge is None) uses update_honda_bosch_braking: same accel guard as BoschABrakeEdge (0bb17c4b54)."""
+  from opendbc.car.honda.bosch_longitudinal import (update_honda_bosch_braking, BOSCH_BRAKE_FORCE_ON, BOSCH_BRAKE_FORCE_RELEASE)
+  low = BOSCH_BRAKE_FORCE_ON - 0.1
+  assert low < BOSCH_BRAKE_FORCE_ON and low <= BOSCH_BRAKE_FORCE_RELEASE
+  # brakes with accel <= 0 and low force
+  assert update_honda_bosch_braking(False, low, False, True, 0.0)
+  assert update_honda_bosch_braking(False, low, False, True, -0.3)
+  # no brake with accel > 0, even with the force under the on threshold
+  assert not update_honda_bosch_braking(False, low, False, True, 0.05)
+  # stopping still brakes with accel > 0
+  assert update_honda_bosch_braking(False, low, True, True, 0.05)
+  # a held brake releases once accel > 0, and keeps holding while accel <= 0
+  assert update_honda_bosch_braking(True, low, False, True, -0.1)
+  assert not update_honda_bosch_braking(True, low, False, True, 0.05)
+  # inactive never brakes
+  assert not update_honda_bosch_braking(True, low, True, False, -0.1)
+
+
+def test_legacy_controller_passes_the_planner_accel_to_the_brake():
+  # the Odyssey's field setup has no brake edge (radar harness off); a radarless Civic is the same legacy path in a unit test
+  controller = owner(CAR.HONDA_CIVIC_2022)
+  assert controller.brake_edge is None
+  controller.accel = 0.05
+  assert not controller._update_braking(-1.0, False, True)
+  controller.accel = -0.05
+  assert controller._update_braking(-1.0, False, True)
+  controller.accel = 0.05
+  assert controller._update_braking(-1.0, True, True)

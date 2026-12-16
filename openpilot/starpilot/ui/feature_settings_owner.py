@@ -37,6 +37,7 @@ from openpilot.starpilot.longitudinal.set_speed_assist.controller import PARAM a
 from openpilot.selfdrive.car.cruise import (ENGAGE_AT_SET_SPEED_KEY, ENGAGE_SPEED_DEFAULT_MPH, ENGAGE_SPEED_KEY, ENGAGE_SPEED_MAX_MPH,
                                             ENGAGE_SPEED_MIN_MPH)
 from openpilot.starpilot.longitudinal.planner_selection import KEY as PLANNER_SELECTION_KEY, save_selection
+from openpilot.starpilot.longitudinal.sp_planner_only import SP_ONLY_KEYS, sp_planner_notes, starpilot_planner_selected
 
 from openpilot.starpilot.longitudinal.profile_document import (
   ACCELERATION_SPEEDS_MPH, CURVE_BOUNDS,
@@ -1618,6 +1619,7 @@ class FeatureSettingsOwner:
         if page == FeaturePage.LANE_CHANGE else
         "Adjust these preferences for your vehicle."
     )
+    rows = sp_planner_notes(rows, lambda: starpilot_planner_selected(self.params))
     return FeatureSettingsState(page, title, subtitle, tuple(self._with_default(row) for row in rows), parked, level=level)
 
   def apply(self, request: FeatureSettingsRequest, *, reset_default: bool = False) -> bool:
@@ -1633,6 +1635,8 @@ class FeatureSettingsOwner:
 
   def _apply(self, request: FeatureSettingsRequest, *, reset_default: bool = False) -> bool:
     key = request.key
+    if key in SP_ONLY_KEYS and not starpilot_planner_selected(self.params):
+      return False
     if key in ("LaneCentering", "Blendful"):
       return blendful_settings.apply_toggle(self, request)
     if key == "AlwaysOnLateral" and request.value == "On":

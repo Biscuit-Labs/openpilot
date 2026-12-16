@@ -82,10 +82,9 @@ NATIVE_PLAN_INPUTS = ('carControl', 'carState', 'controlsState', 'vehicleParamet
                       'radarState', 'modelV2', 'selfdriveState')
 
 # Lookup table for turns
-_A_TOTAL_MAX_V = [1.7, 3.2]
-_A_TOTAL_MAX_BP = [20., 40.]
-_TAKEOFF_TOTAL_BP = [0., 5., 10., 20., 40.]
-_TAKEOFF_TOTAL_MAX = [3.5, 3.5, 3.5, 1.7, 3.2]
+from openpilot.starpilot.longitudinal.lead_takeoff_preferences import (A_TOTAL_MAX_BP as _A_TOTAL_MAX_BP, A_TOTAL_MAX_V as _A_TOTAL_MAX_V,
+                                                                      TAKEOFF_TOTAL_BP as _TAKEOFF_TOTAL_BP,
+                                                                      TAKEOFF_TOTAL_MAX as _TAKEOFF_TOTAL_MAX)
 
 def get_max_accel(v_ego, faster_takeoffs=False):
   max_accel = np.interp(v_ego, A_CRUISE_MAX_BP, A_CRUISE_MAX_VALS)

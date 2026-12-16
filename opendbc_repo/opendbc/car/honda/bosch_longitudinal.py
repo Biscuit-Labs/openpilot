@@ -26,6 +26,13 @@ GAS_LEARNER_CALIB = {CAR.HONDA_CIVIC_BOSCH: CIVIC_CALIB, CAR.HONDA_CRV_5G: CRV_C
 # is unchanged; the clip bounds it. Cars not listed keep speed 1000 (RDX 100) and the clip [0.1, 3.0] exactly.
 WIND_LEARN_TUNE = {CAR.HONDA_INSIGHT: (3000.0, 0.5, 1.5)}  # (learn speed, wind factor lo, hi)
 
+# Issue #305: after a Jetlink big->small model handover locationd's pitch jumped up to 23 deg in under a second and stayed wrong
+# for over a minute, and the hill term turned it into near-full gas on a flat road. Real grades rarely exceed ~17 % (~10 deg)
+# and rarely change faster than ~2 deg/s, so the pitch used for the hill term is clipped to +-BOSCH_HILL_PITCH_MAX and slew
+# limited to BOSCH_HILL_PITCH_RATE (rad/s). The raw observed pitch (self.pitch) is unchanged and still feeds logging.
+BOSCH_HILL_PITCH_MAX = math.radians(10.0)
+BOSCH_HILL_PITCH_RATE = math.radians(2.0)  # rad/s
+
 BOSCH_BRAKE_FORCE_ON = -0.12
 BOSCH_BRAKE_FORCE_RELEASE = -0.02
 # Bosch-A stop-and-go brake cycling, measured on the Civic (STATUS 263/265, route 0000001f--39b2448f7d). At 2-4 m/s with a command of
@@ -125,6 +132,16 @@ GAS_ALPHA_WINDOW_LO = -0.5
 GAS_ALPHA_WINDOW_HI = 0.1
 GAS_ALPHA_MIN_SPEED = 1.0
 
+# Grade fix (proposal, see WheelSpeedGrade): locationd's pose filter splits the accelerometer's forward force into
+# gravity (pitch) and acceleration with the help of the vision speed. When the vision speed runs away from the
+# wheel speed the acceleration it believes is wrong and the pitch takes the difference: 000000e8--abe091b90b
+# t=693-705, vision speed +2.6 m/s over the wheels, filter acceleration +0.24 over the wheels, hill term -0.25..-0.36
+# on a level road. The wheel speed knows the real acceleration, so the low-passed (filter acceleration - aEgo) is
+# added back to the hill term. 8 drives, 147 min: mean |hill - reference| 0.059 -> 0.050, rows over 0.15 5.8 -> 3.1 %.
+BOSCH_A_GRADE_FIX_TAU = 2.0          # s; low-pass on (pose-filter acceleration - aEgo)
+BOSCH_A_GRADE_FIX_MAX = 0.5          # m/s^2; the most the fix moves the hill term
+BOSCH_A_GRADE_FIX_BP = [5.0, 8.0]    # m/s; the fix fades in over this speed range (launches and crawling keep the plain pitch)
+
 CLASSIC_BOSCH_CARS = frozenset((
   CAR.HONDA_NBOX_2G,
   CAR.HONDA_ACCORD,
@@ -156,14 +173,16 @@ HONDA_BOSCH_RADARLESS = frozenset((
   CAR.ACURA_ADX,
 ))
 
-def update_honda_bosch_braking(braking: bool, gas_pedal_force: float, stopping: bool, long_active: bool) -> bool:
+def update_honda_bosch_braking(braking: bool, gas_pedal_force: float, stopping: bool, long_active: bool, accel: float = 0.0) -> bool:
+  # accel is the planner request: while it asks for gas (> 0) the brake never comes on or stays on (downhill hill term alone
+  # must not brake on a gas request), same rule as BoschABrakeEdge.
   if not long_active:
     return False
   if stopping:
     return True
   if braking:
-    return gas_pedal_force <= BOSCH_BRAKE_FORCE_RELEASE
-  return gas_pedal_force < BOSCH_BRAKE_FORCE_ON
+    return accel <= 0.0 and gas_pedal_force <= BOSCH_BRAKE_FORCE_RELEASE
+  return accel <= 0.0 and gas_pedal_force < BOSCH_BRAKE_FORCE_ON
 
 class BoschABrakeEdge:
   """Bosch-A harness brake request with a deeper on threshold, a minimum hold and a gas ramp after release."""
@@ -180,10 +199,12 @@ class BoschABrakeEdge:
     self.limited = False  # read-only: the last limit_gas call lowered the gas (the launch learner reads it)
 
   def update(self, gas_pedal_force: float, stopping: bool, long_active: bool, coast_force: float | None = None,
-             wind_force: float = 0.0, hill_brake: float = 0.0) -> bool:
+             wind_force: float = 0.0, hill_brake: float = 0.0, accel: float = 0.0) -> bool:
     """coast_force None = the thresholds as they always were. Given, the on and release thresholds move down to it, and the
     brake-on floor applies. wind_force and hill_brake are the terms this tick added to gas_pedal_force: the floor is a request,
-    so it adds the wind term and a positive hill term (a downhill, negative hill term never delays the brake)."""
+    so it adds the wind term and a positive hill term (a downhill, negative hill term never delays the brake).
+    accel is the planner request: while it asks for gas (> 0) the brake never comes on or stays on past the hold, so a downhill
+    hill term alone cannot push the force under the brake threshold (ports bob-unify-car 336bf04370)."""
     brake_on = BOSCH_A_BRAKE_FORCE_ON
     brake_release = BOSCH_BRAKE_FORCE_RELEASE
     if coast_force is not None:
@@ -203,9 +224,9 @@ class BoschABrakeEdge:
       self.braking = True
     elif self.braking:
       held = self.hold_s < BOSCH_A_BRAKE_MIN_HOLD_S and gas_pedal_force <= BOSCH_A_BRAKE_HOLD_ESCAPE
-      self.braking = held or gas_pedal_force <= brake_release
+      self.braking = held or (accel <= 0.0 and gas_pedal_force <= brake_release)
     else:
-      self.braking = gas_pedal_force < brake_on
+      self.braking = accel <= 0.0 and gas_pedal_force < brake_on
     if self.braking:
       self.hold_s = self.hold_s + self.dt if was_braking else 0.0
       self.release_s = math.inf
@@ -238,10 +259,45 @@ def get_honda_bosch_coast_force(v_ego: float, wind_factor: float, decel: float |
   return -decel + get_honda_bosch_wind_brake_mps2(v_ego) * wind_factor
 
 
+class WheelSpeedGrade:
+  """Pitch for the hill term with the pose filter's acceleration error taken out (see BOSCH_A_GRADE_FIX_TAU)."""
+  def __init__(self, dt: float):
+    self.alpha = dt / (BOSCH_A_GRADE_FIX_TAU + dt)
+    self.leak = 0.0  # low-passed (pose-filter acceleration along the car - wheel acceleration), m/s^2
+
+  def update(self, pitch: float, filter_accel: float, a_ego: float, v_ego: float) -> float:
+    if not (math.isfinite(pitch) and math.isfinite(filter_accel) and math.isfinite(a_ego) and math.isfinite(v_ego)):
+      return pitch
+    self.leak += self.alpha * ((filter_accel - a_ego) - self.leak)
+    fix = float(np.clip(self.leak, -BOSCH_A_GRADE_FIX_MAX, BOSCH_A_GRADE_FIX_MAX)) * float(
+      np.interp(v_ego, BOSCH_A_GRADE_FIX_BP, [0.0, 1.0]))
+    return math.asin(float(np.clip(math.sin(pitch) + fix / ACCELERATION_DUE_TO_GRAVITY, -0.5, 0.5)))
+
+
 def bosch_a_harness(cp):
   """A verified classic Bosch car running the Bosch-A radar harness (same car gate as BoschARadar)."""
   return (cp.carFingerprint in VERIFIED_BOSCH_A_CARS and not cp.radarUnavailable and
           not cp.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD))
+
+
+def wheel_speed_grade_for(cp, coast_band_on: bool, dt: float) -> WheelSpeedGrade | None:
+  """The wheel-speed grade fix, and only for an Accord on the Bosch-A harness with the coast band on (else None)."""
+  if not (cp.brand == "honda" and cp.carFingerprint == CAR.HONDA_ACCORD and bosch_a_harness(cp) and coast_band_on):
+    return None
+  return WheelSpeedGrade(dt)
+
+
+def corrected_orientation(grade: WheelSpeedGrade | None, orientation_xyz: list[float], filter_accel_x: float,
+                          a_ego: float, v_ego: float) -> list[float]:
+  """The orientation sent to the car controller: the pitch has the pose-filter acceleration error taken out only
+  when the wheel-speed grade fix is active. The input list is returned unchanged when the fix is off; with it on,
+  a new list is returned with only the pitch (index 1) changed, roll and yaw bit-identical."""
+  if grade is None:
+    return orientation_xyz
+  out = list(orientation_xyz)
+  out[1] = grade.update(out[1], filter_accel_x, a_ego, v_ego)
+  return out
+
 
 def qualified(cp):
   return (cp.brand == "honda" and cp.carFingerprint in CLASSIC_BOSCH_CARS and cp.flags & HondaFlags.BOSCH and
@@ -257,6 +313,8 @@ class BoschLongitudinal:
     self.CP = cp
     self.params = params
     self.pitch = 0.0
+    self.hill_pitch = 0.0  # guarded pitch for the hill term (issue #305): clipped and slew limited from self.pitch
+    self.hill_pitch_seeded = False
     wind_tune = WIND_LEARN_TUNE.get(cp.carFingerprint)
     self.wind_bounds = (wind_tune[1], wind_tune[2]) if wind_tune is not None else None
     if wind_tune is not None:
@@ -330,6 +388,15 @@ class BoschLongitudinal:
     self.gas_alpha_store = GasAlphaStore()
     self.gas_alpha = self.gas_alpha_store.last_saved
     self.set_factors(self.learner_start_gas, 1.0)
+
+  def _launch_release_ramp(self):
+    if self.launch_window_open and self.launch_move_s is None and self.brake_edge.release_s == 0.0:
+      # launch tune: a release at a standstill inside the launch window is a launch also when the long-control
+      # state left stopping a few frames before the brake request dropped (the planner starting from a small
+      # negative request): it gets the launch gas ramp, not the 1 s brake-cycle ramp. 2026-12-09: the 5 launches
+      # released that way had 394-848 gas units at first motion against 995-1339 on the launch ramp, and 4 of
+      # them trailed the request by 0.8-1.0 m/s^2.
+      self.brake_edge.ramp_s = BOSCH_A_LAUNCH_GAS_RAMP_S
 
   def set_launch_tune(self, enabled: bool):
     """Apply the saved launch-tune preference; the Bosch-A Accord gate stays in this class."""
@@ -406,9 +473,23 @@ class BoschLongitudinal:
       self.launch_window_s = 0.0
       self.launch_move_s = None
 
+  def _step_hill_pitch(self):
+    """Move hill_pitch toward the observed pitch by at most BOSCH_HILL_PITCH_RATE (update() runs every 2nd control frame),
+    clipped to +-BOSCH_HILL_PITCH_MAX. The first valid observation snaps (still clipped) so a real hill at engage is not ramped."""
+    if not self.pitch_valid:
+      return
+    if not self.hill_pitch_seeded:
+      self.hill_pitch = float(np.clip(self.pitch, -BOSCH_HILL_PITCH_MAX, BOSCH_HILL_PITCH_MAX))
+      self.hill_pitch_seeded = True
+      return
+    step = BOSCH_HILL_PITCH_RATE * 2 * DT_CTRL
+    self.hill_pitch = float(np.clip(self.hill_pitch + np.clip(self.pitch - self.hill_pitch, -step, step),
+                                    -BOSCH_HILL_PITCH_MAX, BOSCH_HILL_PITCH_MAX))
+
   def update(self, CC, CS, accel):
     actuators = CC.actuators
-    hill_brake = math.sin(self.pitch) * ACCELERATION_DUE_TO_GRAVITY
+    self._step_hill_pitch()
+    hill_brake = math.sin(self.hill_pitch) * ACCELERATION_DUE_TO_GRAVITY
     wind_brake_mps2 = get_honda_bosch_wind_brake_mps2(CS.out.vEgo)
     min_gas = self.params.BOSCH_GAS_LOOKUP_BP[0]
     # upper bound = the panda's 3.5 m/s^2 (StarPilot Faster Takeoffs); without it the planner never asks above BOSCH_ACCEL_MAX
@@ -559,7 +640,7 @@ class BoschLongitudinal:
     learner.update(self.accel, CS.out.aEgo, gas_pedal_force, wind_brake_mps2,
                    engaged=CC.longActive and actuators.longControlState == LongCtrlState.pid and not self.coast_in and not self.launch_open,
                    gas_pressed=CS.out.gasPressed, brake_pressed=CS.out.brakePressed, v_ego=CS.out.vEgo,
-                   pitch=self.pitch, at_accel_max=at_accel_max)
+                   pitch=self.hill_pitch, at_accel_max=at_accel_max)
     # Saved values are the learned factors; the applied ones trail them through the filter.
     self.bosch_gas_factor = learner.raw_gasfactor
     self.bosch_wind_factor = learner.raw_windfactor
@@ -594,11 +675,12 @@ class BoschLongitudinal:
   def _update_braking(self, gas_pedal_force, stopping, long_active, v_ego=math.inf, driver_pedal=False, wind_force=0.0, hill_brake=0.0):
     """Brake request; on Bosch-A harness cars also the minimum hold and the gas ramp after release (self.gas)."""
     if self.brake_edge is None:
-      return update_honda_bosch_braking(self.bosch_braking, gas_pedal_force, stopping, long_active)
+      return update_honda_bosch_braking(self.bosch_braking, gas_pedal_force, stopping, long_active, self.accel)
     if not (self.coast_enabled and self._coast_band_ready()):
       if self.coast_in or self.coast_active or self.soft_start_s or self.coast_guard_hold_s:
         self._clear_coast_band()
-      braking = self.brake_edge.update(gas_pedal_force, stopping, long_active)
+      braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, accel=self.accel)
+      self._launch_release_ramp()
       self.gas = self.brake_edge.limit_gas(self.gas)
       return braking
     coast_force = None
@@ -606,7 +688,8 @@ class BoschLongitudinal:
     if coast_decel is not None:  # None = this car's learner is not trusted or not plausible: coast is off (no table fallback)
       wind_factor = self.civic_learner.windfactor if self.civic_learner is not None else self.bosch_wind_factor
       coast_force = get_honda_bosch_coast_force(v_ego, wind_factor, coast_decel)
-    braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, coast_force, wind_force, hill_brake)
+    braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, coast_force, wind_force, hill_brake, self.accel)
+    self._launch_release_ramp()
     self.gas = self.brake_edge.limit_gas(self.gas)
     was_coasting = self.coast_active
     self._update_coast(gas_pedal_force, stopping, long_active, v_ego, driver_pedal, braking, coast_force)
@@ -666,7 +749,7 @@ class BoschLongitudinal:
       zero_cmd = gas_off and not self.bosch_braking
     else:
       zero_cmd = True
-    learner.update(CS.out.vEgo, CS.out.aEgo, self.pitch, self.pitch_valid, getattr(CS.out, "steeringAngleDeg", 0.0), no_pedals, zero_cmd)
+    learner.update(CS.out.vEgo, CS.out.aEgo, self.hill_pitch, self.pitch_valid, getattr(CS.out, "steeringAngleDeg", 0.0), no_pedals, zero_cmd)
 
   def _update_coast(self, gas_pedal_force, stopping, long_active, v_ego, driver_pedal, braking, coast_force):
     """Gas <-> coast hysteresis, the replay's D_M10 (docs/replays/2026-12-09-coast-replay.md). Gas counts as on when openpilot

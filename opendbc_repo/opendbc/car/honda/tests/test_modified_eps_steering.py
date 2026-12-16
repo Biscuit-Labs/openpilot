@@ -7,7 +7,7 @@ from opendbc.car.honda import yaw_rate
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car import DT_CTRL
-from opendbc.car.honda.modified_eps import (ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, DEFAULT_SETTINGS, RELEASE_HOLD_S,
+from opendbc.car.honda.meps.modified_eps import (ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, DEFAULT_SETTINGS, RELEASE_HOLD_S,
                                             SteeringPressedHysteresis, lane_change_nudge_torque, modified_eps,
                                             steering_pressed_threshold)
 from opendbc.car.honda.values import CAR, HondaFlags
@@ -51,7 +51,7 @@ def test_angle_mode_levels_are_the_old_levels_near_centre_and_not_settings():
   # the old single 2000 setting: 0.78 x near centre in angle mode, ended under 0.4 of that
   assert ANGLE_OVERRIDE_START_TORQUE == 1560 and ANGLE_OVERRIDE_END_TORQUE == 624
   assert not hasattr(DEFAULT_SETTINGS, "override_start_torque") and not hasattr(DEFAULT_SETTINGS, "fade_up_s")
-  assert set(DEFAULT_SETTINGS.__dataclass_fields__) == {"min_steer_speed_mph", "angle_rate_limit_deg_s"}
+  assert set(DEFAULT_SETTINGS.__dataclass_fields__) == {"min_steer_speed_mph", "angle_rate_limit_deg_s", "override_follow"}
 
 
 def test_the_hold_restarts_when_the_torque_comes_back():

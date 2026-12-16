@@ -198,6 +198,28 @@ class TestHighwaySmoothingEnrollment(unittest.TestCase):
           retire_settings(SavedParams(root))
           self.assertEqual(params.get("HighwaySmoothingLevel"), str(chosen).encode())
 
+  def test_testing_mode_turns_off_once_and_keeps_a_later_choice(self):
+    for saved in (None, True, False):
+      with self.subTest(saved=saved), tempfile.TemporaryDirectory() as root:
+        params = SavedParams(root)
+        if saved is not None:
+          params.put_bool("DmSilentMode", saved)
+        retire_settings(params)
+        self.assertEqual(params.get("DmSilentMode"), None if saved is None else b"0")
+        self.assertEqual(params.get("DmTestingModeDefaultOffApplied"), b"1")
+        params.put_bool("DmSilentMode", True)  # the owner turns it back on in Developer options
+        retire_settings(SavedParams(root))
+        self.assertEqual(params.get("DmSilentMode"), b"1")
+
+  def test_invalid_testing_mode_marker_leaves_testing_mode_unchanged(self):
+    for marker in (b"0", b"invalid"):
+      self.params.put_bool("DmSilentMode", True)
+      Path(self.params.get_param_path("DmTestingModeDefaultOffApplied")).write_bytes(marker)
+      issues = retire_settings(self.params)
+      self.assertTrue(any("Testing Mode reset" in issue for issue in issues))
+      self.assertEqual(self.params.get("DmSilentMode"), b"1")
+      self.assertEqual(self.params.get("DmTestingModeDefaultOffApplied"), marker)
+
   def test_invalid_enrollment_marker_does_not_reenable_smoothing(self):
     for marker in (b"0", b"invalid"):
       self.params.put("HighwaySmoothingLevel", 10.)

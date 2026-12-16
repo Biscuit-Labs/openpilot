@@ -54,6 +54,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaBoschARadar", {PERSISTENT, BOOL, "1"}},
     {"AlphaHondaXcpRadarAssist", {PERSISTENT, BOOL, "0"}},  // Honda Bosch-A XCP radar assist
     {"AlphaHondaXcpDaemon", {PERSISTENT, BOOL, "0"}},  // Honda Bosch-A XCP Array B radar logger daemon (xcpd)
+    {"HondaXcpLeadPolicy", {PERSISTENT, BOOL, "0"}},  // Honda Bosch-A XCP Lead Policy (Alpha), read file-level by radard at start
+    {"HondaCivicCluster", {PERSISTENT, BOOL, "0"}},
     {"HondaGasFactorParams", {PERSISTENT, FLOAT, "1.0"}},
     {"HondaWindFactorParams", {PERSISTENT, FLOAT, "1.0"}},
     {"HondaInsightGasOffset", {PERSISTENT, BOOL, "1"}},  // Insight only (never read for other cars): gas-offset ACC (hondaInsightGasOffset safety model, ALLOW_DEBUG panda); read at car start; default on, set 0 for the plain hondaBosch path
@@ -97,12 +99,14 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"DriveModeAcceleration", {PERSISTENT, BOOL, "1"}},
     {"DriveModeDeceleration", {PERSISTENT, BOOL, "1"}},
     {"AlwaysAllowUploads", {PERSISTENT, BOOL, "0"}},
+    {"AggressiveCoolingActive", {CLEAR_ON_MANAGER_START, BOOL}},
     {"AggressiveCoolingEnabled", {PERSISTENT, BOOL, "0"}},
     {"UsageStatsState", {PERSISTENT | DONT_LOG, JSON}},
     {"UsageStatsStatus", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"VolkswagenMuteClusterTakeover", {PERSISTENT, BOOL, "0"}},
     {"TeslaCoopSteering", {PERSISTENT, BOOL, "0"}},
     {"TeslaAOLScreenTap", {PERSISTENT, BOOL, "1"}},
+    {"TeslaParkOffroad", {PERSISTENT, BOOL, "0"}},
     {"TeslaAOLDisengageOnBrake", {PERSISTENT, BOOL, "0"}},
     {"TeslaSpeedSync", {PERSISTENT, BOOL, "0"}},
     {"CarControlAssignments", {PERSISTENT | DONT_LOG, JSON}},
@@ -197,6 +201,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ScreenBrightnessOnroad", {PERSISTENT, INT}},
     {"ScreenTimeout", {PERSISTENT, INT}},
     {"ScreenTimeoutOnroad", {PERSISTENT, INT}},
+    {"OnroadScreenOffMinutes", {PERSISTENT, INT}},
+    {"RetainCameraSaturation", {PERSISTENT, BOOL}},
     {"TurnOffCommaScreen", {PERSISTENT, BOOL, "0"}},
     {"KeepScreenOnGpuLoading", {PERSISTENT, BOOL, "0"}},
     {"LKASButtonControl", {PERSISTENT, INT, "0"}},
@@ -233,6 +239,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AutomaticTurnInitiation", {PERSISTENT, BOOL, "0"}},
     {"HighwaySmoothingDefaultApplied", {PERSISTENT, BOOL}},
     {"HighwaySmoothingZeroDefaultApplied", {PERSISTENT, BOOL}},
+    {"DmTestingModeDefaultOffApplied", {PERSISTENT, BOOL}},
     {"HighwaySmoothingLevel", {PERSISTENT, FLOAT, "10.0"}},
     {"GMPedalLongitudinal", {PERSISTENT, BOOL, "0"}},
     {"ApiCache_Device", {PERSISTENT, STRING}},
@@ -392,8 +399,14 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ConditionalManualState", {PERSISTENT | DONT_LOG, JSON}},
     {"VehicleSelection", {PERSISTENT | DONT_LOG, JSON}},
     {"NAPAdaptiveAccel", {PERSISTENT, BOOL, "1"}},
+    {"NAPNoPedalACCEnabled", {PERSISTENT, BOOL, "0"}},
     {"NAPPedalEnabled", {PERSISTENT, BOOL, "0"}},
     {"TeslaPreAPRadarConfig", {PERSISTENT, JSON}},
+    {"TeslaPreAPRadarDonorType", {PERSISTENT, INT}},
+    {"TeslaPreAPRadarEpasType", {PERSISTENT, INT}},
+    {"TeslaPreAPRadarIgnoreHwFail", {PERSISTENT, BOOL, "0"}},
+    {"TeslaPreAPRadarReadVin", {PERSISTENT, BOOL, "0"}},
+    {"TeslaPreAPRadarVinReadStatus", {CLEAR_ON_MANAGER_START, STRING}},
     {"NAPRadarOffset", {PERSISTENT, FLOAT, "0.0"}},
     {"NAPPedalCalibDone", {PERSISTENT, BOOL, "0"}},
     {"NAPPedalCanBus", {PERSISTENT, INT, "2"}},
@@ -402,6 +415,11 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"TeslaPreAPPedalStartup", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION | DONT_LOG, BYTES}},
     {"NAPRadarEnabled", {PERSISTENT, BOOL, "0"}},
     {"NAPRadarBehindNosecone", {PERSISTENT, BOOL, "0"}},
+    {"NAPRadarUpsideDown", {PERSISTENT, BOOL, "0"}},
+    {"TeslaPreAPPedalSeen", {PERSISTENT, JSON}},
+    {"TeslaPreAPPedalSeenNow", {CLEAR_ON_MANAGER_START, INT}},
+    {"TeslaPreAPPedalCalibArmed", {CLEAR_ON_MANAGER_START, BOOL}},
+    {"TeslaPreAPPedalCalibStatus", {CLEAR_ON_MANAGER_START, JSON}},
     {"SafeMode", {PERSISTENT, BOOL, "0"}},
     {"CurveSpeedController", {PERSISTENT | DONT_LOG, BOOL, "0"}},
     {"CurveSpeedControllerNoLead", {PERSISTENT | DONT_LOG, BOOL, "0"}},
@@ -449,12 +467,13 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"JetlinkProgress", {CLEAR_ON_MANAGER_START | DONT_LOG, JSON}},
     {"Version", {PERSISTENT, STRING}},
 
-    // Honda angle mode (opendbc/car/honda/honda_meps_angle_mode.py, modified_eps.py)
+    // Honda angle mode (opendbc/car/honda/meps/angle_mode.py, modified_eps.py)
     {"HondaEpsAngleRateLimit", {PERSISTENT, INT, "170"}},  // deg/s ceiling on desired wheel-angle slew (EPS slew ~170); 0 disables
     {"HondaMepsAngleMode", {PERSISTENT, BOOL, "1"}},  // modified-EPS angle mode (EPS build 0x15): steer by angle; read at car start. Was HondaClarityAngleMode (migrated once, honda_eps_settings)
     {"HondaAccordT2FAngleEps", {PERSISTENT, BOOL, "0"}},  // 9th-gen Accord: the T2F EPS runs the angle image (39990+T2F+L310); declared, the EPS has no CAN diagnostics
-    {"NrdrClarityAngleLookaheadMs", {PERSISTENT, INT, "0"}},  // Steering Prediction Time (nrdr 25f309ef): Clarity angle mode, absolute lateral horizon 5-400 ms step 5 for a timed action head; 0 = previous timing; read at modeld start (offroad)
+    {"HondaAngleLookaheadMs", {PERSISTENT, INT, "0"}},  // Steering Prediction Time (nrdr 25f309ef): Honda angle mode, absolute lateral horizon 5-400 ms step 5 for a timed action head; 0 = previous timing; read at modeld start (offroad). Was NrdrClarityAngleLookaheadMs (migrated once, honda_eps_settings)
     {"DisableSeatbeltCheck", {PERSISTENT, BOOL, "0"}},  // Night Star: card clears seatbeltUnlatched
+    {"HondaEpsOverrideFollow", {PERSISTENT, BOOL, "1"}},  // angle mode: the steering target follows the wheel while the driver presses, capped hand-back after the release
     {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},  // mph; angle mode sends no steering below this
     // B-CAN turn signals in the car controller (opendbc/car/honda/bcan_blinker.py)
     {"HondaBcanTurnSignals", {PERSISTENT, BOOL, "0"}},
@@ -462,8 +481,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaClearDashFaults", {PERSISTENT, BOOL, "0"}},
     // Reveals the hidden Testing Mode row in the device Developer settings (five quick taps on the software version)
     {"DeveloperOptionsUnlocked", {PERSISTENT, BOOL, "0"}},
-    // Testing Mode: driver monitoring uses the 24-hour timing, on by default (selfdrive/monitoring/policy.py)
-    {"DmSilentMode", {PERSISTENT, BOOL, "1"}},
+    // Testing Mode: driver monitoring uses the 24-hour timing; off by default (stock timing) (selfdrive/monitoring/policy.py)
+    {"DmSilentMode", {PERSISTENT, BOOL, "0"}},
     // Angle-loop Accord: the EPS firmware rack map in place of the measured one (opendbc/car/honda/steer_ratio.py)
     {"HondaAngleUndersteerCorrection", {PERSISTENT, BOOL, "0"}},
     // Launch tune for the Bosch-A Accord gas request (opendbc/car/honda/bosch_longitudinal.py)

@@ -1,12 +1,12 @@
-"""Radar points on the road view: one dot per object, colored by which source saw it.
+"""Camera and radar points on the road view: one dot per object, colored by which source saw it.
 
-red = camera objects (radarTracks), blue = radar (XCP Array B overlay), purple = a camera object that XCP radar
-confirms (ConfirmTracker): drawn exactly where the red dot would be, so confirming changes only the color. The XCP
-points that confirm it and other camera objects on the same car are not drawn. XCP points are rotated by the ego yaw
-since they were read (YawHistory).
+red = camera objects (radarTracks; on Bosch Hondas the Bosch LKAS Camera's list, not the radar), blue = radar (XCP
+Array B overlay), purple = a camera object that XCP radar confirms (ConfirmTracker): drawn exactly where the red dot
+would be, so confirming changes only the color. The XCP points that confirm it and other camera objects on the same
+car are not drawn. XCP points are rotated by the ego yaw since they were read (YawHistory).
 
 Off by default. The choice is the optional `radarPoints` boolean in the onroad layout document, set from
-"Radar Point Display" in the appearance settings. Display only: this never touches radar or control code.
+"Camera & Radar Points" in the appearance settings. Display only: this never touches radar or control code.
 """
 
 from collections import deque

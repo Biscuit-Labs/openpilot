@@ -6,7 +6,7 @@ from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR, CarControllerParams, insight_gas_offset_enabled, insight_gas_offset_eligible
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal
 from opendbc.car import gen_empty_fingerprint
-from openpilot.starpilot.car.honda import honda_meps_angle_mode as startup
+from openpilot.starpilot.car.honda import angle_mode_settings as startup
 from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams, INSIGHT_OFFSET_DEFAULTS, INSIGHT_OFFSET_KEY
 
 SM = structs.CarParams.SafetyModel

@@ -159,8 +159,9 @@ def configure_controller(CI, params):
     controller.reverse_cruise_input = ToyotaCruisePreference(cp, params)
   if controller is not None and cp.brand == "honda" and getattr(controller, "angle_sender", None) is not None:
     # the angle-mode settings source (Min Steer Speed, Steering Angle Rate Limit)
-    from openpilot.starpilot.car.honda.modified_eps import ModifiedEpsPreferences
-    controller.modified_eps_settings = ModifiedEpsPreferences(params)
+    from openpilot.starpilot.car.honda.modified_eps_settings import ModifiedEpsPreferences
+    # Follow Wheel During Override: validated on the Accord only, so only the Accord reads that switch
+    controller.modified_eps_settings = ModifiedEpsPreferences(params, follow_car=str(cp.carFingerprint) == "HONDA_ACCORD")
 
   if controller is not None and cp.brand == "honda" and getattr(controller, "bcan_blinker", None) is not None:
     # one settings source for the B-CAN turn signal toggle (opendbc/car/honda/bcan_blinker.py)
@@ -247,6 +248,9 @@ def configure_controller(CI, params):
 
 
 def observe_controller_can(CI, can_list):
+  if getattr(CI, 'preap_radar_runtime', None) is not None:
+    from openpilot.starpilot.car.tesla.radar_donor_runtime import observe as observe_preap_radar
+    observe_preap_radar(CI, can_list)
   controller = getattr(CI, "CC", None)
   if controller is not None and CI.CP.brand == 'ford':
     from openpilot.starpilot.car.ford.bluepilot import FordBluePilotController
@@ -255,6 +259,9 @@ def observe_controller_can(CI, can_list):
 
 
 def order_controller_can(CI, frames):
+  if getattr(CI, 'preap_radar_runtime', None) is not None:
+    from openpilot.starpilot.car.tesla.radar_donor_runtime import extend as extend_preap_radar
+    return extend_preap_radar(CI, frames)
   controller = getattr(CI, "CC", None)
   if controller is not None and getattr(getattr(CI, 'CP', None), 'brand', None) == 'ford':
     from openpilot.starpilot.car.ford.bluepilot import FordBluePilotController

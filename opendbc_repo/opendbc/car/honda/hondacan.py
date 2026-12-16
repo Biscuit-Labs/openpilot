@@ -1,6 +1,6 @@
 from opendbc.car import CanBusBase
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.honda.values import HondaFlags, CarControllerParams, insight_gas_offset_enabled
+from opendbc.car.honda.values import CAR, HondaFlags, CarControllerParams, insight_gas_offset_enabled
 
 # CAN bus layout with relay
 # 0 = ACC-CAN - radar side
@@ -74,7 +74,8 @@ def create_brake_command(packer, CAN, apply_brake, pump_on, pcm_override, pcm_ca
   return packer.make_can_msg("BRAKE_COMMAND", CAN.pt, values)
 
 
-def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_counter, CP, gas_force=None, braking=None, coast_hold=False, use_offset=False):
+def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_counter, CP, gas_force=None, braking=None, coast_hold=False, gas_bridge=False,
+                        use_offset=False):
   commands = []
   min_gas_accel = 0.0 if use_offset and insight_gas_offset_enabled(CP) else CarControllerParams.BOSCH_GAS_LOOKUP_BP[0]
 
@@ -84,7 +85,7 @@ def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_count
   if braking is None:
     braking = gas_force < min_gas_accel
   braking = int(active and braking)
-  gas_command = gas if active and gas_force > min_gas_accel and not braking and not coast_hold else -30000
+  gas_command = gas if active and (gas_force > min_gas_accel or gas_bridge) and not braking and not coast_hold else -30000
   accel_command = accel if active else 0
   standstill = 1 if active and stopping_counter > 0 else 0
   standstill_release = 1 if active and stopping_counter == 0 else 0
@@ -96,9 +97,13 @@ def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_count
   }
 
   if CP.flags & HondaFlags.BOSCH_RADARLESS:
+    idle_stop = stopping_counter > 200  # allow idle stop after 4 seconds (50 Hz)
+    if CP.carFingerprint == CAR.HONDA_CIVIC_2022 and CP.flags & HondaFlags.HYBRID:
+      # The Civic Hybrid uses this bit to assist active deceleration.
+      idle_stop = enabled and braking and accel_command < 0.0
     acc_control_values.update({
       "CONTROL_ON": enabled,
-      "IDLESTOP_ALLOW": stopping_counter > 200,  # allow idle stop after 4 seconds (50 Hz)
+      "IDLESTOP_ALLOW": idle_stop,
     })
   else:
     # Both names address the same signed word; only the Insight gas-offset TX signal carries a +128 physical offset.
@@ -299,5 +304,5 @@ def honda_checksum(address: int, sig, d: bytearray) -> int:
     s += (x & 0xF) + (x >> 4)
   s = 8 - s
   if extended:
-    s += 3
+    s += 10 if address in (0x6CD5554, 0x6CD5557, 0xF31AA54) else 3
   return s & 0xF

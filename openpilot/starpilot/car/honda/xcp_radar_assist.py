@@ -54,3 +54,27 @@ def enabled(params, cp) -> bool:
   except (OSError, TypeError, ValueError):
     return False
   return bool(readable and raw == b"1")
+
+
+
+# Lead policy (radar.py XCP_LEAD_POLICY: the R1-R6 speed rules, lead tweaks, Bosch hold, early confirm, lead vote). Alpha, on
+# top of the assist above, with its own setting. Read file-level (read_saved, like the other StarPilot rows) so the key needs
+# no native rebuild; it is not in params_keys.h yet. Missing or unreadable = off. radard reads it once at start-up.
+LEAD_POLICY_KEY = "HondaXcpLeadPolicy"
+LEAD_POLICY_LABEL = "XCP Lead Policy (Alpha)"
+LEAD_POLICY_REASON = (
+  "Needs XCP Radar Assist on. Adds the lead rules tuned on a 10th-gen Accord: the radar's speed for a paired lead only while fresh " +
+  "and from a range that matches the camera's, a short hold when the pairing drops, keeping a dropped in-lane lead up to 2 s, an early " +
+  "lead when the model sees it too, and a vote against a camera speed both the model and the radar contradict. Applies on the next drive."
+)
+
+
+def lead_policy_enabled(params) -> bool:
+  """True only when the saved lead-policy setting is exactly b'1'."""
+  if params is None:
+    return False
+  try:
+    raw, readable = read_saved(params, LEAD_POLICY_KEY, 8)
+  except (OSError, TypeError, ValueError, AttributeError):
+    return False
+  return bool(readable and raw == b"1")

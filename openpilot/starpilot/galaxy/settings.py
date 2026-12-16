@@ -151,7 +151,8 @@ def _qualified(ctx: AuthorityContext, group: str, *, params=None) -> bool:
                   not cp.notCar and not cp.dashcamOnly and not cp.passive)
     if group == "long_plan":
       # ICBM: plannerd runs both planners as op-long (planner_cp), so the planner-side keys (planner choice, personality, stops,
-      # lead and takeoff, coast downhills, boost) shape the set-speed target, and the cruise-step rows step the max speed. Profile documents and traffic stay "long".
+      # lead and takeoff, coast downhills, boost) shape the set-speed target, and the cruise-step rows step the max speed.
+      # Profile documents and traffic stay "long".
       from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
       return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal or icbm_planner_active(cp, params)) and
                   not cp.notCar and not cp.dashcamOnly and not cp.passive)

@@ -425,7 +425,7 @@ def test_owner_reopens_gadget_after_port_hold_clears_host_mode(monkeypatch):
                           chestnut_ids=frozenset())
   owner.built_ios = False
   owner.transport = Mock()
-  owner.lender = SimpleNamespace(lent=False)
+  monkeypatch.setattr(owner, 'lender', SimpleNamespace(lent=False))
 
   def hold_update(configured=False, charge=False):
     owner.port.held = True

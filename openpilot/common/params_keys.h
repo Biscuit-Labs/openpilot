@@ -54,6 +54,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaBoschARadar", {PERSISTENT, BOOL, "1"}},
     {"AlphaHondaXcpRadarAssist", {PERSISTENT, BOOL, "0"}},  // Honda Bosch-A XCP radar assist
     {"AlphaHondaXcpDaemon", {PERSISTENT, BOOL, "0"}},  // Honda Bosch-A XCP Array B radar logger daemon (xcpd)
+    {"HondaXcpLeadPolicy", {PERSISTENT, BOOL, "0"}},  // XCP Lead Policy (Alpha): lead rules on top of the XCP radar assist; radard reads it at start. Must be listed: clearAll deletes unlisted keys at every manager start and transition
     {"HondaCivicCluster", {PERSISTENT, BOOL, "0"}},
     {"HondaGasFactorParams", {PERSISTENT, FLOAT, "1.0"}},
     {"HondaWindFactorParams", {PERSISTENT, FLOAT, "1.0"}},

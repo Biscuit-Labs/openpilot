@@ -58,8 +58,10 @@ def enabled(params, cp) -> bool:
 
 
 # Lead policy (radar.py XCP_LEAD_POLICY: the R1-R6 speed rules, lead tweaks, Bosch hold, early confirm, lead vote). Alpha, on
-# top of the assist above, with its own setting. Read file-level (read_saved, like the other StarPilot rows) so the key needs
-# no native rebuild; it is not in params_keys.h yet. Missing or unreadable = off. radard reads it once at start-up.
+# top of the assist above, with its own setting. Read file-level (read_saved, like the other StarPilot rows). The key has to be
+# in params_keys.h all the same: Params::clearAll deletes every unlisted file in the params directory at each manager start and
+# onroad/offroad transition, which silently turned this setting off before radard could read it (2026-12-14 to 12-16).
+# Missing or unreadable = off. radard reads it once at start-up.
 LEAD_POLICY_KEY = "HondaXcpLeadPolicy"
 LEAD_POLICY_LABEL = "XCP Lead Policy (Alpha)"
 LEAD_POLICY_REASON = (

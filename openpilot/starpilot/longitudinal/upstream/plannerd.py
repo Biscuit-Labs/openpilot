@@ -13,6 +13,8 @@ from openpilot.starpilot.conditional_mode.planner_host import ConditionalPlanner
 from openpilot.starpilot.conditional_mode.projection import paired_clocks_ns
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled
 from openpilot.starpilot.feature_runtime import slc_transport_capable
+from openpilot.starpilot.longitudinal.lead_takeoff_op import OpLeadTakeoff
+from openpilot.starpilot.longitudinal.lead_takeoff_preferences import TakeoffPreferences
 from openpilot.starpilot.longitudinal.upstream import force_stop_port
 from openpilot.starpilot.longitudinal.upstream.mpc import get_T_FOLLOW
 from openpilot.starpilot.longitudinal.upstream.planner import LongitudinalPlanner
@@ -38,7 +40,10 @@ def main():
 
   ldw = LaneDepartureWarning()
   from openpilot.starpilot.longitudinal.developer_tuning import read_tuning
-  longitudinal_planner = LongitudinalPlanner(CP, developer_tuning=read_tuning(params, CP))
+  # Faster Lead Takeoff for the upstream planner (StarPilot plannerd's TakeoffPreferences, selfdrive/controls/plannerd.py:370)
+  takeoff_preferences = TakeoffPreferences(params) if CP.openpilotLongitudinalControl else None
+  longitudinal_planner = LongitudinalPlanner(CP, developer_tuning=read_tuning(params, CP),
+                                             lead_takeoff=OpLeadTakeoff(takeoff_preferences) if takeoff_preferences is not None else None)
   replay = 'REPLAY' in os.environ
   conditional = ConditionalPlannerHost(params) if feature_enabled(params, CP, 'conditional', os.environ) else None
   slc = SavedSlcLifecycle(params, CP, os.environ) if slc_transport_capable(CP, os.environ) else None
@@ -60,7 +65,9 @@ def main():
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance'] + (['slcState'] if optional else [])
                            + (['starpilotLongitudinalPlan'] if force_stop is not None else []))
   stop_inputs = [name for name in force_stop_port.SERVICES if name not in optional] if force_stop is not None else []
-  unchecked = optional + stop_inputs
+  # the takeoff port keys its state on the drive id, so it needs deviceState even with Conditional mode, SLC and Force Stop off
+  device_only = ['deviceState'] if takeoff_preferences is not None and 'deviceState' not in optional + stop_inputs else []
+  unchecked = optional + stop_inputs + device_only
   sm = messaging.SubMaster(native_inputs + unchecked, poll='modelV2',
                            ignore_alive=unchecked, ignore_valid=unchecked, ignore_avg_freq=unchecked)
   if icbm_planner:
@@ -113,7 +120,8 @@ def main():
           stop_clocks = clocks if clocks is not None else None if replay else paired_clocks_ns()
           stop_plan, stop_room = force_stop.sample(sm, stop_clocks, drive_id, get_T_FOLLOW(sm['selfdriveState'].personality),
                                                    receive_clock=time.monotonic_ns, log=cloudlog.event)
-        longitudinal_planner.update(sm, cruise_ceiling=ceiling, stop_plan=stop_plan, stop_room=stop_room)
+        longitudinal_planner.update(sm, cruise_ceiling=ceiling, stop_plan=stop_plan, stop_room=stop_room,
+                                    now_ns=now_ns, drive_id=drive_id)
         if conditional is not None and clocks is not None:
           _, boot_ns, skew_ns = clocks
           proposal, snapshot = conditional.sample(

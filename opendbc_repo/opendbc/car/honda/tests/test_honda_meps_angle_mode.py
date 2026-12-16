@@ -318,7 +318,7 @@ def test_driver_press_changes_nothing_in_the_frames_with_follow_off(angle_file):
   # build 0x15 owns the override law: with Follow Wheel During Override off a press keeps the frames DRIVE with the plan as
   # the target (never YIELD, no follow of the wheel); the EPS lets go of the wheel by itself
   import dataclasses
-  from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
+  from opendbc.car.honda.meps.modified_eps import DEFAULT_SETTINGS
   ci = clarity(); ready(ci)
   ci.CC.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, override_follow=False)})()
   e4(ci, False, 0.0, 0.0)
@@ -337,7 +337,7 @@ def test_driver_press_changes_nothing_in_the_frames_with_follow_off(angle_file):
 def test_follow_is_off_without_settings_and_by_default(angle_file):
   # openpilot switches Follow Wheel During Override on through the attached settings (for the Accord only); a controller
   # without settings, or with the default settings, never follows the wheel
-  from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
+  from opendbc.car.honda.meps.modified_eps import DEFAULT_SETTINGS
   assert DEFAULT_SETTINGS.override_follow is False
   ci = clarity(); ready(ci)
   assert ci.CC.modified_eps_settings is None
@@ -354,7 +354,7 @@ def test_driver_press_keeps_drive_and_the_target_follows_the_wheel(angle_file):
   # damping of the spring-back) and the target follows the wheel, so the EPS has nothing to pull against while the driver
   # steers; after the release the loop takes the wheel back from where the driver left it.
   import dataclasses
-  from opendbc.car.honda.modified_eps import DEFAULT_SETTINGS
+  from opendbc.car.honda.meps.modified_eps import DEFAULT_SETTINGS
   ci = clarity(); ready(ci)
   ci.CC.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, override_follow=True)})()
   e4(ci, False, 0.0, 0.0)

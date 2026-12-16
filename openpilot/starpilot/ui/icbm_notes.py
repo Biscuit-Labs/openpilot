@@ -3,7 +3,7 @@
 MARK = "With ICBM:"
 _TARGET = "only shapes the set-speed target; stock ACC keeps its own following gap, gas and brake."
 _NOTES = {
-  "ForceStops": "slows the set speed toward the stop, only down to 25 mph / 40 km/h, and never stops the car; stock ACC does the braking. "
+  "ForceStops": "slows the set speed toward the stop, only down to 25 mph / 40 km/h, and never stops the car; stock ACC does the braking. " +
                 "Works on either planner.",
   "ForceStopDistanceOffset": "moves where the set speed is slowed toward, not where the car stops; the car is never stopped.",
   "UseStarPilotLongitudinalPlanner": "chooses which planner computes the set-speed target. Enhanced Stops works on either planner.",

@@ -2,7 +2,7 @@
 delay by speed for the cars that have one.
 
 modeld low-passes the model's curvature over LAT_SMOOTH_SECONDS and adds the same time to the delay it tells the model and
-controlsd (every runner's action reads modeld's LAT_SMOOTH_SECONDS). 7.0 runs upstream's 0.0 (for action-head models that
+controlsd (every runner's action reads modeld's LAT_SMOOTH_SECONDS). StarPilot runs upstream's 0.0 (for action-head models that
 smooth internally); the angle-mode EPS was tuned with vfn's 0.1 s, so an angle-mode Honda takes it.
 
 The lateral delay (desired curvature to yaw, the quantity lagd learns) of an angle-loop EPS depends on speed, and lagd can

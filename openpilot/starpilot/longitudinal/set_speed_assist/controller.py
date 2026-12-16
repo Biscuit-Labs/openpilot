@@ -50,6 +50,8 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 LaneChangeState = log.LaneChangeState
 
 PARAM = "SetSpeedAssist"
+# Add Extra Boost (encouragement.KEY): the two never run together, so either one on alone is what applies.
+EXTRA_BOOST_PARAM = "ConvergeToSetSpeed"
 # How often the controller re-reads PARAM (zoompilot: 3 s).
 PARAMS_UPDATE_PERIOD = 1.0  # s
 
@@ -107,8 +109,8 @@ MIN_GAP = 0.05  # m/s^2, only to bound the step at a closed gap
 # 0.5 m/s or braking harder than 0.5 m/s^2), so no lift toward a lead the car is catching or that is
 # slowing. Replay of f9 (a9d3ed8ef1): without it the lift was on in 817 such rows, up to +0.6 over the
 # model, while the TTC gate (LEAD_TTC_BP) saw ~50 s. The authority fades out over LEAD_GATE_FADE_OUT_S
-# and back in over LEAD_GATE_FADE_IN_S, as Accel Boost's does. The planner passes its AccelBoost's
-# lead_gate (Bosch-A Honda), so other cars keep the ported behavior.
+# and back in over LEAD_GATE_FADE_IN_S (the old Accel Boost did the same, before it was replaced by upstream's). The planner passes its
+# boost_lead_gate (Bosch-A Honda), so other cars keep the ported behavior.
 LEAD_GATE_FADE_OUT_S = 0.5
 LEAD_GATE_FADE_IN_S = 2.0
 
@@ -154,11 +156,12 @@ class SetSpeedAssistController:
       self.enabled = self._read_enabled()
 
   def _read_enabled(self) -> bool:
-    """The setting, off when unset, unreadable or unknown to a params library built before the key existed."""
+    """The setting, off when unset, unreadable, unknown to a params library built before the key existed, or while
+    Add Extra Boost is on (the two are mutually exclusive)."""
     try:
       if self.params is None:
         self.params = Params()
-      return bool(self.params.get_bool(PARAM))
+      return bool(self.params.get_bool(PARAM)) and not self.params.get_bool(EXTRA_BOOST_PARAM)
     except Exception:
       return False
 
@@ -180,7 +183,7 @@ class SetSpeedAssistController:
     """Return the e2e candidate; a_model unchanged whenever the feature is off or idle.
     a_chill: the floor, the lower of the planner's lead MPC and cruise candidates and the approach pace.
     steer_lat_accel: lateral acceleration from the measured steering angle.
-    lead_gate: fade the lift out toward a closing or braking lead (Accel Boost's lead_slowing)."""
+    lead_gate: fade the lift out toward a closing or braking lead (accel_boost.lead_slowing)."""
     if not self._polled:
       self.poll()
     self._polled = False

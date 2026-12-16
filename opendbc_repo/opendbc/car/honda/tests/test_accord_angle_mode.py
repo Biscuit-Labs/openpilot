@@ -19,9 +19,9 @@ import pytest
 
 from opendbc.car import structs
 from opendbc.car.fw_versions import match_fw_to_car
-from opendbc.car.honda import honda_meps_angle_mode as cam
+from opendbc.car.honda.meps import angle_mode as cam
 from opendbc.car.honda import stock_aol
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, OWN_GEOMETRY, own_angle_limit, safety_param_bits, vm_angle_limit
+from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES, OWN_GEOMETRY, own_angle_limit, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.meps import tva_angle
@@ -74,18 +74,22 @@ class Car(_ProfileCar):
   """The Accord's EPS side as the gateway lets it through, at 100 Hz: 0x14A STEERING_SENSORS and 0x18F STEER_STATUS every frame,
   0x1AB STEER_MOTOR_TORQUE every other. send_lin = 0x14A present; ref_latched = STEER_SENSOR_STATUS 7 (else 5, the firmware's
   value before the EEPROM neutral is restored, with its false 0 angle); ctrl_lag = frames from the first DRIVE to
-  STEER_CONTROL_ACTIVE (-1: never); motor = 0x1AB MOTOR_TORQUE (None: follows the request); out_disabled = OUTPUT_DISABLED."""
+  STEER_CONTROL_ACTIVE (-1: never); motor = 0x1AB MOTOR_TORQUE (None: follows the request); out_disabled = OUTPUT_DISABLED.
+  STEER_ANGLE_RATE is the wheel's own rate (deg/s, from its change since the last frame, as the EPS reports it)."""
   def __init__(self, ci, *args, **kwargs):
     super().__init__(ci, *args, **kwargs)
     self.ctrl_lag, self.drive_frames, self.motor, self.out_disabled, self.torque = 0, 0, None, 0, 0.0
+    self.prev_wheel = None
 
   def frames(self):
     out = []
     if self.send_lin:
       wire = wire_of_linear(self.wheel) if self.ref_latched else 0
       st = 1 if self.ref_latched else 0
-      out.append(self.pack("STEERING_SENSORS", {"STEER_ANGLE": wire / -10., "STEER_SENSOR_STATUS_1": 1, "STEER_SENSOR_STATUS_2": st,
-                                                "STEER_SENSOR_STATUS_3": 1, "COUNTER": self.k % 4}))
+      rate = 0. if self.prev_wheel is None else round((self.wheel - self.prev_wheel) * 100.)
+      self.prev_wheel = self.wheel
+      out.append(self.pack("STEERING_SENSORS", {"STEER_ANGLE": wire / -10., "STEER_ANGLE_RATE": rate, "STEER_SENSOR_STATUS_1": 1,
+                                                "STEER_SENSOR_STATUS_2": st, "STEER_SENSOR_STATUS_3": 1, "COUNTER": self.k % 4}))
     ctrl = self.ctrl_lag >= 0 and self.drive_frames > self.ctrl_lag
     out.append(self.pack("STEER_STATUS", {"STEER_CONTROL_ACTIVE": int(ctrl), "STEER_TORQUE_SENSOR": -self.torque, "COUNTER": self.k % 4}))
     if self.k % 2 == 0:
@@ -143,12 +147,12 @@ def test_angle_image_selects_angle_mode_with_profile_8(alpha_long):
   assert not ci.CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW and not ci.CC.angle_mode   # never the angle-loop path
   param = ci.CP.safetyConfigs[-1].safetyParam
   assert PROFILE.index == 8 and (param & PROFILE_BITS) == safety_param_bits(PROFILE) == 256
-  assert param & HondaSafetyFlags.MEPS_ANGLE
+  assert param & HondaSafetyFlags.ANGLE
   assert ci.CP.steerRatio == pytest.approx(OWN_GEOMETRY[CAR.HONDA_ACCORD].steer_ratio) == pytest.approx(16.40)
   assert ci.CP.maxLateralAccel == 3.0
   assert ci.CP.steerAtStandstill and ci.CP.minSteerSpeed == -1.0
-  assert ci.CC.angle_sender.profile is PROFILE and ci.CC.angle_sender.linear
-  assert ci.CS.eps_cal_status.enabled and ci.CS.linear_angle.required
+  assert ci.CC.angle_sender.profile is PROFILE
+  assert ci.CS.eps_cal_status.enabled
   assert ci.CP.openpilotLongitudinalControl == alpha_long
   assert ci.CC.CAN.lkas == (1 if alpha_long else 0)
 
@@ -159,7 +163,7 @@ def test_setting_off_or_stock_image_is_stock_torque_mode(fw, angle):
   stock = accord(STOCK_FW, False)
   assert ci.CP.steerControlType == structs.CarParams.SteerControlType.torque
   assert not ci.CP.flags & (HondaFlags.MEPS_ANGLE_MODE | HondaFlags.EPS_MODIFIED | HondaFlags.EPS_ANGLE_LOOP_FW)
-  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.MEPS_ANGLE | PROFILE_BITS)
+  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.ANGLE | PROFILE_BITS)
   assert ci.CC.angle_sender is None and not ci.CS.eps_cal_status.enabled
   # the stock tune end to end
   assert ci.CP.steerRatio == stock.CP.steerRatio and ci.CP.safetyConfigs[-1].safetyParam == stock.CP.safetyConfigs[-1].safetyParam
@@ -173,7 +177,9 @@ def test_angle_loop_firmware_keeps_its_own_path(angle):
   ci = accord(ANGLE_LOOP_FW, angle)
   assert ci.CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW and ci.CC.angle_mode
   assert not ci.CP.flags & (HondaFlags.MEPS_ANGLE_MODE | HondaFlags.EPS_MODIFIED)
-  assert not ci.CP.safetyConfigs[-1].safetyParam & (HondaSafetyFlags.MEPS_ANGLE | PROFILE_BITS)
+  # the shared angle bit with no profile: on classic Bosch, panda's Accord angle check (honda.h), never an angle profile
+  assert ci.CP.safetyConfigs[-1].safetyParam & HondaSafetyFlags.ANGLE
+  assert not ci.CP.safetyConfigs[-1].safetyParam & PROFILE_BITS
   assert ci.CC.angle_sender is None and not ci.CS.eps_cal_status.enabled
   assert ci.CP.steerRatio == pytest.approx(ACCORD_ANGLE_LOOP_STEER_RATIO) and not ci.CP.dashcamOnly
 

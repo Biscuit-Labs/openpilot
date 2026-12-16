@@ -104,13 +104,13 @@ def test_small_reset_only_for_the_catalog_runner():
 
 
 def test_unsupported_device():
-  assert adapter.supported_device("tizi")
-  assert adapter.supported_device("mici")
-  for device in ("tici", "pc", "unknown", "neo"):
+  for device in ("tici", "tizi", "mici"):
+    assert adapter.supported_device(device)
+  for device in ("pc", "unknown", "neo"):
     assert not adapter.supported_device(device)
 
 
-@pytest.mark.parametrize("device,camera", [("tizi", (1928, 1208)), ("mici", (1344, 760))])
+@pytest.mark.parametrize("device,camera", [("tici", (1928, 1208)), ("tizi", (1928, 1208)), ("mici", (1344, 760))])
 def test_jetlink_runs_the_driving_warp_modeld_ships(device, camera):
   op = adapter.adapter()
   with patch("openpilot.common.hardware.HARDWARE.get_device_type", return_value=device):
@@ -220,6 +220,34 @@ def test_the_small_models_history_clears_in_place(layout):
       assert not small.prev_desire.any()
 
 
+
+def test_chronos_resets_its_fused_history_in_place():
+  from tinygrad import Tensor
+  from openpilot.starpilot.models.chronos import ChronosModelState
+
+  small = ChronosModelState.__new__(ChronosModelState)
+  history = Tensor(np.full(4, 7, dtype=np.float32), device="CPU").realize()
+  small.state = {"state_desire_q": history}
+  small.npy = {"desire": np.ones(8, np.float32)}
+  small.prev_desire = np.ones(8, np.float32)
+  small.turn_frames = 5
+  small.light_transform = np.eye(3, dtype=np.float32)
+  buffer = history._buffer()
+  alias = np.frombuffer(buffer.as_memoryview(allow_zero_copy=True), dtype=np.float32)
+
+  with patch.object(Tensor, "assign", side_effect=AssertionError("reset must not submit a GPU assignment")):
+    reset = adapter.adapter().small_reset(small)
+    assert np.all(alias == 7)
+    reset()
+
+  assert history._buffer() is buffer
+  assert not alias.any()
+  assert not small.npy["desire"].any()
+  assert not small.prev_desire.any()
+  assert small.turn_frames == 0
+  np.testing.assert_array_equal(small.light_transform, np.eye(3))
+
+
 def test_the_reset_reads_what_the_catalog_runner_keeps():
   # small_reset reads these, and jetlink_warp the warp's; a rename would leave every fallback on a stale history
   tree = ast.parse((ROOT / "openpilot/starpilot/models/runner.py").read_text())
@@ -249,3 +277,39 @@ def test_small_reset_refuses_unusable_mapped_history(mapping):
       adapter.adapter().small_reset(small)
     assert np.all(small.prev_desire == 1)
     assert np.all(q.numpy() == 1)
+
+
+def test_chronos_history_clears_in_place():
+  # Chronos has no input_queues (this crashed prepare() and kept Jetlink from joining): its history is the tensors in .state,
+  # the packed host inputs in .npy, prev_desire and the turn counter. The warmup's zero state is the target
+  from tinygrad import Tensor
+  from tinygrad.device import Buffer
+  from tinygrad.helpers import Context
+  from openpilot.starpilot.models.chronos import ChronosModelState
+
+  with Context(DEV="CPU"):
+    small = ChronosModelState.__new__(ChronosModelState)
+    small.state = {"state_a": Tensor.full((1, 3, 4), 7, dtype="float32", device="CPU").realize(),
+                   "state_desire_q": Tensor.full((5, 8), 7, dtype="float32", device="CPU").realize()}
+    small.npy = {"desire": np.ones(8, dtype=np.float32), "tfm": np.ones((2, 3, 3), dtype=np.float32)}
+    small.prev_desire, small.turn_frames = np.ones(8, dtype=np.float32), 4
+    buffers: dict[str, Buffer] = {}
+    for name, t in small.state.items():
+      assert isinstance(buffer := t.uop.base.buffer, Buffer)  # single-device state, never a MultiBuffer
+      buffers[name] = buffer
+    reset = adapter.adapter().small_reset(small)
+    assert callable(reset)
+    for _ in range(3):
+      for buffer in buffers.values():
+        buffer.allocator._copyin(buffer._buf, memoryview(np.full(buffer.nbytes, 7, dtype=np.uint8)))
+      for array in small.npy.values():
+        array.fill(3)
+      small.prev_desire.fill(1)
+      small.turn_frames = 4
+      reset()
+      assert {name: t.uop.base.buffer for name, t in small.state.items()} == buffers
+      for name, buffer in buffers.items():
+        assert not any(buffer.as_memoryview()), name
+      assert not any(array.any() for array in small.npy.values())
+      assert not small.prev_desire.any()
+      assert small.turn_frames == 0

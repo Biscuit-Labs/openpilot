@@ -6,7 +6,7 @@ from opendbc.car.hyundai.values import CAR
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
 from openpilot.selfdrive.controls.plannerd import update_curve_frame
 from openpilot.starpilot.curve_speed.host import CurveHost
-from openpilot.starpilot.longitudinal.force_stop import StopPlan
+from openpilot.starpilot.longitudinal.enhanced_stop import StopPlan
 from openpilot.starpilot.longitudinal.profile_runtime import SelectedProfileTuning
 from openpilot.starpilot.longitudinal.tests.test_conditional_handoff import Frame, NOW, DRIVE
 
@@ -23,6 +23,7 @@ def test_curve_gateway_preserves_both_drive_owners_and_selected_takeoff_cap():
       seed = Frame()
       seed.logMonoTime = dict.fromkeys(seed, stamp-5_000_000)
       seed['modelV2'].position.x = [float(i*5) for i in range(33)]
+      seed['modelV2'].position.t = [10. * i / 32 for i in range(33)]
       seed['modelV2'].position.y = [0.] * 33
       seed['modelV2'].timestampEof = stamp+2_000_000_000-5_000_000
       seed['carState'].vEgo, seed['carState'].standstill = 5., False
@@ -41,6 +42,7 @@ def test_curve_gateway_preserves_both_drive_owners_and_selected_takeoff_cap():
         sm.logMonoTime = dict.fromkeys(sm, now - 5_000_000)
         sm.recv_time = dict.fromkeys(sm, (now - 5_000_000) / 1e9)
         sm['modelV2'].position.x = [float(i*5) for i in range(33)]
+        sm['modelV2'].position.t = [10. * i / 32 for i in range(33)]
         sm['modelV2'].position.y = [0.] * 33
         sm['modelV2'].timestampEof = now+2_000_000_000-5_000_000
         planner.follow_jerk.clock_pair = lambda now=now: (now, now+2_000_000_000)

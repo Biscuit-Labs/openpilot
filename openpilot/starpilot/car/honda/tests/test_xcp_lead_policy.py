@@ -655,9 +655,9 @@ def test_xcp_locked_closing_requires_nonzero_yrel_and_inlane_py(monkeypatch):
   t_y0_dd = dict(t_lock, kin_updated_ns=t0 + 150_000_000, yRel_m=0.0, dRel_m=36.2, vRel_mps=-2.0)
   pol.set_xcp_snapshot({"mono_ns": t0 + 150_000_000, "tracks_by_op_id": {"34": t_y0_dd}, "targets": [t_y0_dd]})
   pol.update_tracks(_make_sm(t0 + 150_000_000, frame=4), rr_a, rad)
-  # R2's narrow bound (-2.0 for yRel 0.0) rejects this row; the policy-off gate (locked-target hysteresis exit
-  # thresholds) keeps the existing pairing, and a rejected R2 falls back to exactly that gate: parity with policy off
-  assert rad.tracks[34].xcp_active
+  # R2's narrow bound (-2.0 for yRel 0.0) rejects this row, and a rejected R2 falls back to exactly the policy-off gate. On atmv3 that gate
+  # gives no exit widening without a real XCP lateral (stab_exit needs yRel != 0), so it rejects too: parity with policy off
+  assert not rad.tracks[34].xcp_active
 
   # Normal dv <= 3.0 and dd <= 2.5 with yRel_m == 0.0 + lat_valid=True still qualifies cleanly.
   t_y0_ok = dict(t_lock, kin_updated_ns=t0 + 200_000_000, yRel_m=0.0, dRel_m=39.5, vRel_mps=-2.0)

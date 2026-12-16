@@ -3342,6 +3342,7 @@ struct Event {
     CHESTNUT_STATE,
     CHESTNUT_GPU_STATE,
     STARPILOT_BLENDFUL_STATE,
+    STARPILOT_LANE_MAP_STATE,
   };
 
   struct _capnpPrivate {
@@ -23397,6 +23398,10 @@ public:
   inline bool hasStarpilotBlendfulState() const;
   inline  ::cereal::StarPilotBlendfulState::Reader getStarpilotBlendfulState() const;
 
+  inline bool isStarpilotLaneMapState() const;
+  inline bool hasStarpilotLaneMapState() const;
+  inline  ::cereal::StarPilotLaneMapState::Reader getStarpilotLaneMapState() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -24655,6 +24660,14 @@ public:
   inline  ::cereal::StarPilotBlendfulState::Builder initStarpilotBlendfulState();
   inline void adoptStarpilotBlendfulState(::capnp::Orphan< ::cereal::StarPilotBlendfulState>&& value);
   inline ::capnp::Orphan< ::cereal::StarPilotBlendfulState> disownStarpilotBlendfulState();
+
+  inline bool isStarpilotLaneMapState();
+  inline bool hasStarpilotLaneMapState();
+  inline  ::cereal::StarPilotLaneMapState::Builder getStarpilotLaneMapState();
+  inline void setStarpilotLaneMapState( ::cereal::StarPilotLaneMapState::Reader value);
+  inline  ::cereal::StarPilotLaneMapState::Builder initStarpilotLaneMapState();
+  inline void adoptStarpilotLaneMapState(::capnp::Orphan< ::cereal::StarPilotLaneMapState>&& value);
+  inline ::capnp::Orphan< ::cereal::StarPilotLaneMapState> disownStarpilotLaneMapState();
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -60062,6 +60075,60 @@ inline ::capnp::Orphan< ::cereal::StarPilotBlendfulState> Event::Builder::disown
   KJ_IREQUIRE((which() == Event::STARPILOT_BLENDFUL_STATE),
               "Must check which() before get()ing a union member.");
   return ::capnp::_::PointerHelpers< ::cereal::StarPilotBlendfulState>::disown(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+
+inline bool Event::Reader::isStarpilotLaneMapState() const {
+  return which() == Event::STARPILOT_LANE_MAP_STATE;
+}
+inline bool Event::Builder::isStarpilotLaneMapState() {
+  return which() == Event::STARPILOT_LANE_MAP_STATE;
+}
+inline bool Event::Reader::hasStarpilotLaneMapState() const {
+  if (which() != Event::STARPILOT_LANE_MAP_STATE) return false;
+  return !_reader.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS).isNull();
+}
+inline bool Event::Builder::hasStarpilotLaneMapState() {
+  if (which() != Event::STARPILOT_LANE_MAP_STATE) return false;
+  return !_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS).isNull();
+}
+inline  ::cereal::StarPilotLaneMapState::Reader Event::Reader::getStarpilotLaneMapState() const {
+  KJ_IREQUIRE((which() == Event::STARPILOT_LANE_MAP_STATE),
+              "Must check which() before get()ing a union member.");
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLaneMapState>::get(_reader.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+inline  ::cereal::StarPilotLaneMapState::Builder Event::Builder::getStarpilotLaneMapState() {
+  KJ_IREQUIRE((which() == Event::STARPILOT_LANE_MAP_STATE),
+              "Must check which() before get()ing a union member.");
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLaneMapState>::get(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+inline void Event::Builder::setStarpilotLaneMapState( ::cereal::StarPilotLaneMapState::Reader value) {
+  _builder.setDataField<Event::Which>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, Event::STARPILOT_LANE_MAP_STATE);
+  ::capnp::_::PointerHelpers< ::cereal::StarPilotLaneMapState>::set(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS), value);
+}
+inline  ::cereal::StarPilotLaneMapState::Builder Event::Builder::initStarpilotLaneMapState() {
+  _builder.setDataField<Event::Which>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, Event::STARPILOT_LANE_MAP_STATE);
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLaneMapState>::init(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+inline void Event::Builder::adoptStarpilotLaneMapState(
+    ::capnp::Orphan< ::cereal::StarPilotLaneMapState>&& value) {
+  _builder.setDataField<Event::Which>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, Event::STARPILOT_LANE_MAP_STATE);
+  ::capnp::_::PointerHelpers< ::cereal::StarPilotLaneMapState>::adopt(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::cereal::StarPilotLaneMapState> Event::Builder::disownStarpilotLaneMapState() {
+  KJ_IREQUIRE((which() == Event::STARPILOT_LANE_MAP_STATE),
+              "Must check which() before get()ing a union member.");
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLaneMapState>::disown(_builder.getPointerField(
       ::capnp::bounded<0>() * ::capnp::POINTERS));
 }
 

@@ -1668,7 +1668,6 @@ class BoschALeadPolicy(LeadPolicyMixin):
         ok, cost = _xcp_target_qualifies(
           t, point, v_ego, locked_slot_key=locked_sk,
           hyst_release=None if release_ids is None else identifier in release_ids,
-          refuse_key=refuse_keys.get(identifier) if refuse_keys else None,
           refuse_key=refuse_keys.get(identifier) if refuse_keys else None, prev_v=prev_vs.get(identifier) if prev_vs else None,
           dv_grace=bool(dv_grace_ids) and identifier in dv_grace_ids,
         )

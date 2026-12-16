@@ -548,4 +548,3 @@ class LeadPolicyMixin:
         for index, lead in enumerate(output)
       ]
     return output
-

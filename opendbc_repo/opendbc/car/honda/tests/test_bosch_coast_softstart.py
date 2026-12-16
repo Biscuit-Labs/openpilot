@@ -26,7 +26,6 @@ def make(identity=CAR.HONDA_CIVIC_BOSCH, coast=True, pitch=0.0):
   if controller.coast_learner is not None:  # coast is off until the learner is trusted and covers a bin
     from opendbc.car.honda import bosch_coast_learner as BCL
     controller.coast_learner.load(BCL.DEFAULT_C0, BCL.DEFAULT_C2, BCL.TRUST_SAMPLES)
-    controller.coast_learner._bins = [BCL.COVER_SAMPLES] * BCL.N_BINS
     controller.coast_learner.update = lambda *a, **k: False  # pin the fit: these tests isolate the soft start and the guard
   controller.brake_onset = None      # isolate the coast band from the onset relief
   controller.low_speed_brake = None
@@ -131,8 +130,9 @@ def test_soft_start_is_skipped_while_stopping_and_below_the_coast_speed():
   controller.update(cc, cs, COAST_ACCEL)
   cc, cs = frame(state="stopping")
   accel, _, _, braking = controller.update(cc, cs, -0.5)
-  # no ramp runs; the stopping state's own decel-rate limit (BOSCH_STOPPING_DECEL_RATE) still applies, so not the full -0.5
-  assert braking and controller.soft_start_s == 0.0 and accel < COAST_ACCEL
+  # no soft start; the only limit is the stopping fall-rate limit (0.1 m/s^2 per s) from the last applied accel
+  assert braking and controller.soft_start_s == 0.0
+  assert accel == pytest.approx(COAST_ACCEL - BL.BOSCH_STOPPING_DECEL_RATE * 2 * BL.DT_CTRL)
   controller = make()
   cc, cs = frame(v=6.0)
   controller.update(cc, cs, COAST_ACCEL)

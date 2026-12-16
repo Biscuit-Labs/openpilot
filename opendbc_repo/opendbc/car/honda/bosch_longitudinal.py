@@ -156,14 +156,16 @@ HONDA_BOSCH_RADARLESS = frozenset((
   CAR.ACURA_ADX,
 ))
 
-def update_honda_bosch_braking(braking: bool, gas_pedal_force: float, stopping: bool, long_active: bool) -> bool:
+def update_honda_bosch_braking(braking: bool, gas_pedal_force: float, stopping: bool, long_active: bool, accel: float = 0.0) -> bool:
+  # accel is the planner request: while it asks for gas (> 0) the brake never comes on or stays on (downhill hill term alone
+  # must not brake on a gas request), same rule as BoschABrakeEdge.
   if not long_active:
     return False
   if stopping:
     return True
   if braking:
-    return gas_pedal_force <= BOSCH_BRAKE_FORCE_RELEASE
-  return gas_pedal_force < BOSCH_BRAKE_FORCE_ON
+    return accel <= 0.0 and gas_pedal_force <= BOSCH_BRAKE_FORCE_RELEASE
+  return accel <= 0.0 and gas_pedal_force < BOSCH_BRAKE_FORCE_ON
 
 class BoschABrakeEdge:
   """Bosch-A harness brake request with a deeper on threshold, a minimum hold and a gas ramp after release."""
@@ -596,7 +598,7 @@ class BoschLongitudinal:
   def _update_braking(self, gas_pedal_force, stopping, long_active, v_ego=math.inf, driver_pedal=False, wind_force=0.0, hill_brake=0.0):
     """Brake request; on Bosch-A harness cars also the minimum hold and the gas ramp after release (self.gas)."""
     if self.brake_edge is None:
-      return update_honda_bosch_braking(self.bosch_braking, gas_pedal_force, stopping, long_active)
+      return update_honda_bosch_braking(self.bosch_braking, gas_pedal_force, stopping, long_active, self.accel)
     if not (self.coast_enabled and self._coast_band_ready()):
       if self.coast_in or self.coast_active or self.soft_start_s or self.coast_guard_hold_s:
         self._clear_coast_band()

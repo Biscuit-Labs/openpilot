@@ -16,6 +16,7 @@ from openpilot.selfdrive.controls.lib.cycle_timing import ControlCycleTiming, PU
 from openpilot.common.swaglog import cloudlog
 
 from opendbc.car.car_helpers import interfaces
+from opendbc.car.honda.bosch_longitudinal import corrected_orientation, wheel_speed_grade_for
 from opendbc.car.honda.steer_ratio import vgr_physical_to_linear
 from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
 from opendbc.car.toyota import radar_filter
@@ -230,6 +231,13 @@ class Controls:
     self.pitch_offset_learner = PitchOffsetLearner(load_pitch_offset(self.params))
     self.pitch_offset_last_save = time.monotonic()
     self.pitch_offset_last_saved = self.pitch_offset_learner.offset
+    # Accord + Bosch-A harness with Coast Before Braking on: the pitch sent to the car controller has the pose filter's
+    # acceleration error taken out with the wheel speed (opendbc/car/honda/bosch_longitudinal.py WheelSpeedGrade)
+    try:
+      coast_on = self.params.get_bool("HondaBoschCoast")
+    except Exception:  # an unregistered key leaves the correction off, never stops controlsd starting
+      coast_on = False
+    self.wheel_speed_grade = wheel_speed_grade_for(self.CP, coast_on, DT_CTRL)
 
     from openpilot.starpilot.longitudinal.developer_tuning import read_tuning
     self.LoC = LongControl(self.CP, startup_preferences=self.vehicle_startup_preferences,
@@ -949,7 +957,8 @@ class Controls:
     # Only calibrated (car) frame is relevant for the carcontroller
     CC.currentCurvature = self.curvature
     if self.calibrated_pose is not None:
-      orientation_ned = self.calibrated_pose.orientation.xyz.tolist()
+      orientation_ned = corrected_orientation(self.wheel_speed_grade, self.calibrated_pose.orientation.xyz.tolist(),
+                                              float(self.calibrated_pose.acceleration.x), float(CS.aEgo), float(CS.vEgo))
       orientation_ned[1] -= self.pitch_offset_learner.offset  # roll and yaw untouched
       CC.orientationNED = orientation_ned
       CC.angularVelocity = self.calibrated_pose.angular_velocity.xyz.tolist()

@@ -19,7 +19,6 @@ from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.meps import carry_18f, protocol as meps_protocol
 from opendbc.car.honda.meps.linear_angle import SEND_FRAMES, STALE_FRAMES
-from opendbc.car.honda.meps.modified_eps import OVERRIDE_LOCKOUT_RELEASE_S, RELEASE_HOLD_S
 from opendbc.car.honda.tests.test_eps_cal_status import honda_checksum, v4
 from opendbc.car.honda.tests.test_modified_eps import eps, params
 from opendbc.car.honda.values import CAR, DBC, HondaFlags, HondaSafetyFlags
@@ -415,19 +414,19 @@ def run_status(car, seq):
   return out
 
 
-# the RDX 12-07 drive: a hard press, EPS status 2 for 5 frames then 4 (its hard-press latch). Upstream ignores 4, so the
-# fault cleared, openpilot re-armed the angle loop inside the press and the EPS shut its power stage down
+# the RDX 12-07 drive: a hard press, EPS status 2 for 5 frames then 4 (its hard-press latch), then NORMAL with the wheel
+# still held. The RDX is gated like every other angle car: no hold, the fault follows the status (the 0.3 s hold did not
+# prevent the RDX's power-stage shutdown, which has no fix yet)
 PRESS_1207 = [(50, 0, False), (5, 2, True), (5, 4, True), (20, 0, True), (60, 0, False)]
 
 
-def test_hard_press_latch_holds_the_fault_until_release():
-  car = CarryCar(rdx(), v=4.0)
+@pytest.mark.parametrize("candidate", [CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR])
+def test_rdx_hard_press_latch_faults_only_while_the_eps_reports_it(candidate):
+  car = CarryCar(rdx(candidate=candidate), v=4.0)
   f = run_status(car, PRESS_1207)
   assert not any(f[5:50])                  # (the first frames: the carry angle is not latched yet)
-  assert all(f[50:80])                      # status 2, status 4, and status 0 with the wheel still held
-  hold = OVERRIDE_LOCKOUT_RELEASE_S + RELEASE_HOLD_S
-  n = int(round(hold / 0.01))
-  assert all(f[80:80 + n - 2]) and not any(f[80 + n + 2:])   # released: the press detector's hold, then 0.3 s
+  assert all(f[50:60])                      # status 2, then the status 4 latch
+  assert not any(f[60:])                    # NORMAL: no fault, wheel held or released
 
 
 def test_status_2_alone_does_not_hold():
@@ -480,13 +479,3 @@ def test_other_angle_cars_fault_only_while_the_latch_is_on(candidate, fw):
   assert not any(f[5:50])
   assert all(f[50:206])                     # status 2 and the status 4 blip
   assert not any(f[206:])                   # NORMAL: no fault, hands on or off, so no alert at the release
-
-
-@pytest.mark.parametrize("candidate,fw", OTHER_ANGLE_CARS)
-def test_other_angle_cars_have_no_lockout_hold(candidate, fw):
-  assert angle_car(candidate, fw).CS.override_lockout_hold is None
-
-
-@pytest.mark.parametrize("candidate", [CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR])
-def test_rdx_keeps_the_lockout_hold(candidate):
-  assert rdx(candidate=candidate).CS.override_lockout_hold is not None

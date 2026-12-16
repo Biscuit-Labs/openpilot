@@ -14,7 +14,7 @@ import numpy as np
 
 from opendbc.car import DT_CTRL
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.honda.values import CAR, HondaFlags, STEER_THRESHOLD
+from opendbc.car.honda.values import HondaFlags, STEER_THRESHOLD
 
 STOCK_STEER_THRESHOLD = 1200
 # angle mode's press detector (it only reports: the EPS owns the override law), stock-1200 units, fixed values
@@ -97,32 +97,11 @@ class SteeringPressedHysteresis:
     return self.pressed
 
 
-OVERRIDE_LOCKOUT_RELEASE_S = 0.3
-# The hold is the RDX's. Elsewhere status 4 is a 10-60 ms blip at the end of a long hard press, and holding the fault 0.3 s
-# past the release turned every one into a "Steering Assist Temporarily Unavailable" alert with the driver's hands on the
-# wheel (Civic 12-11; Pilot A070 12-13: a 60 ms blip held the fault 13.3 s, 7.7 s of it with the EPS NORMAL). The RDX
-# shutdown it was added for is the firmware latch hand-back (fixed in the TJB Ramp50 build), so it stays on the RDX only until
-# Ramp50 has more miles. Other angle cars: status 4 is a temporary fault while present, the frames panda blocks anyway.
-OVERRIDE_LOCKOUT_HOLD_CARS = frozenset({CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR})
-
-
-class OverrideLockoutHold:
-  """Angle mode, OVERRIDE_LOCKOUT_HOLD_CARS only. STEER_STATUS NO_TORQUE_ALERT_2 is the EPS's hard-press latch. Upstream ignores it (torque mode: "bump
-  or steering nudge"), so after the NO_TORQUE_ALERT_1 that precedes it the fault cleared and openpilot re-armed the angle
-  loop in the middle of the press (RDX 12-07: the EPS then shut its power stage down, no assist until a key cycle).
-  Hold the steer fault from the first NO_TORQUE_ALERT_2 until the EPS is NORMAL and the driver has let go."""
-  def __init__(self):
-    self.active = False
-    self.clear_s = 0.0
-
-  def update(self, steer_status: str, steering_pressed: bool) -> bool:
-    if steer_status == "NO_TORQUE_ALERT_2":
-      self.active = True
-      self.clear_s = 0.0
-    elif self.active:
-      self.clear_s = self.clear_s + DT_CTRL if steer_status == "NORMAL" and not steering_pressed else 0.0
-      self.active = self.clear_s < OVERRIDE_LOCKOUT_RELEASE_S - 1e-6
-    return self.active
+# No override lockout hold on any angle car. STEER_STATUS 4 (NO_TORQUE_ALERT_2, the EPS hard-press latch) is a temporary fault
+# only while the EPS reports it, the frames panda refuses anyway. Holding it 0.3 s past the release turned the 10-60 ms blip at
+# the end of a long press into a "Steering Assist Temporarily Unavailable" alert with the driver's hands on the wheel (Civic
+# 12-11; Pilot A070 12-13: one 60 ms blip held the fault 13.3 s). The RDX had the hold last, for its 12-07 power-stage
+# shutdown after a hard press; the hold did not prevent that shutdown, and it has no fix yet.
 
 
 def below_min_steer_speed(v_ego: float, min_steer_speed_mph: float) -> bool:

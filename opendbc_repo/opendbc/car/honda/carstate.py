@@ -11,8 +11,8 @@ from opendbc.car.honda.bcan_blinker import TapHold
 from opendbc.car.honda.meps.cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
 from opendbc.car.honda.hondacan import CanBus
-from opendbc.car.honda.meps.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, OVERRIDE_LOCKOUT_HOLD_CARS, \
-  OverrideLockoutHold, SteeringPressedHysteresis, angle_mode_threshold, modified_eps, steering_pressed_threshold
+from opendbc.car.honda.meps.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, SteeringPressedHysteresis, \
+  angle_mode_threshold, modified_eps, steering_pressed_threshold
 from opendbc.car.honda.yaw_rate import get_yaw_rate_calibration
 from opendbc.car.honda.values import CAR, DBC, STEER_THRESHOLD, HondaFlags, CruiseButtons, CruiseSettings, \
                                                  GearShifter, CarControllerParams
@@ -63,7 +63,6 @@ class CarState(CarStateBase):
     # which is confirmed on the modified-EPS fleet but not on every stock car of the same models.
     self.modified_eps = modified_eps(CP)
     self.steering_pressed_hysteresis = SteeringPressedHysteresis()
-    self.override_lockout_hold = OverrideLockoutHold() if CP.carFingerprint in OVERRIDE_LOCKOUT_HOLD_CARS else None
     self.yaw_rate = get_yaw_rate_calibration(CP.carFingerprint) if self.modified_eps else None
 
     self.brake_switch_prev = False
@@ -273,12 +272,9 @@ class CarState(CarStateBase):
       press_start = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_START_TORQUE), self.published_angle_deg)
       press_end = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_END_TORQUE), self.published_angle_deg)
       ret.steeringPressed = self.steering_pressed_hysteresis.update(ret.steeringTorque, press_start, press_end)
-      # NO_TORQUE_ALERT_2 is the EPS's hard-press latch, and panda refuses the angle frame while it is on. RDX: hold the fault
-      # until the EPS is NORMAL and the driver has let go. Other cars: a fault only while the EPS reports it.
-      if self.override_lockout_hold is not None:
-        if self.override_lockout_hold.update(steer_status, ret.steeringPressed):
-          ret.steerFaultTemporary = True
-      elif steer_status == "NO_TORQUE_ALERT_2":
+      # NO_TORQUE_ALERT_2 is the EPS's hard-press latch, and panda refuses the angle frame while it is on: a fault only while
+      # the EPS reports it, on every angle car (modified_eps.py)
+      if steer_status == "NO_TORQUE_ALERT_2":
         ret.steerFaultTemporary = True
     else:
       steer_threshold = STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)

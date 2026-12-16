@@ -171,12 +171,13 @@ static uint16_t honda_angle_profile_of(uint16_t param_raw) {
   return profile;
 }
 
-// the param without the angle bits, for the exact-value checks of every other option. Bit 8 is an angle bit only with the
-// angle bit set (otherwise the Odyssey TWN's 260 / 804 words keep it).
+// the param without the angle bits, for the exact-value checks of every other option. Bits 15:13 and 8 are angle bits
+// only with the angle bit set: without it StarPilot's own words keep them (the radarless cluster's 8202 / 8203 use bit 13,
+// the Odyssey TWN's 260 / 804 use bit 8).
 static uint16_t honda_param_without_angle(uint16_t param_raw) {
-  uint16_t mask = HONDA_PARAM_ANGLE | HONDA_PARAM_ANGLE_PROFILE_MASK;
+  uint16_t mask = 0U;
   if (GET_FLAG(param_raw, HONDA_PARAM_ANGLE)) {
-    mask |= HONDA_PARAM_ANGLE_PROFILE_HI;
+    mask = HONDA_PARAM_ANGLE | HONDA_PARAM_ANGLE_PROFILE_MASK | HONDA_PARAM_ANGLE_PROFILE_HI;
   }
   return param_raw & (uint16_t)~mask;
 }
@@ -670,6 +671,11 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
 
   bool tx = true;
 
+  if ((msg->addr == 0x6CD5554U) || (msg->addr == 0x6CD5557U) || (msg->addr == 0xF31AA54U)) {
+    tx = (GET_LEN(msg) == 8U) && (honda_get_checksum(msg) == ((honda_compute_checksum(msg) + 10U) & 0xFU));
+  }
+
+
   unsigned int bus_pt = honda_get_pt_bus();
   unsigned int bus_buttons = (honda_bosch_radarless) ? 2U : bus_pt;  // the camera controls ACC on radarless Bosch cars
 
@@ -1012,6 +1018,18 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
     {0x30C, 0, 8, .check_relay = true},
   };
 
+#ifdef ALLOW_DEBUG
+  static const CanMsg HONDA_RADARLESS_LONG_CLUSTER_TX_MSGS[] = {
+    {0xE4, 0, 5, .check_relay = true},
+    {0x33D, 0, 8, .check_relay = true},
+    {0x1C8, 0, 8, .check_relay = true},
+    {0x30C, 0, 8, .check_relay = true},
+    {0x6CD5554, 0, 8, .check_relay = true},
+    {0x6CD5557, 0, 8, .check_relay = true},
+    {0xF31AA54, 0, 8, .check_relay = true},
+  };
+#endif
+
   static const CanMsg HONDA_CANFD_TX_MSGS[] = {
     {0xE4, 0, 5, .check_relay = true},
     {0x296, 0, 4, .check_relay = false},
@@ -1116,6 +1134,11 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
   if (honda_bosch_radarless) {
     if (honda_bosch_long) {
       SET_TX_MSGS(HONDA_RADARLESS_LONG_TX_MSGS, ret);
+#ifdef ALLOW_DEBUG
+      if ((param == (8192U | 10U)) || (param == (8192U | 11U))) {
+        SET_TX_MSGS(HONDA_RADARLESS_LONG_CLUSTER_TX_MSGS, ret);
+      }
+#endif
     } else {
       SET_TX_MSGS(HONDA_RADARLESS_TX_MSGS, ret);
     }

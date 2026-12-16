@@ -123,6 +123,8 @@
   "ScreenTimeout",
   "ScreenTimeoutOnroad",
   "SetSpeedAssist",
+  "OnroadScreenOffMinutes",
+  "RetainCameraSaturation",
   "ShowBrakeStatus",
   "ShowCSCStatus",
   "ShowSpeedLimits",

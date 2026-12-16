@@ -133,9 +133,10 @@ def safety_param_bits(profile: AngleProfile) -> int:
 
 
 def angle_param_mask(param: int) -> int:
-  """The angle bits of a Honda safety param (honda.h honda_param_without_angle): the angle bit and bits 15:13, and bit 8
-  only when the angle bit is set."""
-  return _ANGLE_BIT | (7 << ANGLE_PROFILE_SHIFT) | (ANGLE_PROFILE_HI_BIT if param & _ANGLE_BIT else 0)
+  """The angle bits of a Honda safety param (honda.h honda_param_without_angle): with the angle bit set, the angle bit,
+  bits 15:13 and bit 8; without it, none. StarPilot words use bit 13 (cluster 8202/8203) and bit 8 (Odyssey TWN 260/804)
+  on their own, so those bits are a profile only next to the angle bit."""
+  return (_ANGLE_BIT | (7 << ANGLE_PROFILE_SHIFT) | ANGLE_PROFILE_HI_BIT) if param & _ANGLE_BIT else 0
 
 
 def vm_angle_limit(v_ego: float, profile: AngleProfile, accel: float = MAX_LATERAL_ACCEL) -> float:

@@ -280,7 +280,7 @@ class TestEveryProfileCarDecodes(unittest.TestCase):
     for car in CAR_ROWS:
       with self.subTest(car=car):
           _, model, base = base_config(car)
-          self.assertEqual(base & 0xE000, 0)   # bits 15:13 are free in every base word
+          self.assertEqual(base & 0xE000, 0)   # bits 15:13 are free in every profile car's base word
           if CAR_ROWS[car] >= 8:
             self.assertEqual(base & 256, 0)   # bit 8 is profile bit 3 with the angle bit: a row 8..15 car's word leaves it free
           word = base | HondaSafetyFlags.ANGLE | safety_param_bits(ANGLE_PROFILES[car])

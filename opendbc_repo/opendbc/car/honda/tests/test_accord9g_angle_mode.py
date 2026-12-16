@@ -61,11 +61,13 @@ def test_declaration_only_applies_to_cars_that_cannot_be_queried():
   assert not ci.CP.flags & (HondaFlags.EPS_DECLARED | HondaFlags.MEPS_ANGLE_MODE)
 
 
-def test_profile_bit_8_is_an_angle_bit_only_with_the_angle_bit():
+def test_profile_bits_are_angle_bits_only_with_the_angle_bit():
   angle = int(HondaSafetyFlags.ANGLE)
   assert angle_param_mask(4 | angle | 256) == angle | 0xE000 | 256
-  assert angle_param_mask(260) == angle | 0xE000           # the Odyssey TWN word keeps its 256
-  assert 260 & ~angle_param_mask(260) == 260 and 804 & ~angle_param_mask(804) == 804
+  assert angle_param_mask(260) == 0                        # the Odyssey TWN word keeps its 256
+  assert angle_param_mask(8192 | 10) == 0                  # the radarless cluster word keeps its bit 13
+  for word in (260, 804, 8202, 8203):
+    assert word & ~angle_param_mask(word) == word
 
 
 def test_nidec_stock_aol_sees_the_angle_bits_masked():

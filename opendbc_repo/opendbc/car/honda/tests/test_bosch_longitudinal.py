@@ -4,11 +4,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, gen_empty_fingerprint, structs
+from opendbc.can import CANPacker
+from opendbc.car import ACCELERATION_DUE_TO_GRAVITY, Bus, gen_empty_fingerprint, structs
 from opendbc.car.honda import bosch_gas_alpha
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal, bosch_a_harness, qualified
+from opendbc.car.honda.hondacan import CanBus, create_acc_commands
 from opendbc.car.honda.interface import CarInterface
-from opendbc.car.honda.values import CAR, CarControllerParams
+from opendbc.car.honda.values import CAR, DBC, CarControllerParams
 
 
 @pytest.fixture(autouse=True)
@@ -57,9 +59,9 @@ def test_disabled_update_preserves_original_gas_ramp_without_requesting_brakes()
                                          (CAR.ACURA_RDX_3G, 300.0), (CAR.ACURA_RDX_3G_MMR, 300.0)))
 def test_learning_uses_actual_vehicle_rate_and_driver_gas_override(identity, rate):
   controller = owner(identity)
-  cc, cs = inputs(measured=0.5)
-  controller.update(cc, cs, 1.0)
-  assert controller.bosch_gas_factor == pytest.approx(1.0 + 0.5 / rate)
+  cc, cs = inputs(speed=5.0, measured=0.5)  # moving: at standstill the Smooth Launch window would freeze the gas learner
+  force = controller.update(cc, cs, 1.0)[2]  # at 5 m/s the wind term is part of the force the error is scaled by
+  assert controller.bosch_gas_factor == pytest.approx(1.0 + 0.5 / rate * force)
   previous = controller.bosch_gas_factor
   cs.out.gasPressed = True
   controller.update(cc, cs, 1.0)
@@ -171,7 +173,8 @@ def test_civic_gas_after_release_ramps_from_35_instead_of_jumping_to_the_cap():
     gases.append(gas)
   assert gases[0] <= BOSCH_A_RELEASE_GAS_START
   assert all(b >= a - 1e-6 for a, b in zip(gases, gases[1:], strict=False))
-  assert max(b - a for a, b in zip(gases, gases[1:], strict=False)) < 10.0
+  # 1 s ramp; the per-frame step scales with the Civic cap (~9.3 at 750, ~15 at 1200 since 2026-12-13)
+  assert max(b - a for a, b in zip(gases, gases[1:], strict=False)) < 20.0
   free = owner(CAR.HONDA_CIVIC_BOSCH)
   for _ in range(100):
     target = free.update(cc, cs, 0.3)[1]
@@ -356,6 +359,9 @@ def test_launch_tune_off_is_bit_identical_over_two_launches():
   cp = CarInterface.get_params(CAR.HONDA_ACCORD, gen_empty_fingerprint(), [], True, False, False)
   params = CarControllerParams(cp)
   controller = BoschLongitudinal(cp, params)
+  # Smooth Launch is always on and changes the launch gas by design (see test_bosch_launch.py); this test pins the rest of the
+  # path, so the Smooth Launch window is removed here.
+  controller.launch_window = controller.launch_learner = None
   ref = Before(params)
   assert not controller.launch_tune_enabled
   controller._learn_gas_alpha = lambda *args: None  # the reference has no zero-gas offset learner
@@ -485,3 +491,29 @@ def test_set_launch_tune_applies_the_preference():
   civic = owner(CAR.HONDA_CIVIC_BOSCH)
   civic.set_launch_tune(True)
   assert not civic.launch_tune_enabled
+
+
+@pytest.mark.parametrize("identity,hybrid,enabled,active,accel,braking,stopping_counter,assist", (
+  (CAR.HONDA_CIVIC_2022, True, True, True, -2.60, True, 0, True),
+  (CAR.HONDA_CIVIC_2022, True, True, True, -2.74, True, 0, True),
+  (CAR.HONDA_CIVIC_2022, True, True, True, -0.3, True, 50, True),
+  (CAR.HONDA_CIVIC_2022, True, True, True, -0.1, False, 0, False),
+  (CAR.HONDA_CIVIC_2022, True, True, True, 0.4, True, 0, False),
+  (CAR.HONDA_CIVIC_2022, True, True, False, -2.6, True, 201, False),
+  (CAR.HONDA_CIVIC_2022, True, False, True, -2.6, True, 0, False),
+  (CAR.HONDA_CIVIC_2022, False, True, True, -2.6, True, 0, False),
+  (CAR.HONDA_CIVIC_2022, False, True, True, -0.3, True, 201, True),
+  (CAR.ACURA_ADX, False, True, True, -2.6, True, 0, False),
+))
+def test_radarless_civic_hybrid_brake_assist(identity, hybrid, enabled, active, accel, braking, stopping_counter, assist):
+  fingerprint = gen_empty_fingerprint()
+  if hybrid:
+    fingerprint[0][0x184] = 8
+  cp = CarInterface.get_params(identity, fingerprint, [], True, False, False)
+  packer = CANPacker(DBC[identity][Bus.pt])
+  ((address, data, bus),) = create_acc_commands(packer, CanBus(cp), enabled, active, accel, 0, stopping_counter, cp, braking=braking)
+  assert (address, bus, len(data)) == (0x1C8, 0, 8)
+  command = int.from_bytes(data[:2], 'big', signed=True) >> 4
+  assert command * 0.01 == pytest.approx(accel if active else 0)
+  assert bool(data[1] & 4) == enabled
+  assert bool(data[1] & 1) == assist

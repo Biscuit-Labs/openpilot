@@ -166,6 +166,9 @@ class TestHondaCurrentCaller(unittest.TestCase):
         ('IsOffroad', False),
         ('ControlsReady', False),
         ('IsReleaseBranch', False),
+        # the steering learner's ISO jerk ramp legitimately holds the wire at 0 while the request swings sign right after
+        # a recovery; these lifecycles pin the AOL latch and request path, the learner has its own tests
+        ('HondaSteerLearner', False),
       ]:
         saved.put_bool(name, value, block=True)
       for name, value in [('LKASButtonControl', 9), ('MainCruiseButtonControl', 0), ('PauseAOLOnBrake', 0.0)]:

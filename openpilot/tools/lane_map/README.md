@@ -270,7 +270,7 @@ The **Lane Map** page (Driving Controls on the device, its own section in Galaxy
 (`starpilot/lane_map/settings.py`):
 
 - **Shadow Mode** (`LaneMapShadow`): match each drive to the map and log map against model. Never steers.
-- **Show Map Lanes** (`LaneMapOverlay`): draw the map's lines (violet) and edges on the driving view while matched.
+- **Show Map Lanes** (`LaneMapOverlay`): draw the map's lines (amber) and edges (orange) on the driving view while matched.
 - **Fill Gaps** (`LaneMapFillGaps`): Blendful takes the left or right line from the map when the model is unsure of it.
 - **Blend Into Path** (`LaneMapBlend`, **Blend Strength** `LaneMapBlendStrength`, default 30%): the map's lines are mixed
   into the model's for Blendful.

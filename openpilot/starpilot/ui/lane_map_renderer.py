@@ -1,8 +1,8 @@
 """Onroad drawing of the lane map (Lane Map page: Show Map Lanes).
 
-Draws starpilotLaneMapState's lane lines and road edges, in violet so they read apart from the model's white lines
-and red edges, only while lane_map_live calls the match valid. A line's height comes from the model's path, as the
-map has none.
+Draws starpilotLaneMapState's lane lines (amber) and road edges (orange), so they read apart from the model's white
+lines, red edges, green path and cyan Blendful lines, only while lane_map_live calls the match valid. A line's height
+comes from the model's path, as the map has none.
 """
 import time
 
@@ -17,10 +17,10 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.shader_polygon import draw_polygon
 
 SERVICE = 'starpilotLaneMapState'
-LINE_COLOR = (190, 120, 255)
-EDGE_COLOR = (150, 80, 220)
-LINE_HALF_WIDTH = 0.05   # m
-EDGE_HALF_WIDTH = 0.08
+LINE_COLOR = (255, 196, 0)    # amber: bright on grey asphalt, day and night
+EDGE_COLOR = (255, 110, 0)    # orange
+LINE_HALF_WIDTH = 0.08   # m
+EDGE_HALF_WIDTH = 0.12
 SETTINGS_S = 1.0
 
 
@@ -73,7 +73,7 @@ class LaneMapRenderer:
     if self._alpha.x < 0.02:
       return
     offset = (rect.x, rect.y) if self._rect_relative else (0.0, 0.0)
-    for polys, rgb, a in ((self._edges, EDGE_COLOR, 0.6), (self._lines, LINE_COLOR, 0.85)):
+    for polys, rgb, a in ((self._edges, EDGE_COLOR, 0.85), (self._lines, LINE_COLOR, 1.0)):
       color = rl.Color(*rgb, int(255 * a * self._alpha.x))
       for poly in polys:
         draw_polygon(rect, poly + offset if self._rect_relative else poly, color)

@@ -180,10 +180,12 @@ class BoschABrakeEdge:
     self.limited = False  # read-only: the last limit_gas call lowered the gas (the launch learner reads it)
 
   def update(self, gas_pedal_force: float, stopping: bool, long_active: bool, coast_force: float | None = None,
-             wind_force: float = 0.0, hill_brake: float = 0.0) -> bool:
+             wind_force: float = 0.0, hill_brake: float = 0.0, accel: float = 0.0) -> bool:
     """coast_force None = the thresholds as they always were. Given, the on and release thresholds move down to it, and the
     brake-on floor applies. wind_force and hill_brake are the terms this tick added to gas_pedal_force: the floor is a request,
-    so it adds the wind term and a positive hill term (a downhill, negative hill term never delays the brake)."""
+    so it adds the wind term and a positive hill term (a downhill, negative hill term never delays the brake).
+    accel is the planner request: while it asks for gas (> 0) the brake never comes on or stays on past the hold, so a downhill
+    hill term alone cannot push the force under the brake threshold (ports bob-unify-car 336bf04370)."""
     brake_on = BOSCH_A_BRAKE_FORCE_ON
     brake_release = BOSCH_BRAKE_FORCE_RELEASE
     if coast_force is not None:
@@ -203,9 +205,9 @@ class BoschABrakeEdge:
       self.braking = True
     elif self.braking:
       held = self.hold_s < BOSCH_A_BRAKE_MIN_HOLD_S and gas_pedal_force <= BOSCH_A_BRAKE_HOLD_ESCAPE
-      self.braking = held or gas_pedal_force <= brake_release
+      self.braking = held or (accel <= 0.0 and gas_pedal_force <= brake_release)
     else:
-      self.braking = gas_pedal_force < brake_on
+      self.braking = accel <= 0.0 and gas_pedal_force < brake_on
     if self.braking:
       self.hold_s = self.hold_s + self.dt if was_braking else 0.0
       self.release_s = math.inf
@@ -598,7 +600,7 @@ class BoschLongitudinal:
     if not (self.coast_enabled and self._coast_band_ready()):
       if self.coast_in or self.coast_active or self.soft_start_s or self.coast_guard_hold_s:
         self._clear_coast_band()
-      braking = self.brake_edge.update(gas_pedal_force, stopping, long_active)
+      braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, accel=self.accel)
       self.gas = self.brake_edge.limit_gas(self.gas)
       return braking
     coast_force = None
@@ -606,7 +608,7 @@ class BoschLongitudinal:
     if coast_decel is not None:  # None = this car's learner is not trusted or not plausible: coast is off (no table fallback)
       wind_factor = self.civic_learner.windfactor if self.civic_learner is not None else self.bosch_wind_factor
       coast_force = get_honda_bosch_coast_force(v_ego, wind_factor, coast_decel)
-    braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, coast_force, wind_force, hill_brake)
+    braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, coast_force, wind_force, hill_brake, self.accel)
     self.gas = self.brake_edge.limit_gas(self.gas)
     was_coasting = self.coast_active
     self._update_coast(gas_pedal_force, stopping, long_active, v_ego, driver_pedal, braking, coast_force)

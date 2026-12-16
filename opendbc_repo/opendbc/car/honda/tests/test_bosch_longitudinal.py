@@ -490,3 +490,19 @@ def test_set_launch_tune_applies_the_preference():
   civic = owner(CAR.HONDA_CIVIC_BOSCH)
   civic.set_launch_tune(True)
   assert not civic.launch_tune_enabled
+
+
+def test_brake_edge_needs_a_slowing_request():
+  """Downhill: a gas request (accel > 0) plus a negative hill term can put the force under the on threshold; no brake then.
+  Ported from bob-unify-car 336bf04370."""
+  from opendbc.car.honda.bosch_longitudinal import BoschABrakeEdge, BOSCH_A_BRAKE_FORCE_ON, BOSCH_A_BRAKE_MIN_HOLD_S
+  edge = BoschABrakeEdge(0.02)
+  low = BOSCH_A_BRAKE_FORCE_ON - 0.5
+  assert not edge.update(low, False, True, accel=0.05)
+  assert edge.update(low, False, True, accel=0.0)
+  # past the minimum hold, a gas request releases even with the force still low
+  for _ in range(int(BOSCH_A_BRAKE_MIN_HOLD_S / 0.02) + 2):
+    edge.update(low, False, True, accel=-0.1)
+  assert not edge.update(low, False, True, accel=0.05)
+  # stopping always brakes
+  assert edge.update(low, True, True, accel=0.05)

@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from opendbc.car.honda.values import HondaSafetyFlags, CAR as HONDA_CAR
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, ANGLE_PROFILE_SHIFT, safety_param_bits, vm_angle_limit
+from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES, ANGLE_PROFILE_SHIFT, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.meps import tva_angle
 from opendbc.safety.tests.libsafety import libsafety_py
 import opendbc.safety.tests.common as common
@@ -633,11 +633,11 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
       self.assertFalse(self._tx(self._v3_msg(self._lim(20.) + 10, b2)))       # over the 3.6 m/s^2 angle
 
   def _alim(self, v_ms):
-    from opendbc.car.honda import honda_meps_angle_mode as cam
+    from opendbc.car.honda.meps import angle_mode as cam
     return cam.angle_limit(v_ms, self.PROFILE)
 
   def _sender(self):
-    from opendbc.car.honda import honda_meps_angle_mode as cam
+    from opendbc.car.honda.meps import angle_mode as cam
     return cam.AngleModeSender(self.PROFILE)
 
   def _lim(self, v_ms):
@@ -773,7 +773,7 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
 
   def test_sender_at_its_clamp_passes(self):
     # openpilot's own sender asked for more than its clamp, with the wheel at the last target: panda must pass every frame
-    from opendbc.car.honda import honda_meps_angle_mode as cam
+    from opendbc.car.honda.meps import angle_mode as cam
     for v in (3., 10., 15., 20., 30., 40.):
       for sign in (1., -1.):
         self._start(0, v)
@@ -790,7 +790,7 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
   def test_sender_through_an_override_passes(self):
     # build 0x15 never yields: the sender keeps sending DRIVE with the plan as the target while the driver turns the wheel away
     # at 350 deg/s, holds it there (past panda's 3.6 m/s^2 angle too) and unwinds after the release; panda passes every frame
-    from opendbc.car.honda import honda_meps_angle_mode as cam
+    from opendbc.car.honda.meps import angle_mode as cam
     for v in (2.2, 10., 20.):
       self._start(0, v)
       sender, wheel, plan = self._sender(), 0., 0.5 * self._alim(v)

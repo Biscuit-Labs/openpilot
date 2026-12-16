@@ -7,12 +7,12 @@ from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL, rate_limit, make_tester_present_msg, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import hondacan
-from opendbc.car.honda.angle_profiles import angle_profile
-from opendbc.car.honda.honda_meps_angle_mode import ENGAGE_FADE_S, RAW_PER_DEG, AngleModeSender, angle_mode
+from opendbc.car.honda.meps.angle_profiles import angle_profile
+from opendbc.car.honda.meps.angle_mode import ENGAGE_FADE_S, RAW_PER_DEG, AngleModeSender, angle_mode
 from opendbc.car.honda.meps import protocol as meps_protocol
 from opendbc.car.honda.accord_mvl_stock import AccordMvlStock, qualified as mvl_stock_qualified
 from opendbc.car.honda.bcan_blinker import BcanBlinker
-from opendbc.car.honda.modified_eps import below_min_steer_speed, current_settings
+from opendbc.car.honda.meps.modified_eps import below_min_steer_speed, current_settings
 from opendbc.car.honda.nidec_interceptor import NidecInterceptor, create_command, qualified as interceptor_qualified
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal, qualified as bosch_long_qualified
 from opendbc.car.honda import pcm_acc

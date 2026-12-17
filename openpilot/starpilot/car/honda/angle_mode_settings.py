@@ -11,9 +11,14 @@ the setting says.
 An EPS that cannot be queried (the 9th-gen Accord's T2F EPS, no CAN diagnostics) has no firmware version to read: the
 owner declares the angle image with HondaAccordT2FAngleEps (default off), and the 0x6A4 build interlock still decides
 whether anything steers.
+
+A 2018-22 Accord without comma power gives no EPS firmware answer (EPS_FW_UNREAD, a steer fault): HondaAccordForceAngleMode
+(Force angle-based steering mode, default off, a temporary test aid) takes it as the ATM Apollo angle image, with angle mode on
+only. Unreadable setting -> off.
 """
 from opendbc.car import structs
-from opendbc.car.honda.meps.angle_mode import ANGLE_MODE_PARAM, DECLARED_EPS_PARAM, apply_angle_mode, declare_angle_eps
+from opendbc.car.honda.meps.angle_mode import (ANGLE_MODE_PARAM, DECLARED_EPS_PARAM, FORCE_ANGLE_TEST_PARAM, apply_angle_mode,
+                                               declare_angle_eps, force_angle_test)
 from opendbc.car.honda.values import insight_gas_offset_eligible
 
 DEFAULT = True
@@ -31,6 +36,13 @@ def declared(params) -> bool:
   try:
     return bool(params.get(DECLARED_EPS_PARAM, return_default=True))
   except Exception:   # unknown key (params library not rebuilt), unreadable file: not declared (default off)
+    return False
+
+
+def forced(params) -> bool:
+  try:
+    return bool(params.get(FORCE_ANGLE_TEST_PARAM, return_default=True))
+  except Exception:   # unknown key (params library not rebuilt), unreadable file: not forced (default off)
     return False
 
 
@@ -59,7 +71,8 @@ def reset_insight_gas_offset_learners(cp, params, requested: bool):
 
 
 def prepare(cp, params):
-  cp = apply_angle_mode(declare_angle_eps(cp, declared(params)), requested(params))
+  angle = requested(params)
+  cp = apply_angle_mode(force_angle_test(declare_angle_eps(cp, declared(params)), forced(params), angle), angle)
   # The key is read only for an eligible Insight; every other car never touches it.
   request = insight_gas_offset_requested(params) if insight_gas_offset_eligible(cp) else False
   reset_insight_gas_offset_learners(cp, params, request)

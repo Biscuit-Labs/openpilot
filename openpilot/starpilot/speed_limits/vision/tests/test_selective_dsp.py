@@ -3,7 +3,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
+import pytest
 
+from openpilot.starpilot.speed_limits.vision import dsp_signs
 from openpilot.starpilot.speed_limits.vision.dsp_signs import AcceleratedSignCore, SelectiveSignals, Startup
 from openpilot.starpilot.speed_limits.vision.model import Detection, DetectorProposal
 from openpilot.starpilot.speed_limits.vision.traffic_signs import TrafficSignModelCore
@@ -96,3 +98,18 @@ def test_startup_retirement_closes_worker_created_after_exit():
   startup.future.set_result(worker)
   worker.close.assert_called_once()
   startup._executor.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
+
+
+@pytest.mark.parametrize('model,expected', [
+  ('comma tici', True), ('comma tizi', True), ('comma mici', True), ('comma tici2', False), ('unknown', False),
+])
+def test_supported_devices(model, expected, monkeypatch):
+  files = {'/VERSION': '20.8.3\n', '/sys/firmware/devicetree/base/model': model + '\x00'}
+
+  def fake(p):
+    return SimpleNamespace(is_file=lambda: p == '/AGNOS', read_text=lambda: files[p])
+
+  monkeypatch.delenv('STARPILOT_SIGNS_DSP', raising=False)
+  with patch.object(dsp_signs, 'Path', side_effect=fake):
+    assert dsp_signs.supported(False) is expected
+    assert not dsp_signs.supported(True)

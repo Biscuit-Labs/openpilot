@@ -470,6 +470,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // Honda angle mode (opendbc/car/honda/meps/angle_mode.py, modified_eps.py)
     {"HondaEpsAngleRateLimit", {PERSISTENT, INT, "170"}},  // deg/s ceiling on desired wheel-angle slew (EPS slew ~170); 0 disables
     {"HondaMepsAngleMode", {PERSISTENT, BOOL, "1"}},  // modified-EPS angle mode (EPS build 0x15): steer by angle; read at car start. Was HondaClarityAngleMode (migrated once, honda_eps_settings)
+    {"HondaAccordForceAngleMode", {PERSISTENT, BOOL, "0"}},  // 2018-22 Accord, EPS firmware unread (no comma power): assume the ATM Apollo angle image; temporary test aid
     {"HondaAccordT2FAngleEps", {PERSISTENT, BOOL, "0"}},  // 9th-gen Accord: the T2F EPS runs the angle image (39990+T2F+L310); declared, the EPS has no CAN diagnostics
     {"HondaAngleLookaheadMs", {PERSISTENT, INT, "0"}},  // Steering Prediction Time (nrdr 25f309ef): Honda angle mode, absolute lateral horizon 5-400 ms step 5 for a timed action head; 0 = previous timing; read at modeld start (offroad). Was NrdrClarityAngleLookaheadMs (migrated once, honda_eps_settings)
     {"DisableSeatbeltCheck", {PERSISTENT, BOOL, "0"}},  // Night Star: card clears seatbeltUnlatched

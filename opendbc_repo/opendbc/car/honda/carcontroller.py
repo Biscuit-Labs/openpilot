@@ -383,6 +383,7 @@ class CarController(CarControllerBase):
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent
       CS.eps_cal_status.note_angle_request(sent, self.apply_angle_raw / RAW_PER_DEG)
+    CS.steer_control_active = bool(lkas_active)   # read by the steer-threshold learner (carstate)
     can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, lkas_active, self.tja_control,
                                                       angle_arm=self.params.ANGLE_ARM if self.angle_mode else None,
                                                       v3_byte2=v3_byte2))
@@ -517,10 +518,15 @@ class CarController(CarControllerBase):
       # outline lanes while openpilot is engaged, at any speed; fill them only while it steers above the minimum
       # steer speed. The car cannot see an AOL pause, so a paused AOL with openpilot off shows no lanes.
       engaged = CS.out.cruiseState.available and (CC.enabled or CC.latActive)
+      # hollow lanes while the learned wire bound (lat_model.wire_limit) is what holds the torque, only on the stock-torque
+      # path with the steer learner attached; angle mode, the angle sender, MEPS and learner off never set it
+      # (ported from mvl-boston/opendbc c950f161; int() mirrors apply_torque's truncation)
+      steer_maxed = (self.lat_model is not None and not self.angle_mode and self.angle_sender is None and
+                     abs(apply_torque) >= int(self.steer_limit * self.params.STEER_MAX))
       can_sends.extend(hondacan.create_lkas_hud(self.packer, self.CAN.lkas, self.CP, hud_control, CC.latActive,
                                                 steering_available, alert_steer_required, CS.lkas_hud,
-                                                lanes_active=CC.latActive and not overridden and steering_available,
-                                                lanes_outline=engaged))
+                                                lanes_active=CC.latActive and not overridden and steering_available and not steer_maxed,
+                                                lanes_outline=engaged, steer_maxed=steer_maxed))
 
       if self.CP.openpilotLongitudinalControl:
         # TODO: combining with create_acc_hud block above will change message order and will need replay logs regenerated

@@ -69,7 +69,7 @@ DESCRIPTIONS = {
   'LaneCenteringE2EAuthority': 'Lets a confident driving-model path reduce lane-centering correction when the model path differs from the lane center.',
   'LaneCenteringStrength': 'Sets the strength of lane-centering correction. 100% is normal; higher values strengthen it.',
   'Blendful': ('Adds a gentle nudge toward lane center on top of the driving model steering, stronger when lane lines are clear. ' +
-               'Yields around obstacles. Not available with the Default model, and turns Lane Centering off.'),
+               'Yields around obstacles. Turns Lane Centering off.'),
   'PauseLateralSpeed': 'Pauses steering assistance below this speed. Zero disables the speed-based pause.',
   'PauseLateralOnSignal': 'Limits the low-speed steering pause to times when a turn signal is on.',
   'LateralResumeDelay': 'Waits before resuming steering after signaling ends, if speed fell below half the steering-pause threshold.',
@@ -578,6 +578,10 @@ def description(row):
   if row.key == 'GMLongitudinalTune':
     suffix = 'ACC Tune refreshes during the drive.'
   warning = row.reason.strip().removeprefix('Saved for this vehicle. ')
+  if 'With ICBM:' in warning:
+    warning = warning[warning.index('With ICBM:'):]
+    suffix = (suffix + ' ' + warning).strip()
+    return ' '.join(value for value in (base, suffix) if value)
   related = any(word in warning.lower() for word in
     ('temporarily ignored', 'temporarily ignores', 'stock power policy applies', 'fixed torque conversion', 'inactive while', 'custom display is off',
      'require', 'needs', 'uses its vehicle tune', 'unavailable', 'paused', 'starpilot planner'))

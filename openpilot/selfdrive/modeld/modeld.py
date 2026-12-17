@@ -51,7 +51,7 @@ from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePo
 from openpilot.starpilot.lateral.auto_lane_change import (
   ClockEpochGuard, auto_evidence, auto_trigger_engaged, paired_clocks_ns, session_policy, steering_capable,
 )
-from openpilot.starpilot.lateral.blendful import Blendful, custom_model_driving
+from openpilot.starpilot.lateral.blendful import Blendful, blendful_model_driving
 from openpilot.starpilot.lateral.blendful_feedback import feedback_message
 from openpilot.starpilot.lateral.lane_change_status_wire import (
   Direction as StatusDirection, LaneChangeStatus, Phase as StatusPhase, encode_optional as encode_lane_status,
@@ -599,10 +599,11 @@ def main(demo=False):
   catalog_timing = CatalogInferenceTiming()
 
   # Blendful lateral policy (sunnypilot PR #2073): a curvature correction blended on top of the model's own
-  # steering. Mutual exclusion with starpilot Lane Centering: enabled only for a custom (non-default) model
-  # while the Blendful param is on and the LaneCentering param is off (Lane Centering wins when both are on). That
-  # runtime state is published as starpilotBlendfulState.enabled; the lane centering host refuses only while it is
-  # true, so the two never apply at the same time and a Blendful toggle that is not running never blocks Lane Centering.
+  # steering. Mutual exclusion with starpilot Lane Centering: enabled for any picker model (Scarab included) or the
+  # handed-over Jetson model while the Blendful param is on and the LaneCentering param is off (Lane Centering wins
+  # when both are on). That runtime state is published as starpilotBlendfulState.enabled; the lane centering host
+  # refuses only while it is true, so the two never apply at the same time and a Blendful toggle that is not running
+  # never blocks Lane Centering.
   blendful = Blendful()
   blendful_enabled = False
   params_ticks = 0
@@ -654,8 +655,8 @@ def main(demo=False):
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
     if params_ticks % 60 == 0:
-      custom_model = custom_model_driving(model, jetlink_model, (DEFAULT_SMALL, BUNDLED_CURRENT))
-      blendful_enabled = params.get_bool("Blendful") and not params.get_bool("LaneCentering") and custom_model
+      blendful_model = blendful_model_driving(model, jetlink_model)
+      blendful_enabled = params.get_bool("Blendful") and not params.get_bool("LaneCentering") and blendful_model
     params_ticks += 1
     lateral_delay = sm["lateralDelay"].lateralDelay
     subaru_tau = subaru_smooth_seconds(v_ego, subaru_smoothing)

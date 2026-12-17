@@ -253,7 +253,8 @@ def test_deferred_tick_cannot_grant_conditional_mode_after_original_axis_expiry(
     drive.conditional_replay = drive.conditional_car_state_valid = drive.initialized = drive.enabled = drive.aol_replay = True
     drive.conditional_settings, drive.conditional_consumer = case.owner, case.consumer
     drive.aol_axis_decision = SimpleNamespace(longitudinal_active=True, lateral_active=False)
-    drive.CP = SimpleNamespace(openpilotLongitudinalControl=True, passive=False)
+    drive.CP = drive.long_cp = SimpleNamespace(openpilotLongitudinalControl=True, passive=False)
+    drive.icbm_long = False
     drive.sm = sm
     drive.aol_car_state_log_ns = produced - 2_000_000
     with mock.patch.object(owner, 'paired_clocks_ns', return_value=(now, BOOT + now - MONO, 1000)):

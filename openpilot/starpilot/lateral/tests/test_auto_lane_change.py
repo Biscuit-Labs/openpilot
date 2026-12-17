@@ -201,7 +201,8 @@ class TestAutoLaneChange(unittest.TestCase):
     sm = submaster(now)
     sm.values["carControl"].latActive = False
     self.assertEqual(auto_evidence_status(sm, frame, -1, 4.0, **kw), (False, False))
-    self.assertEqual(auto_evidence_status(submaster(now), frame, -1, 4.0, **{**kw, "model_valid": False}), (False, False))
+    self.assertEqual(auto_evidence_status(submaster(now), frame, -1, 4.0, now_mono_ns=now, now_boot_ns=boot, model_valid=False,
+                                          vehicle_capable=True), (False, False))
     stale = submaster(now)
     stale.logMonoTime["carState"] = now - 800_000_000
     self.assertEqual(auto_evidence_status(stale, frame, -1, 4.0, **kw), (False, False))

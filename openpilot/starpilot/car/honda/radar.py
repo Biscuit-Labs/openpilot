@@ -343,13 +343,13 @@ XCP_R3_CAP_OFF = True        # R3: during hold/ramp publish min(hold/ramp value,
 XCP_LEAD_TWEAKS = True              # master switch for the lead tweaks inside the armed policy
 XCP_LOW_SIDE_MAX_DV_MPS = 6.0       # T1: a radar target reading LOWER than the list point passes both speed gates up to this far below
                                     #     (lead braking shown 1.05 s / 1.25 s earlier, 2026-12-11 fd t=864 / fe t=842; 10 m/s broke fd t=1743)
-XCP_LOW_SIDE_MODEL_MAX_DV_MPS = 10.0  # T1b: ... up to this far below when the model lead witnesses the camera lag (0 = off). Replay 2026-12-17, owner
-                                    #     route 0000018b seg 21: camera vRel lagged a -3.5..-4 m/s2 lead by 4-8 m/s for 1.5-2 s, XCP and the model lead agreed
+XCP_LOW_SIDE_MODEL_MAX_DV_MPS = 10.0  # T1b: ... up to this far below when the model lead witnesses the camera lag (0 = off). Replay 2026-12-17:
+                                    #     camera vRel lagged a -3.5..-4 m/s2 lead by 4-8 m/s for 1.5-2 s, XCP and the model lead agreed
 XCP_LOW_SIDE_MODEL_MARGIN_MPS = 1.0   # T1b: the model lead must read at least this much more closing than the camera point
 XCP_LOW_SIDE_MODEL_XCP_TOL_MPS = 3.5  # T1b: ... and XCP may not read more closing than the model lead by more than this
 XCP_LOW_SIDE_MODEL_D_FRAC = 0.2       # T1b: model lead range (x - RADAR_TO_CAMERA) within max(10 m, this * range) of the XCP target range
 XCP_EB1_KEEP_NEARER = True          # EB1: the vision-nearer release does not apply while XCP is no farther than the camera point (it only ever
-                                    #     dropped a MORE closing source there; owner route 0000018b seg 21 lost its pairing 5.4 s before the bookmark)
+                                    #     dropped a MORE closing source there; a replayed hard-braking lead lost its pairing 5.4 s before the bookmark)
 XCP_LOW_SIDE_MAX_D_M = 70.0         # T1: ... only for list points at or inside this range (slowdowns the list never confirmed: 10 -> 3 episodes)
 XCP_LEAD_SPEED_FLOOR = True         # T2: a paired lead's ground speed is not published below min(0, measured list ground speed)
                                     #     (negative lead speed at the end of stops: 6 of 6 events on 2026-12-11 down to <= 0.6 s below -0.5 m/s)

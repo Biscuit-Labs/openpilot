@@ -1670,7 +1670,7 @@ def test_t1_low_side_gate_accepts_5_lower_inside_70_m_only(monkeypatch):
 
 def test_t1b_model_witnessed_low_side_gate_accepts_up_to_10_lower_only_with_model_agreement(monkeypatch):
   monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)
-  # owner route 0000018b seg 21: the camera vRel lagged a hard-braking lead by 4-8 m/s, XCP and the model lead agreed
+  # replayed hard-braking lead: the camera vRel lagged a hard-braking lead by 4-8 m/s, XCP and the model lead agreed
   t0 = 760_000_000_000
 
   def q(d=60.0, v_list=-1.0, x=61.0, vx=-8.5, model=((58.0, -8.0),), **kw):
@@ -1711,7 +1711,7 @@ def test_t1b_end_to_end_pairs_with_model_lead_and_not_without(monkeypatch):
 
 
 def test_eb1_vision_nearer_release_does_not_drop_an_xcp_target_nearer_than_the_camera_point(monkeypatch):
-  # owner route 0000018b seg 21 t=-5.36: XCP 63.2 m, camera point 66.2 m, model range 54.9 m: the vision-nearer rule released the
+  # replayed hard-braking lead, t=-5.36: XCP 63.2 m, camera point 66.2 m, model range 54.9 m: the vision-nearer rule released the
   # target (which then stayed refused) and the lead published the lagging camera value
   cond = radar_mod._xcp_near_release_cond
   assert cond(63.2, 66.2, [54.9]) is False

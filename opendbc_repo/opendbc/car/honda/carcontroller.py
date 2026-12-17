@@ -383,6 +383,7 @@ class CarController(CarControllerBase):
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent
       CS.eps_cal_status.note_angle_request(sent, self.apply_angle_raw / RAW_PER_DEG)
+    CS.steer_control_active = bool(lkas_active)   # read by the steer-threshold learner (carstate)
     can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, lkas_active, self.tja_control,
                                                       angle_arm=self.params.ANGLE_ARM if self.angle_mode else None,
                                                       v3_byte2=v3_byte2))

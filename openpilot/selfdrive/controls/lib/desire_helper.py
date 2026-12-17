@@ -14,6 +14,8 @@ LANE_CHANGE_START_TIME = 0.5
 # increasingly sees the lane beyond the target lane, so a lit blindspot past 3.0 s is ignored.
 LANE_CHANGE_ABORT_WINDOW_S = 3.0
 ABORT_ALERT_S = 3.0
+# Model frames (DT_MDL, 20 Hz) a too-narrow adjacent lane may pause the auto delay before it restarts: about 0.3 s.
+AUTO_WIDTH_PAUSE_FRAMES = 15
 
 class DesireHelper:
   def __init__(self, policy: LaneChangePolicy | None = None, nudge_torque: float | None = None):
@@ -28,6 +30,7 @@ class DesireHelper:
     self.lane_change_performed = False
     self.desire = log.Desire.none
     self.pre_lane_change_timer = 0.0
+    self.auto_width_pause_frames = 0
     self.auto_signal_blocked = False
     self.last_signal_direction = LaneChangeDirection.none
     self.auto_status = "manualRequired"
@@ -37,6 +40,10 @@ class DesireHelper:
   @property
   def aborted_alert_active(self):
     return self.abort_alert_timer > 0.0
+
+  def _reset_pre_timer(self):
+    self.pre_lane_change_timer = 0.0
+    self.auto_width_pause_frames = 0
 
   @staticmethod
   def get_lane_change_direction(CS):
@@ -52,7 +59,8 @@ class DesireHelper:
             (self.lane_change_state == LaneChangeState.preLaneChange or
              (self.lane_change_state == LaneChangeState.off and not self.prev_one_blinker)))
 
-  def update(self, carstate, lateral_active, lane_change_prob, *, auto_evidence=False, engaged=False, navigation_turn=False, route_turn=False):
+  def update(self, carstate, lateral_active, lane_change_prob, *, auto_evidence=False, lane_too_narrow=False, engaged=False,
+             navigation_turn=False, route_turn=False):
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     self.abort_alert_timer = max(0.0, self.abort_alert_timer - DT_MDL)
@@ -73,18 +81,18 @@ class DesireHelper:
       self.lane_change_state = LaneChangeState.off
       self.lane_change_direction = LaneChangeDirection.none
       self.lane_change_timer = 0.0
-      self.pre_lane_change_timer = 0.0
+      self._reset_pre_timer()
     else:
       if navigation_turn and not route_turn and self.lane_change_state == LaneChangeState.preLaneChange:
         self.lane_change_state = LaneChangeState.off
         self.lane_change_direction = LaneChangeDirection.none
-        self.pre_lane_change_timer = 0.0
+        self._reset_pre_timer()
       if (self.lane_change_state == LaneChangeState.off and one_blinker and not self.prev_one_blinker and
           not below_lane_change_speed and (route_turn or not navigation_turn) and not self.abort_latched and
           not (self.policy.one_per_signal and self.lane_change_performed)):
         self.lane_change_state = LaneChangeState.preLaneChange
         self.lane_change_timer = 0.0
-        self.pre_lane_change_timer = 0.0
+        self._reset_pre_timer()
         # A new signal ends an earlier abort's alert, so this attempt gets its own blocked or waiting status
         self.abort_alert_timer = 0.0
         # Initialize lane change direction to prevent UI alert flicker
@@ -101,27 +109,38 @@ class DesireHelper:
 
         blindspot_detected = ((carstate.leftBlindspot and self.lane_change_direction == LaneChangeDirection.left) or
                               (carstate.rightBlindspot and self.lane_change_direction == LaneChangeDirection.right))
-        if not (self.policy.auto_lane_change and engaged and auto_evidence and not blindspot_detected and
-                not self.auto_signal_blocked):
-          self.pre_lane_change_timer = 0.0
-        else:
+        # Blindspot, signal block, disengage and any non-width evidence loss reset the delay at once. A lane that is only
+        # too narrow this frame pauses it (no increment, no reset) for AUTO_WIDTH_PAUSE_FRAMES, then resets.
+        auto_gates = self.policy.auto_lane_change and engaged and not blindspot_detected and not self.auto_signal_blocked
+        width_paused = False
+        if not (auto_gates and (auto_evidence or lane_too_narrow)):
+          self._reset_pre_timer()
+        elif auto_evidence:
           self.pre_lane_change_timer += DT_MDL
+          self.auto_width_pause_frames = 0
+        else:
+          self.auto_width_pause_frames += 1
+          if self.auto_width_pause_frames > AUTO_WIDTH_PAUSE_FRAMES:
+            self._reset_pre_timer()
+          else:
+            width_paused = self.pre_lane_change_timer > 0.0
         auto_ready = (self.policy.auto_lane_change and engaged and auto_evidence and not self.auto_signal_blocked and
                       self.pre_lane_change_timer >= self.policy.auto_delay_s)
         if blindspot_detected:
           self.auto_status = "blindspotBlocked"
         elif self.policy.auto_lane_change and engaged:
-          self.auto_status = "waitingForDelay" if auto_evidence and not self.auto_signal_blocked else "laneUnavailable"
+          self.auto_status = ("waitingForDelay" if (auto_evidence or width_paused) and not self.auto_signal_blocked
+                              else "laneUnavailable")
 
         if not one_blinker or below_lane_change_speed:
           self.lane_change_state = LaneChangeState.off
           self.lane_change_direction = LaneChangeDirection.none
           self.lane_change_timer = 0.0
-          self.pre_lane_change_timer = 0.0
+          self._reset_pre_timer()
         elif (torque_applied or auto_ready) and not blindspot_detected and not (self.policy.one_per_signal and self.lane_change_performed):
           self.lane_change_state = LaneChangeState.laneChangeStarting
           self.lane_change_timer = 0.0
-          self.pre_lane_change_timer = 0.0
+          self._reset_pre_timer()
           self.abort_alert_timer = 0.0
           if self.policy.one_per_signal:
             self.lane_change_performed = True
@@ -139,7 +158,7 @@ class DesireHelper:
           self.lane_change_state = LaneChangeState.off
           self.lane_change_direction = LaneChangeDirection.none
           self.lane_change_timer = 0.0
-          self.pre_lane_change_timer = 0.0
+          self._reset_pre_timer()
           self.lane_change_performed = True
           self.abort_latched = True
           self.abort_alert_timer = ABORT_ALERT_S

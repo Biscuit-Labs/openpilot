@@ -40,7 +40,8 @@ def get_coast_accel(pitch):
   return np.sin(pitch) * -5.65 - 0.3  # fitted from data using xx/projects/allow_throttle/compute_coast_accel.py
 
 def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, accel_coast, allow_throttle, *,
-                     predicted_speed: float | None = None, jerk_limit=True):  # BOSCH-A: jerk_limit=False only for the engage init (hook 3/3)
+                     predicted_speed: float | None = None, jerk_limit=True, a_min=A_CRUISE_MIN):
+  # BOSCH-A: jerk_limit=False only for the engage init (hook 3/3)
   max_accel = ACCEL_MAX if e2e else get_max_accel(v_ego)
 
   if not e2e:
@@ -53,7 +54,7 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
       coast_limit = np.interp(v_ego, [MIN_ALLOW_THROTTLE_SPEED, MIN_ALLOW_THROTTLE_SPEED*2], [max_accel, clipped_accel_coast])
       max_accel = min(max_accel, coast_limit)
 
-  target_accel = np.clip(v_cruise - (v_ego if predicted_speed is None else predicted_speed), A_CRUISE_MIN, max_accel)
+  target_accel = np.clip(v_cruise - (v_ego if predicted_speed is None else predicted_speed), a_min, max_accel)
   if not jerk_limit:
     return float(target_accel)
   j_cruise = np.interp(v_ego, A_CRUISE_MAX_BP, J_CRUISE_VALS)
@@ -117,7 +118,7 @@ class LongitudinalPlanner:
     self.a_desired_trajectory = np.zeros(CONTROL_N)
     self.j_desired_trajectory = np.zeros(CONTROL_N)
 
-  def update(self, sm, *, cruise_ceiling=None, stop_plan=None, stop_room=None):
+  def update(self, sm, *, cruise_ceiling=None, stop_plan=None, stop_room=None, now_ns: int | None = None, wheel_coast=None):
     if len(sm['carControl'].orientationNED) == 3:
       accel_coast = get_coast_accel(sm['carControl'].orientationNED[1])
     else:
@@ -153,6 +154,26 @@ class LongitudinalPlanner:
     throttle_probs = sm['modelV2'].meta.disengagePredictions.gasPressProbs
     throttle_prob = throttle_probs[1] if len(throttle_probs) > 1 else 1.0
     self.allow_throttle = throttle_prob > ALLOW_THROTTLE_THRESHOLD or v_ego <= MIN_ALLOW_THROTTLE_SPEED
+
+    a_cruise_min = A_CRUISE_MIN
+    # ---- WHEEL COAST PORT (wheel_coast_port.py): wheel_coast is None unless the port is on, and then nothing below runs. The same
+    # CoastPlan the StarPilot planner takes: a speed ceiling lowers v_cruise, force_decel zeroes it, brake_floor sets the cruise
+    # acceleration floor (forceDecel's deeper floor still wins; here that is the stock A_CRUISE_MIN). ----
+    if wheel_coast is not None:
+      owner, wheel_params = wheel_coast
+      pulse_lead = any(lead.present and (v_ego - lead.vLead > 0.5 or lead.aLeadK < -0.4 or lead.dRel < max(18.0, 2.0 * v_ego))
+                       for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo))
+      coast_plan = owner.sample(wheel_params, self.CP, sm, now_ns=now_ns, target_mps=v_cruise, lead_relevant=bool(pulse_lead),
+                                stop_context=bool(sm['carState'].standstill or sm['controlsState'].forceDecel or stop_forcing or
+                                                  sm['modelV2'].action.shouldStop or not self.allow_throttle))
+      if coast_plan.speed_ceiling_mps is not None:
+        v_cruise = min(v_cruise, coast_plan.speed_ceiling_mps)
+      if coast_plan.force_decel:
+        v_cruise = 0.0
+      if coast_plan.brake_floor is not None:
+        a_cruise_min = coast_plan.brake_floor
+        if sm['controlsState'].forceDecel:
+          a_cruise_min = min(a_cruise_min, A_CRUISE_MIN)
 
     steer_angle_without_offset = sm['carState'].steeringAngleDeg - sm['vehicleParameters'].angleOffsetDeg
 
@@ -213,7 +234,7 @@ class LongitudinalPlanner:
     a_cruise_prev = self.a_cruise  # Set Speed Assist's floor takes last frame's cruise candidate
     self.a_cruise = get_cruise_accel(sm['selfdriveState'].experimentalMode, v_cruise, v_ego,
                                      self.a_cruise, steer_angle_without_offset, self.CP, self.dt,
-                                     accel_coast, self.allow_throttle,
+                                     accel_coast, self.allow_throttle, a_min=a_cruise_min,
                                      predicted_speed=(self.v_desired_filter.x if ceiling.effective_mps is None and
                                                       not sm['controlsState'].forceDecel else None))
     cruise_should_stop = should_stop(v_ego, self.a_cruise, self.stop_speed)
@@ -262,7 +283,8 @@ class LongitudinalPlanner:
       # after engage get_cruise_accel jerk-limits from here and step() still limits brake onset.
       self.a_cruise = min(self.a_cruise, get_cruise_accel(sm['selfdriveState'].experimentalMode, v_cruise, v_ego,
                                                           self.a_cruise, steer_angle_without_offset, self.CP,
-                                                          self.dt, accel_coast, self.allow_throttle, jerk_limit=False))
+                                                          self.dt, accel_coast, self.allow_throttle, jerk_limit=False,
+                                                          a_min=a_cruise_min))
     if self.bosch_a_long is not None:
       output_a_target = self.bosch_a_long.step(
         lead_one=sm['radarState'].leadOne, lead_two=sm['radarState'].leadTwo, prev=float(a_prev),

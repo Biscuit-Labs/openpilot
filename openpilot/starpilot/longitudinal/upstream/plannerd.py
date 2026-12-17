@@ -8,14 +8,14 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import Priority, config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.ldw import LaneDepartureWarning
-from openpilot.selfdrive.controls.plannerd import current_manual_event, current_ui_manual_event
 from openpilot.starpilot.conditional_mode.planner_host import ConditionalPlannerHost
 from openpilot.starpilot.conditional_mode.projection import paired_clocks_ns
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled
 from openpilot.starpilot.feature_runtime import slc_transport_capable
-from openpilot.starpilot.longitudinal.upstream import force_stop_port
+from openpilot.starpilot.longitudinal.upstream import force_stop_port, wheel_coast_port
 from openpilot.starpilot.longitudinal.upstream.mpc import get_T_FOLLOW
 from openpilot.starpilot.longitudinal.upstream.planner import LongitudinalPlanner
+from openpilot.starpilot.speed_limits.event_queue import current_manual_event, current_ui_manual_event
 from openpilot.starpilot.speed_limits.planner_host import (
   SLC_ACTIONS, SLC_CRUISE_EVENTS, SavedSlcLifecycle, action_from_message, cruise_event_from_message, receive_slc_events,
 )
@@ -50,6 +50,9 @@ def main():
   if force_stop is not None:
     from openpilot.starpilot.longitudinal.enhanced_stop_braking import eligible as distance_braking_eligible
     force_stop_distance_braking = distance_braking_eligible(CP)
+  # WHEEL COAST PORT: None, and the planner stock, unless the car has openpilot long and wheel-button support (never on the ICBM planner).
+  wheel = wheel_coast_port.create(params, CP, icbm=icbm_planner)
+  cloudlog.info("plannerd wheel coast port: %s", "on" if wheel is not None else "off")
   native_inputs = ['carControl', 'carState', 'controlsState', 'vehicleParameters', 'radarState', 'modelV2', 'selfdriveState']
   optional = ['deviceState'] if slc is not None or conditional is not None else []
   if slc is not None:
@@ -60,12 +63,15 @@ def main():
   pm = messaging.PubMaster(['longitudinalPlan', 'driverAssistance'] + (['slcState'] if optional else [])
                            + (['starpilotLongitudinalPlan'] if force_stop is not None else []))
   stop_inputs = [name for name in force_stop_port.SERVICES if name not in optional] if force_stop is not None else []
-  unchecked = optional + stop_inputs
+  # the wheel coast port keys its state on the drive id, so it needs deviceState even with Conditional mode, SLC and Force Stop off
+  device_only = ['deviceState'] if wheel is not None and 'deviceState' not in optional + stop_inputs else []
+  unchecked = optional + stop_inputs + device_only
   sm = messaging.SubMaster(native_inputs + unchecked, poll='modelV2',
                            ignore_alive=unchecked, ignore_valid=unchecked, ignore_avg_freq=unchecked)
   if icbm_planner:
     sm = IcbmSubMaster(sm)
-  cruise_sock = messaging.sub_sock('slcCruiseEvent', conflate=False) if optional else None
+  # one slcCruiseEvent stream feeds SLC, Conditional and the wheel coast port (wheelAction); no second subscription
+  cruise_sock = messaging.sub_sock('slcCruiseEvent', conflate=False) if optional or wheel is not None else None
   action_sock = messaging.sub_sock('slcAction', conflate=False) if optional else None
   pending_actions, pending_cruise = deque(maxlen=64), deque(maxlen=64)
   pending_manual, pending_ui = deque(maxlen=64), deque(maxlen=64)
@@ -87,7 +93,7 @@ def main():
           pending_manual.clear()
           pending_ui.clear()
 
-        if slc is not None or clocks is not None:
+        if slc is not None or clocks is not None or wheel is not None:
           if slc is not None and replay:
             slc.refresh(now_ns, pending_actions=pending_actions, pending_cruise=pending_cruise)
           for event in receive_slc_events(cruise_sock):
@@ -97,7 +103,9 @@ def main():
                 pending_cruise.append(cruise_event_from_message(event))
               elif clocks is not None and kind == 'conditionalMode':
                 pending_manual.append(event)
-          for event in receive_slc_events(action_sock):
+              elif wheel is not None and kind == 'wheelAction':
+                wheel.offer(event)
+          for event in receive_slc_events(action_sock) if action_sock is not None else ():
             if event.valid:
               kind = str(event.slcAction.kind)
               if slc is not None and kind in SLC_ACTIONS:
@@ -113,7 +121,9 @@ def main():
           stop_clocks = clocks if clocks is not None else None if replay else paired_clocks_ns()
           stop_plan, stop_room = force_stop.sample(sm, stop_clocks, drive_id, get_T_FOLLOW(sm['selfdriveState'].personality),
                                                    receive_clock=time.monotonic_ns, log=cloudlog.event)
-        longitudinal_planner.update(sm, cruise_ceiling=ceiling, stop_plan=stop_plan, stop_room=stop_room)
+        wheel_coast = wheel.sample(sm, now_ns, drive_id) if wheel is not None else None
+        longitudinal_planner.update(sm, cruise_ceiling=ceiling, stop_plan=stop_plan, stop_room=stop_room,
+                                    now_ns=now_ns, wheel_coast=wheel_coast)
         if conditional is not None and clocks is not None:
           _, boot_ns, skew_ns = clocks
           proposal, snapshot = conditional.sample(

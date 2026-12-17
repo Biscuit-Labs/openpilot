@@ -131,7 +131,7 @@ class FeatureRow:
   collapsed: bool = False  # a heading whose rows are hidden until it is opened
   learned_value: str = field(default='', compare=False, repr=False)
   accepted_finding_value: float | None = None
-  disabled_choices: tuple[str, ...] = ()  # choices shown greyed and unselectable; empty for every ordinary row
+  disabled_choices: tuple[str, ...] = ()  # choices shown grayed and unselectable; empty for every ordinary row
   coordinate_locked: bool | None = None
   learning_eligible: bool | None = None
   level: SettingLevel | None = None  # None inherits the containing category.

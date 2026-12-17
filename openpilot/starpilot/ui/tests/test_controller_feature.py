@@ -92,7 +92,7 @@ class TestControllerFeature(unittest.TestCase):
     self.assertIsNone(self.params.get('ForceAutoTuneOff'))
     self.assertIsNone(self.params.get(DOCUMENT_KEY))
 
-  def test_honda_starpilot_controller_is_greyed_out_and_refused(self):
+  def test_honda_starpilot_controller_is_grayed_out_and_refused(self):
     from openpilot.starpilot.car.honda import steer_learner
     from openpilot.starpilot.ui.controller_feature import HONDA_OTHER_REASON, HONDA_REASON, HONDA_TORQUE_REASON
     for learner in (True, False):
@@ -105,7 +105,7 @@ class TestControllerFeature(unittest.TestCase):
           self.assertNotEqual(row.value, 'StarPilot Controller')
           self.assertEqual(row.reason, expected)
           self.assertEqual('steering learner' in row.reason, vehicle == HONDA.HONDA_FIT_4G)
-          self.assertEqual(row.disabled_choices, ('StarPilot Controller',))   # drawn greyed and unselectable
+          self.assertEqual(row.disabled_choices, ('StarPilot Controller',))   # drawn grayed and unselectable
           self.assertFalse(self.owner.apply(replace(required_change(row), value='StarPilot Controller')))
           self.assertIsNone(self.params.get(DOCUMENT_KEY))
 

@@ -114,7 +114,9 @@ class ValueEditorTests(unittest.TestCase):
     editor = value_editor_state(FeatureSettingsState(rows=(on_torque,)), "ctl")
     plus = next(enabled for value, _, enabled in value_buttons(editor, editor.rows[0], feature_row_top(editor)) if value == "+")
     self.assertFalse(plus)   # the step arrow cannot reach it either
-    self.assertEqual(row_change(on_torque, 1).value, "Stock Controller")   # cycling skips it
+    change = row_change(on_torque, 1)
+    assert change is not None
+    self.assertEqual(change.value, "Stock Controller")   # cycling skips it
 
   def test_every_choice_remains_reachable_and_the_strip_lists_all_choices(self):
     for count in (2, 3, 5, 15):

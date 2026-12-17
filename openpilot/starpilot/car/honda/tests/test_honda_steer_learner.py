@@ -70,7 +70,7 @@ def test_toggle_on_wins_over_a_saved_starpilot_entry(toggle):
   cp = cp_for(CAR.HONDA_CITY_7G)
   raw = cs.replace_mode(None, cp, ControllerMode.STARPILOT)
   toggle["on"] = False
-  assert cs.selection_from_bytes(cp, raw).mode == ControllerMode.STARPILOT   # off: the saved choice, exactly
+  assert cs.selection_from_bytes(cp, raw).mode == ControllerMode.STANDARD   # off: Honda never resolves to StarPilot Controller
   assert cs.selection_from_bytes(cp, raw).source == "saved"
   toggle["on"] = True
   assert cs.selection_from_bytes(cp, raw).mode == ControllerMode.STANDARD
@@ -80,8 +80,8 @@ def test_toggle_on_wins_over_a_saved_starpilot_entry(toggle):
 def test_toggle_off_is_unchanged_and_has_no_learner(toggle):
   toggle["on"] = False
   cp = cp_for(CAR.HONDA_CITY_7G)
-  assert cs.default_selection(cp) == cs._default_selection(cp)
-  assert cs.default_selection(cp).mode == ControllerMode.STARPILOT
+  assert cs.default_selection(cp).mode == ControllerMode.STANDARD   # Honda: StarPilot Controller is greyed out, toggle or not
+  assert cs._default_selection(cp).mode == ControllerMode.STARPILOT
   ci = learner_of(cp, on=False)
   assert ci.CC.lat_model is None and ci.CC.lat_model_store is None
 
@@ -164,7 +164,8 @@ def test_pid_honda_forced_to_torque_gets_no_learner(toggle, tmp_path):
   raw = cs.replace_mode(None, cp, ControllerMode.STARPILOT, force_torque=True)
   prepared = VehicleStartupPreferences(controller_selection=raw).prepare(cp)
   assert prepared.lateralTuning.which() == "torque"   # the user's conversion made it look like a torque tune
-  assert cs.selection_from_bytes(prepared, raw).mode == ControllerMode.STARPILOT   # their choice stands
+  assert cs.selection_from_bytes(prepared, raw).mode == ControllerMode.STANDARD   # Honda: StarPilot Controller never resolves; force_torque stands
+  assert cs.selection_from_bytes(prepared, raw).force_torque
   saved = tmp_path / "doc"
   saved.write_bytes(raw)
   params = FakeParams(HondaSteerLearner=True)

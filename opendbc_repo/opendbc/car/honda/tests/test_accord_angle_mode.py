@@ -32,6 +32,7 @@ from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, MODIFIED
 from opendbc.safety.tests.libsafety import libsafety_py
 
 ANGLE_FW = b'39990+TVA+A160\x00\x00'      # angle PTM (build 0x15 on the stock A160 app)
+ANGLE_FWS = (ANGLE_FW, b'39990+TVA+A150\x00\x00', b'39990+TVA+A340\x00\x00')   # the same build on the A150 / A340 apps
 STOCK_FW = b'39990-TVA-A160\x00\x00'
 ANGLE_LOOP_FW = b'39990-TVA,A16C\x00\x00'  # V300 angle-loop firmware (its own path)
 PROFILE_BITS = 0xE100   # bits 15:13 + bit 8 (profile bit 3)
@@ -115,10 +116,12 @@ def test_image_classification():
   assert is_angle_image(ANGLE_FW) and not is_accord_eps_angle_loop_fw(ANGLE_FW)
   assert is_accord_eps_angle_loop_fw(ANGLE_LOOP_FW) and not is_angle_image(ANGLE_LOOP_FW)
   assert not is_angle_image(STOCK_FW) and not is_accord_eps_angle_loop_fw(STOCK_FW)
-  assert MODIFIED_EPS_FW[CAR.HONDA_ACCORD] == (ANGLE_FW,)
+  assert MODIFIED_EPS_FW[CAR.HONDA_ACCORD] == ANGLE_FWS
+  for fw in ANGLE_FWS:
+    assert is_angle_image(fw) and not is_accord_eps_angle_loop_fw(fw)
 
 
-@pytest.mark.parametrize("fw", [ANGLE_FW, STOCK_FW, ANGLE_LOOP_FW])
+@pytest.mark.parametrize("fw", [*ANGLE_FWS, STOCK_FW, ANGLE_LOOP_FW])
 def test_fingerprints_to_the_accord(fw):
   for allow_exact in (True, False):
     assert match_fw_to_car(car_fw(fw), "", allow_exact=allow_exact, log=False)[1] == {CAR.HONDA_ACCORD}, (fw, allow_exact)
@@ -139,9 +142,11 @@ def test_real_carparams_are_a_bosch_a_accord():
 
 # --- startup selection ---
 
+@pytest.mark.parametrize("fw", ANGLE_FWS)
 @pytest.mark.parametrize("alpha_long", [False, True])
-def test_angle_image_selects_angle_mode_with_profile_8(alpha_long):
-  ci = accord(alpha_long=alpha_long)
+def test_angle_image_selects_angle_mode_with_profile_8(fw, alpha_long):
+  ci = accord(fw=fw, alpha_long=alpha_long)
+  assert not ci.CP.dashcamOnly
   assert ci.CP.flags & HondaFlags.MEPS_ANGLE_MODE and ci.CP.flags & HondaFlags.EPS_MODIFIED
   assert ci.CP.steerControlType == structs.CarParams.SteerControlType.angle
   assert not ci.CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW and not ci.CC.angle_mode   # never the angle-loop path

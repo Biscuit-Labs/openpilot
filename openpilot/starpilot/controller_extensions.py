@@ -188,6 +188,12 @@ def configure_controller(CI, params):
       controller.lat_model = HondaLateralModel(cp.lateralTuning.torque.latAccelFactor, store.get)
       controller.lat_model_store = store
 
+  if cp.brand == "honda" and hasattr(getattr(CI, "CS", None), "steer_threshold_learner"):
+    # Steer-threshold learner (opendbc/car/honda/steer_threshold_learner.py): toggle off by default, read once at car start
+    from openpilot.starpilot.car.honda.steer_threshold import enabled as steer_threshold_enabled, make_learner
+    if steer_threshold_enabled(params):
+      CI.CS.steer_threshold_learner = make_learner(params)
+
   if (controller is not None and cp.brand == "honda" and getattr(controller, "nidec_interceptor", None) is not None and
       controller.nidec_interceptor.learn):
     from openpilot.starpilot.car.honda.longitudinal import BoschLearningParams

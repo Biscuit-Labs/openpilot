@@ -9,8 +9,8 @@ import unittest
 
 from openpilot.cereal import log
 import openpilot.cereal.messaging as messaging
-from openpilot.starpilot.lateral.adjacent_lane_evidence import adjacent_lane_available
-from openpilot.starpilot.lateral.auto_lane_change import ClockEpochGuard, auto_evidence, session_policy, steering_capable
+from openpilot.starpilot.lateral.adjacent_lane_evidence import adjacent_lane_available, adjacent_lane_check
+from openpilot.starpilot.lateral.auto_lane_change import ClockEpochGuard, auto_evidence, auto_evidence_status, session_policy, steering_capable
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy, decode as decode_policy
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.starpilot.lateral.lane_change_status_wire import (
@@ -181,6 +181,31 @@ class TestAutoLaneChange(unittest.TestCase):
     self.assertTrue(auto_evidence(sm, frame, -1, 2.9, now_mono_ns=now,
                                   now_boot_ns=frame.timestampEof + 50_000_000, model_valid=True, vehicle_capable=True))
     self.assertFalse(adjacent_lane_available(frame, -1, 3.5))
+
+  def test_width_only_failure_is_reported_apart_from_edge_and_other_gates(self):
+    now, boot = 1_000_000_000, 10_050_000_000
+    kw = {"now_mono_ns": now, "now_boot_ns": boot, "model_valid": True, "vehicle_capable": True}
+    frame = model()  # 3.7 m adjacent lane on both sides
+    for direction in (-1, 1):
+      self.assertEqual(adjacent_lane_check(frame, direction, 3.0), (True, False))
+      self.assertEqual(adjacent_lane_check(frame, direction, 4.0), (False, True))
+    self.assertEqual(auto_evidence_status(submaster(now), frame, -1, 3.0, **kw), (True, False))
+    self.assertEqual(auto_evidence_status(submaster(now), frame, -1, 4.0, **kw), (False, True))
+    self.assertFalse(auto_evidence(submaster(now), frame, -1, 4.0, **kw))
+    edge = model()
+    edge.roadEdges[0] = line(-3.0)
+    self.assertEqual(adjacent_lane_check(edge, -1, 3.0), (False, False))
+    self.assertEqual(adjacent_lane_check(edge, -1, 0.0), (True, False))
+    for bad in ((0, 3.0), (-1, float("nan")), (-1, 4.573)):
+      self.assertEqual(adjacent_lane_check(frame, *bad), (False, False))
+    sm = submaster(now)
+    sm.values["carControl"].latActive = False
+    self.assertEqual(auto_evidence_status(sm, frame, -1, 4.0, **kw), (False, False))
+    self.assertEqual(auto_evidence_status(submaster(now), frame, -1, 4.0, now_mono_ns=now, now_boot_ns=boot, model_valid=False,
+                                          vehicle_capable=True), (False, False))
+    stale = submaster(now)
+    stale.logMonoTime["carState"] = now - 800_000_000
+    self.assertEqual(auto_evidence_status(stale, frame, -1, 4.0, **kw), (False, False))
 
   def test_nearer_road_edge_and_zero_width_configuration(self):
     frame = model()

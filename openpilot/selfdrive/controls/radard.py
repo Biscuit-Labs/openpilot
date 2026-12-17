@@ -548,9 +548,11 @@ def main() -> None:
   # *** setup messaging
   # Honda Bosch-A: card's starpilotCarState carries the radar points' F0 STATUS (radar_point_status); not a validity input
   status_carrier = ['starpilotCarState'] if honda_bosch_a else []
+  from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active, planner_cp
   sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'] + status_carrier, poll='modelV2',
                            ignore_alive=status_carrier, ignore_avg_freq=status_carrier, ignore_valid=status_carrier)
-  adjacent_enabled = feature_enabled(params, CP, 'conditional', os.environ) and 'REPLAY' not in os.environ
+  conditional_cp = planner_cp(CP) if icbm_planner_active(CP, params) else CP
+  adjacent_enabled = feature_enabled(params, conditional_cp, 'conditional', os.environ) and 'REPLAY' not in os.environ
   pm = messaging.PubMaster(['radarState', 'starpilotRadarState'] if adjacent_enabled else ['radarState'])
 
   from openpilot.starpilot.car.tesla.preap_radard import is_preap_radar

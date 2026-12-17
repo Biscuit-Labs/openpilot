@@ -85,8 +85,10 @@ def test_changed_units_or_vehicle_or_permission_rejects_old_press(owner):
   row = owner._row('profiles', 'profile:stopped_gap')
   owner.fingerprint = 'OTHER'
   assert not owner.owner.apply(request(row, '2'))
+  press = request(owner._row('profiles', 'profile:stopped_gap'), '2')
   owner.allowed = False
-  assert not owner.owner.apply(request(owner._row('profiles', 'profile:stopped_gap'), '2'))
+  assert not owner.owner.apply(press)
+  assert not owner._row('profiles', 'profile:stopped_gap').available
 
 
 def test_saved_refresh_uses_existing_profile_snapshot_and_expires_bad_data(owner):

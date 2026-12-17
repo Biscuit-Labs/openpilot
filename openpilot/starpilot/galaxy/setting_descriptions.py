@@ -589,6 +589,8 @@ def description(row):
     warning = warning[warning.index('With ICBM:'):]
     suffix = (suffix + ' ' + warning).strip()
     return ' '.join(value for value in (base, suffix) if value)
+  if row.key == 'LateralControllerSelection' and warning.startswith('StarPilot Controller is not available on Honda'):
+    return ' '.join(value for value in (base, suffix, warning) if value)
   related = any(word in warning.lower() for word in
     ('temporarily ignored', 'temporarily ignores', 'stock power policy applies', 'fixed torque conversion', 'inactive while', 'custom display is off',
      'require', 'needs', 'uses its vehicle tune', 'unavailable', 'paused', 'starpilot planner'))

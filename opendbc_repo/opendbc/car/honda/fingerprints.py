@@ -111,8 +111,10 @@ FW_VERSIONS = {
       b'39990-TVA-A140\x00\x00',
       b'39990-TVA-A150\x00\x00',
       b'39990-TVA-A160\x00\x00',
+      b'39990+TVA+A150\x00\x00',  # angle PTM image on the stock A150 app
       b'39990+TVA+A160\x00\x00',  # angle PTM image (EPS build 0x15, stock A160 app)
       b'39990-TVA-A340\x00\x00',
+      b'39990+TVA+A340\x00\x00',  # angle PTM image on the stock A340 app
       b'39990-TVA-X030\x00\x00',
       b'39990-TVA-X040\x00\x00',
       b'39990-TVE-H130\x00\x00',

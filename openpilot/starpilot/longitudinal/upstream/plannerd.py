@@ -12,7 +12,7 @@ from openpilot.starpilot.conditional_mode.planner_host import ConditionalPlanner
 from openpilot.starpilot.conditional_mode.projection import paired_clocks_ns
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled
 from openpilot.starpilot.feature_runtime import slc_transport_capable
-from openpilot.starpilot.longitudinal.upstream import force_stop_port, wheel_coast_port
+from openpilot.starpilot.longitudinal.upstream import force_stop_port, lane_change_gap_port, wheel_coast_port
 from openpilot.starpilot.longitudinal.upstream.mpc import get_T_FOLLOW
 from openpilot.starpilot.longitudinal.upstream.planner import LongitudinalPlanner
 from openpilot.starpilot.speed_limits.event_queue import current_manual_event, current_ui_manual_event
@@ -53,6 +53,9 @@ def main():
   # WHEEL COAST PORT: None, and the planner stock, unless the car has openpilot long and wheel-button support (never on the ICBM planner).
   wheel = wheel_coast_port.create(params, CP, icbm=icbm_planner)
   cloudlog.info("plannerd wheel coast port: %s", "on" if wheel is not None else "off")
+  # LANE-CHANGE GAP PORT: None, and the planner stock, unless openpilot long is on and the planner is not the ICBM one; the saved setting decides, live.
+  lane_gap = lane_change_gap_port.create(params, CP, icbm=icbm_planner)
+  cloudlog.info("plannerd lane change gap port: %s", "on" if lane_gap is not None else "off")
   native_inputs = ['carControl', 'carState', 'controlsState', 'vehicleParameters', 'radarState', 'modelV2', 'selfdriveState']
   optional = ['deviceState'] if slc is not None or conditional is not None else []
   if slc is not None:
@@ -122,8 +125,9 @@ def main():
           stop_plan, stop_room = force_stop.sample(sm, stop_clocks, drive_id, get_T_FOLLOW(sm['selfdriveState'].personality),
                                                    receive_clock=time.monotonic_ns, log=cloudlog.event)
         wheel_coast = wheel.sample(sm, now_ns, drive_id) if wheel is not None else None
+        lane_change_policy = lane_gap.sample(now_ns) if lane_gap is not None else None
         longitudinal_planner.update(sm, cruise_ceiling=ceiling, stop_plan=stop_plan, stop_room=stop_room,
-                                    now_ns=now_ns, wheel_coast=wheel_coast)
+                                    now_ns=now_ns, wheel_coast=wheel_coast, lane_change_policy=lane_change_policy)
         if conditional is not None and clocks is not None:
           _, boot_ns, skew_ns = clocks
           proposal, snapshot = conditional.sample(

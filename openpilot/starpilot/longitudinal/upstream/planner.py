@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import math
+import time
 import numpy as np
 
 import openpilot.cereal.messaging as messaging
@@ -219,7 +220,7 @@ class LongitudinalPlanner:
     # the port is hosted; then the same LaneChangeGap the StarPilot planner runs (same ramp, abort and freshness gates) returns a
     # shorter follow time for the MPC, or None. radarState (XCP-assisted when radard pairs a target) is read by project(). ----
     gap_follow = self.lane_change_gap.step(
-      lane_change_policy, project_lane_gap(sm, now_ns) if lane_change_policy is not None else None,
+      lane_change_policy, project_lane_gap(sm, time.monotonic_ns() if now_ns is None else now_ns) if lane_change_policy is not None else None,
       base_follow=get_T_FOLLOW(sm['selfdriveState'].personality),
       long_active=bool(self.CP.openpilotLongitudinalControl and sm['carControl'].longActive and not reset_state and
                        sm['selfdriveState'].enabled))

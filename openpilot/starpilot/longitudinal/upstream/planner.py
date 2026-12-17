@@ -232,7 +232,7 @@ class LongitudinalPlanner:
       base_follow=get_T_FOLLOW(sm['selfdriveState'].personality),
       long_active=bool(self.CP.openpilotLongitudinalControl and sm['carControl'].longActive and not reset_state and
                        sm['selfdriveState'].enabled))
-    self.log_lane_gap(gap_follow, get_T_FOLLOW(personality), v_ego)
+    self.log_lane_gap(gap_follow, get_T_FOLLOW(sm['selfdriveState'].personality), v_ego)
     if gap_follow is not None:
       bosch_a_mpc['follow_seconds'] = gap_follow
     if self.bosch_a_model_leads is not None:

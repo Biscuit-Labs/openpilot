@@ -216,7 +216,8 @@ class ControllerFeature:
                       available=allowed, reason=reason, capability=capability,
                       dependencies=((LEARNING_OFF_KEY, learning), (LEARNING_PREFERENCES_KEY, preference.raw)),
                       default_value=TORQUE_CHOICE if default.force_torque else CHOICES[0] if default.mode == ControllerMode.STANDARD else CHOICES[1],
-                      level=SettingLevel.ADVANCED)
+                      level=SettingLevel.ADVANCED,
+                      disabled_choices=(CHOICES[1],) if CP.brand == 'honda' else ())
 
   def learning_row(self, CP=None) -> FeatureRow | None:
     CP = self.vehicle_params() if CP is None else CP
@@ -270,7 +271,7 @@ class ControllerFeature:
     row = self.row()
     if CP is None or row is None or request.value not in row.choices or request.capability != self.capability(CP):
       return False
-    if request.value == CHOICES[1] and CP.brand == 'honda':   # greyed out: FeatureRow has no per-choice disabled state
+    if request.value == CHOICES[1] and CP.brand == 'honda':   # greyed out in the row; this is the second guard
       return False
     raw, readable = read_saved(self.params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
     learning, learning_readable = read_saved(self.params, LEARNING_OFF_KEY, 1)

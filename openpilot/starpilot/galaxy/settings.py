@@ -549,7 +549,7 @@ def _projection(row: FeatureRow, default_level: SettingLevel = SettingLevel.SIMP
     if row.links == CABLE_LINKS:
       anchor = "tesla-cable-status"
   return {"id": anchor, "level": row.level if row.level is not None else default_level, "label": row.label,
-          "value": row.value, "choices": list(row.choices), "step": row.step,
+          "value": row.value, "choices": [choice for choice in row.choices if choice not in row.disabled_choices], "step": row.step,
           "minimum": row.minimum, "maximum": row.maximum, "unit": row.unit,
           "available": row.available, "reason": description(row), "learnedValue": row.learned_value,
           "page": row.page if row.page in PAGES else "", "action": bool(row.key and row.available and not row.page),
@@ -1070,6 +1070,8 @@ class SettingsGateway:
         raise SettingsChanged("Invalid value selection")
       if isinstance(value, str) and len(value) > 128:
         raise SettingsChanged("Invalid value selection")
+      if row.choices and isinstance(value, str) and value in row.disabled_choices:
+        raise SettingsChanged("Unavailable choice")
       if row.choices and isinstance(value, str) and value in row.choices:
         selected = value
       elif row.step > 0 and (not row.choices or "Auto" in row.choices):

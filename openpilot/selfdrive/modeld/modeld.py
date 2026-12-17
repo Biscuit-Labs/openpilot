@@ -32,7 +32,7 @@ import numpy as np
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from opendbc.car.structs import car
-from opendbc.car.honda.modified_eps import lane_change_nudge_torque
+from opendbc.car.honda.meps.modified_eps import lane_change_nudge_torque
 from openpilot.cereal.messaging import PubMaster, SubMaster
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.cereal.visionipc import VisionStreamType
@@ -58,6 +58,7 @@ from openpilot.starpilot.lateral.lane_change_status_wire import (
 )
 from openpilot.starpilot.lateral.model_turn_assist import _plan_circle_curvature
 from openpilot.starpilot.models.receipt import ModelReceiptOwner
+from openpilot.starpilot.models.road_context import model_road_context
 from openpilot.starpilot.car.volkswagen.model_smoothing import seconds as volkswagen_smoothing
 from openpilot.starpilot.car.hyundai.model_smoothing import seconds as kona_smoothing
 from openpilot.starpilot.car.gm.model_smoothing import seconds as bolt_smoothing
@@ -73,7 +74,8 @@ import uuid
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
-from openpilot.selfdrive.modeld.clarity_lookahead import clarity_manual_lookahead, lateral_model_times, timed_action_head
+from openpilot.selfdrive.modeld.honda_angle_lookahead import angle_manual_lookahead, lateral_model_times, timed_action_head
+from openpilot.selfdrive.modeld.fill_model_msg import distrust_pose_msg, HANDOVER_DISTRUST_FRAMES
 from openpilot.selfdrive.modeld.loop_timing import CatalogInferenceTiming, ModelLoopTiming
 from openpilot.selfdrive.modeld.constants import LAT_SMOOTH_SECONDS, ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, modeld_pkl_path, load_oob, wait_for_chestnut
@@ -434,7 +436,7 @@ def main(demo=False):
   global LAT_SMOOTH_SECONDS
   LAT_SMOOTH_SECONDS = lateral_smooth_seconds(CP, LAT_SMOOTH_SECONDS)
   # Steering Prediction Time (Clarity angle mode, default off): an absolute lateral horizon for a timed action head
-  manual_lookahead = clarity_manual_lookahead(params, CP)
+  manual_lookahead = angle_manual_lookahead(params, CP)
   from openpilot.starpilot.car.subaru.smoothing import read_frozen, seconds as subaru_smooth_seconds, filter_action
   subaru_smoothing = read_frozen(CP, params)
   kona_tau = kona_smoothing(CP)
@@ -551,8 +553,11 @@ def main(demo=False):
   pub_socks = ["modelIdentity", "modelV2", "drivingModelData", "cameraOdometry", "laneChangeAssistWire", "starpilotBlendfulState"] + \
     (["chestnutGpuState"] if CHESTNUT else [])
   pm = PubMaster(pub_socks)
+  road_context_services = ["slcState", "radarTracks"] if any(
+    isinstance(running, ChronosModelState) and running.has_road_context for running in (model, small_model)
+  ) else []
   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
-                  "carControl", "controlsState", "lateralDelay", "starpilotNavigation", "longitudinalPlan"])
+                  "carControl", "controlsState", "lateralDelay", "starpilotNavigation", "longitudinalPlan", *road_context_services])
 
   publish_state = PublishState()
   params = Params()
@@ -560,6 +565,7 @@ def main(demo=False):
 
   # setup filter to track dropped frames
   frame_dropped_filter = FirstOrderFilter(0., 10., 1. / ModelConstants.MODEL_RUN_FREQ)
+  pose_distrust_frames = 0  # published cameraOdometry frames left to inflate after a Jetlink handover (issue #305)
   frame_id = 0
   last_vipc_frame_id = 0
   run_count = 0
@@ -706,6 +712,9 @@ def main(demo=False):
                                         prev_action.desiredAcceleration], dtype=np.float32)
       inputs['lateral_control_params'] = np.array([v_ego, lat_delay], dtype=np.float32)
 
+    if isinstance(model, ChronosModelState) and model.has_road_context:
+      inputs["speed_limit"] = model_road_context(sm, time.monotonic_ns(), SERVICE_LIST)
+
     model.lat_delay = lat_delay
     model.frame_drop_ratio = frame_drop_ratio
     inference_cpu_start = time.thread_time()
@@ -746,6 +755,7 @@ def main(demo=False):
     model_execution_time = mt2 - mt1
     if model is jetlink_model and HOOKS.handed_over(model):
       frame_dropped_filter.x = 0.
+      pose_distrust_frames = HANDOVER_DISTRUST_FRAMES
       frame_drop_ratio = 0.
       if model.chestnut:
         receipt_owner.loaded(None, ModelVariant.CHESTNUT)
@@ -839,6 +849,9 @@ def main(demo=False):
 
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, extrinsics_calibration_seen)
+      if pose_distrust_frames > 0:
+        distrust_pose_msg(posenet_send)
+        pose_distrust_frames -= 1
       blendful_send = feedback_message(blendful, model_valid=bool(modelv2_send.valid), model_mono_time=modelv2_send.logMonoTime,
                                        enabled=blendful_enabled)
       receipt_owner.publish(pm, time.monotonic_ns())

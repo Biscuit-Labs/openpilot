@@ -13,7 +13,8 @@ from openpilot.starpilot.ui.feature_settings_state import FeatureRow
 
 SEATBELT_KEY = "DisableSeatbeltCheck"
 ANGLE_MODE_KEY = "HondaMepsAngleMode"
-LOOKAHEAD_KEY = "NrdrClarityAngleLookaheadMs"   # nrdr's name and semantics (selfdrive/modeld/clarity_lookahead.py)
+OVERRIDE_FOLLOW_KEY = "HondaEpsOverrideFollow"   # opendbc meps/angle_mode.OVERRIDE_FOLLOW_PARAM; CarController reads it live
+LOOKAHEAD_KEY = "HondaAngleLookaheadMs"   # nrdr's semantics (selfdrive/modeld/honda_angle_lookahead.py)
 OFFROAD_ONLY = frozenset((LOOKAHEAD_KEY,))
 CLAMP_ON_READ = frozenset(("HondaEpsAngleRateLimit",))   # a saved value above the maximum is read as the maximum
 CLARITY = "HONDA_CLARITY"
@@ -22,7 +23,7 @@ CLARITY = "HONDA_CLARITY"
 def _angle_image(cp) -> bool:
   """The vehicle runs an angle image ('+' in both separator slots, EPS build 0x0C on) on a car that can steer by angle: the
   Clarity, or a car with an angle profile (opendbc angle_profiles.py). Torque-PTM images (',') never get Angle Mode."""
-  from opendbc.car.honda.angle_profiles import ANGLE_PROFILES
+  from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES
   from opendbc.car.honda.values import is_angle_image
   if not (str(cp.carFingerprint) == CLARITY or str(cp.carFingerprint) in {str(c) for c in ANGLE_PROFILES}):
     return False
@@ -34,6 +35,11 @@ BOOL_ROWS = {
                    ("Steers by wheel angle through the EPS's own angle loop. Needs an angle-mode EPS image " +
                     "(39990+XXX+YYY, '+' in the part number); a torque PTM image keeps torque mode. On a Clarity with any " +
                     'other EPS firmware steering stays unavailable, so turn this off. Applies at the next start.')),
+  OVERRIDE_FOLLOW_KEY: ("Follow Wheel During Override",
+                        ("Below about 27 mph, once you have turned the wheel more than 10 degrees away from where openpilot wants it, " +
+                         "the steering target follows the wheel, so the EPS has nothing to pull against. After you let go it " +
+                         "eases back onto the planned path from where the wheel is. Smaller corrections and higher speeds are " +
+                         "unchanged. Off: the target stays on the plan during an override.")),
   SEATBELT_KEY: ("Disable Seatbelt Check", "Allow engaging and staying engaged with the driver's seatbelt unlatched."),
 }
 # key -> (label, reason, minimum, maximum, step, unit, integer)
@@ -69,7 +75,7 @@ class NightStarFeature:
     cp = self.vehicle_params()
     if cp is None:
       return None
-    from opendbc.car.honda.modified_eps import modified_eps
+    from opendbc.car.honda.meps.modified_eps import modified_eps
     try:
       if not modified_eps(cp):
         return (str(cp.carFingerprint), int(cp.flags), None) if _angle_image(cp) else None
@@ -86,8 +92,11 @@ class NightStarFeature:
       from opendbc.car.honda.values import HondaFlags
       if flags & int(HondaFlags.MEPS_ANGLE_MODE):   # the Clarity like every other angle car: only while it runs its angle image
         # the two rows the honda CarController reads in angle mode, Angle Mode (read once at car start,
-        # starpilot/car/honda/honda_meps_angle_mode.py) and Steering Prediction Time (read once when modeld starts; parked only)
-        keys.extend(("HondaEpsAngleRateLimit", "HondaMinSteerSpeed", ANGLE_MODE_KEY, LOOKAHEAD_KEY))
+        # starpilot/car/honda/angle_mode_settings.py) and Steering Prediction Time (read once when modeld starts; parked only)
+        keys.extend(("HondaEpsAngleRateLimit", "HondaMinSteerSpeed"))
+        if capability[0] == "HONDA_ACCORD":   # Follow Wheel During Override: validated on the Accord only (controller_extensions.py reads it only there)
+          keys.append(OVERRIDE_FOLLOW_KEY)
+        keys.extend((ANGLE_MODE_KEY, LOOKAHEAD_KEY))
     keys.append(SEATBELT_KEY)
     return tuple(keys)
 

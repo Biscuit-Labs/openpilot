@@ -210,9 +210,10 @@ class ControllerFeature:
     preference = read_preference(self.params, CP, legacy_snapshot=(learning, learning_readable))
     learning_valid = learning_readable and preference.valid
     allowed = valid and learning_valid and self.authority('preferences')
-    reason = (honda_reason(CP) if valid and learning_valid and honda_reason(CP) else
-              'Choose the steering controller for your next drive. ' + TUNING_GUIDANCE if valid and learning_valid else
-              'Saved steering preferences are unreadable or invalid; no change was made.')
+    honda_note = honda_reason(CP) if valid and learning_valid else None
+    reason = (honda_note or
+              ('Choose the steering controller for your next drive. ' + TUNING_GUIDANCE if valid and learning_valid else
+               'Saved steering preferences are unreadable or invalid; no change was made.'))
     return FeatureRow(DOCUMENT_KEY, 'Steering Controller', value, raw, choices if valid else (),
                       available=allowed, reason=reason, capability=capability,
                       dependencies=((LEARNING_OFF_KEY, learning), (LEARNING_PREFERENCES_KEY, preference.raw)),
@@ -272,7 +273,7 @@ class ControllerFeature:
     row = self.row()
     if CP is None or row is None or request.value not in row.choices or request.capability != self.capability(CP):
       return False
-    if request.value == CHOICES[1] and CP.brand == 'honda':   # greyed out in the row; this is the second guard
+    if request.value == CHOICES[1] and CP.brand == 'honda':   # grayed out in the row; this is the second guard
       return False
     raw, readable = read_saved(self.params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
     learning, learning_readable = read_saved(self.params, LEARNING_OFF_KEY, 1)

@@ -224,7 +224,7 @@ def _stock_torque_default(cp) -> bool:
           (cp.safetyConfigs[0].safetyParam & ~STOP_AND_GO) == SubaruSafetyFlags.EARLY_GLOBAL_TORQUE)
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _native_pid_fingerprint(fingerprint: str) -> bool:
   try:
     from opendbc.car.car_helpers import interfaces
@@ -235,7 +235,7 @@ def _native_pid_fingerprint(fingerprint: str) -> bool:
 
 def honda_native_pid(cp) -> bool:
   """A Honda whose own tune is PID (not a torque-tune car). True on the stock CarParams and also on the published ones
-  after prepare_controller has converted them to the torque controller, so the converted cars stay recognisable."""
+  after prepare_controller has converted them to the torque controller, so the converted cars stay recognizable."""
   try:
     return bool(cp.brand == 'honda' and (cp.lateralTuning.which() == 'pid' or _native_pid_fingerprint(str(cp.carFingerprint))))
   except (AttributeError, TypeError, ValueError, OverflowError):

@@ -80,7 +80,7 @@ def test_toggle_on_wins_over_a_saved_starpilot_entry(toggle):
 def test_toggle_off_is_unchanged_and_has_no_learner(toggle):
   toggle["on"] = False
   cp = cp_for(CAR.HONDA_CITY_7G)
-  assert cs.default_selection(cp).mode == ControllerMode.STANDARD   # Honda: StarPilot Controller is greyed out, toggle or not
+  assert cs.default_selection(cp).mode == ControllerMode.STANDARD   # Honda: StarPilot Controller is grayed out, toggle or not
   assert cs._default_selection(cp).mode == ControllerMode.STARPILOT
   ci = learner_of(cp, on=False)
   assert ci.CC.lat_model is None and ci.CC.lat_model_store is None

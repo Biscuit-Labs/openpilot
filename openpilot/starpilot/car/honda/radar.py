@@ -241,6 +241,7 @@ def _snapshot_from_xcp_radar_msg(x: Any, snap_ts_ns: int) -> dict[str, Any]:
 #     state is carried over, never reseeded from the bank (C-015). Without vision agreement nothing new happens; XCP never creates a lead.
 XCP_RANGE_AUTHORITY: bool = True
 XCP_RANGE_BLEND_FRAMES = 10
+XCP_MIN_PUBLISHED_D_M = 0.1  # floor of the published dRel on the XCP-authority path (m); a published lead distance is never negative
 #   XCP_BLEND_SKIP_NEARER (replay-only variant, default False = the blend above unchanged): a handoff whose new source reads NEARER than the
 #     currently published dRel by more than XCP_BLEND_SKIP_MARGIN_M jumps to the new source at once (the blend would delay the planner seeing
 #     the closer lead by up to 0.5 s); farther or near-equal handoffs keep the blend.
@@ -1178,8 +1179,15 @@ class XcpRangeAuthority:
       h.append((self._t, float(model_leads[0].x[0])))
       while h and self._t - h[0][0] > LEAD_STAB_STOP_WINDOW_S:
         h.popleft()
-    return [self._kin_blend(index, self._blend(index, self._bridge_lead(index, lead, tracks, snapshot, v_ego), tracks, model_leads, model_v_ego))
-            for index, lead in enumerate(output)]
+    out = [self._kin_blend(index, self._blend(index, self._bridge_lead(index, lead, tracks, snapshot, v_ego), tracks, model_leads, model_v_ego))
+           for index, lead in enumerate(output)]
+    # Observed (limited road evidence): reversing at 0.5 m/s, xcp_fallback lead, published leadOne dRel -1.4 then -0.6 m, which fired FCW.
+    # XCP range authority / the bridge publish the signed XCP dRel_m as is, so a target at or behind the sensor goes negative. Bound it to a
+    # small positive range; the lead stays (D-041: publish a bound, never delete). Camera-list and vision leads are not touched by this.
+    for i, lead in enumerate(out):
+      if lead.get('present', False) and float(lead['dRel']) < XCP_MIN_PUBLISHED_D_M:
+        out[i] = {**lead, 'dRel': XCP_MIN_PUBLISHED_D_M}
+    return out
 
 
 def weak_lead_distance_ratio(track: Track, lead: capnp._DynamicStructReader, model_v_ego: float) -> float:

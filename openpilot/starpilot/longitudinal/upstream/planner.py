@@ -19,6 +19,7 @@ from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpeedAssistController
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
 from openpilot.starpilot.longitudinal.cruise_ceiling import select_cruise_ceiling
+from openpilot.starpilot.longitudinal.upstream import force_stop_port
 
 A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
 A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
@@ -110,12 +111,13 @@ class LongitudinalPlanner:
     self.a_cruise = init_a
     self.output_a_target = init_a
     self.output_should_stop = False
+    self.force_stop_plan = None  # FORCE STOP PORT: the StopPlan acted on this frame, None when there is none
 
     self.v_desired_trajectory = np.zeros(CONTROL_N)
     self.a_desired_trajectory = np.zeros(CONTROL_N)
     self.j_desired_trajectory = np.zeros(CONTROL_N)
 
-  def update(self, sm, *, cruise_ceiling=None):
+  def update(self, sm, *, cruise_ceiling=None, stop_plan=None, stop_room=None):
     if len(sm['carControl'].orientationNED) == 3:
       accel_coast = get_coast_accel(sm['carControl'].orientationNED[1])
     else:
@@ -140,6 +142,13 @@ class LongitudinalPlanner:
     # PCM cruise speed may be updated a few cycles later, check if initialized
     v_cruise_initialized = sm['carState'].vCruise != V_CRUISE_UNSET
     reset_state = reset_state or not v_cruise_initialized
+    # ---- FORCE STOP PORT 1/4 (alpha, force_stop_port.py): stop_plan is None unless Force Stop was on when plannerd started, and
+    # then every line of the port below is skipped. Same rejects as the StarPilot planner. ----
+    stop = None if stop_plan is None else force_stop_port.accepted(
+      stop_plan, model_ns=sm.logMonoTime['modelV2'], reset_state=bool(reset_state), gas=bool(sm['carState'].gasPressed),
+      brake=bool(sm['carState'].brakePressed), force_decel=bool(sm['controlsState'].forceDecel))
+    self.force_stop_plan = stop
+    stop_forcing = bool(stop is not None and stop.forcing)
 
     throttle_probs = sm['modelV2'].meta.disengagePredictions.gasPressProbs
     throttle_prob = throttle_probs[1] if len(throttle_probs) > 1 else 1.0
@@ -195,6 +204,11 @@ class LongitudinalPlanner:
     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset
     output_should_stop_e2e = sm['modelV2'].action.shouldStop
+    if stop is not None:  # FORCE STOP PORT 2/4: after the driver's resume the stopped car may move off
+      output_a_target_e2e = force_stop_port.resume_floor(
+        stop, output_a_target_e2e, speed=v_ego, v_cruise=v_cruise, reset_state=bool(reset_state), fcw=bool(self.fcw),
+        allow_throttle=bool(self.allow_throttle), solver_ok=self.mpc.solution_status == 0,
+        lead_present=bool(sm['radarState'].leadOne.present or sm['radarState'].leadTwo.present))
 
     a_cruise_prev = self.a_cruise  # Set Speed Assist's floor takes last frame's cruise candidate
     self.a_cruise = get_cruise_accel(sm['selfdriveState'].experimentalMode, v_cruise, v_ego,
@@ -222,15 +236,19 @@ class LongitudinalPlanner:
     if self.bosch_a_long is not None:
       lead_a = self.bosch_a_long.lead(
         lead_one=sm['radarState'].leadOne, lead_two=sm['radarState'].leadTwo, target=float(output_a_target_mpc),
-        v_ego=v_ego, stopping=bool(output_should_stop_mpc), standstill=bool(sm['carState'].standstill),
+        v_ego=v_ego, stopping=bool(output_should_stop_mpc or stop_forcing), standstill=bool(sm['carState'].standstill),
         reset_state=bool(reset_state), fcw=bool(self.fcw), floor=False)
     candidates = [(lead_a, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)]
     if sm['selfdriveState'].experimentalMode:
       candidates.append((output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e))
+    # FORCE STOP PORT 3/4: the committed stop is one more candidate; should_stop at Force Stop's handoff point
+    stop_a = force_stop_port.candidate(stop, stop_room, speed=v_ego, prev_accel=float(a_prev), dt=self.dt)
+    if stop_a is not None:
+      candidates.append((stop_a, LongitudinalPlanSource.cruise, False))
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
-    self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
+    self.output_should_stop = bool(stop is not None and stop.should_stop) or any(should_stop for _, _, should_stop in candidates)
     # ---- BOSCH-A HOOK 3/3: last shapers before the final clip, in StarPilot's order (HumanAcceleration cap, then
     # the Stock Brake Feel step). Inert on any car that is not a verified Bosch-A Honda. ----
     if 'acceleration_max' in bosch_a_mpc:  # unset when HumanAcceleration skips this personality
@@ -247,7 +265,7 @@ class LongitudinalPlanner:
     if self.bosch_a_long is not None:
       output_a_target = self.bosch_a_long.step(
         lead_one=sm['radarState'].leadOne, lead_two=sm['radarState'].leadTwo, prev=float(a_prev),
-        target=float(output_a_target), v_ego=v_ego, stopping=bool(self.output_should_stop),
+        target=float(output_a_target), v_ego=v_ego, stopping=bool(self.output_should_stop or stop_forcing),  # FORCE STOP PORT 4/4
         standstill=bool(sm['carState'].standstill), reset_state=bool(reset_state), fcw=bool(self.fcw))
     output_a_target = self.bosch_a_release.smooth(float(a_prev), float(output_a_target),
                                                  reset=bool(reset_state or sm['carState'].standstill))
@@ -260,7 +278,7 @@ class LongitudinalPlanner:
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 
-  def publish(self, sm, pm):
+  def publish(self, sm, pm, *, starpilot_plan=None):
     plan_send = messaging.new_message('longitudinalPlan')
 
     plan_send.valid = sm.all_checks()
@@ -285,3 +303,7 @@ class LongitudinalPlanner:
     longitudinalPlan.accelBoost = 0.0 if self.set_speed_assist_active else float(self.accel_boost_added)
 
     pm.send('longitudinalPlan', plan_send)
+    if starpilot_plan is not None:  # FORCE STOP PORT: the minimal companion, only while the port is active
+      drive_id, distance_braking = starpilot_plan
+      pm.send('starpilotLongitudinalPlan',
+              force_stop_port.companion(plan_send, self.force_stop_plan, drive_id=drive_id, distance_braking=distance_braking))

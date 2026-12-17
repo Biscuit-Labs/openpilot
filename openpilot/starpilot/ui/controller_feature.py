@@ -34,6 +34,23 @@ SETUP_LIMITS = {**dict.fromkeys(SETUP_DEFAULTS, 128), LEARNING_PREFERENCES_KEY: 
                 LANE_CHANGE_KEY: LANE_CHANGE_LIMIT, DOCUMENT_KEY: MAX_DOCUMENT_BYTES}
 
 
+HONDA_REASON = 'StarPilot Controller is not available on Honda. '
+HONDA_TORQUE_REASON = ('Torque-tuned Hondas use the stock torque controller with the Honda steering learner, which is on by default ' +
+                       "and learns how your car's steering responds as you drive. ATM mods use the angle controller.")
+HONDA_OTHER_REASON = 'The stock controller is used. ATM mods use the angle controller.'
+
+
+def honda_reason(CP) -> str | None:
+  """Why the StarPilot choice is unavailable, or None when the car is not a Honda."""
+  try:
+    if CP.brand != 'honda':
+      return None
+    from opendbc.car.honda.steer_learner import supported
+    return HONDA_REASON + (HONDA_TORQUE_REASON if supported(CP) else HONDA_OTHER_REASON)
+  except (AttributeError, TypeError, ValueError, OverflowError):
+    return None
+
+
 def steering_controller(CP) -> str | None:
   try:
     from opendbc.car.values import PLATFORMS
@@ -192,7 +209,8 @@ class ControllerFeature:
     preference = read_preference(self.params, CP, legacy_snapshot=(learning, learning_readable))
     learning_valid = learning_readable and preference.valid
     allowed = valid and learning_valid and self.authority('preferences')
-    reason = ('Choose the steering controller for your next drive. ' + TUNING_GUIDANCE if valid and learning_valid else
+    reason = (honda_reason(CP) if valid and learning_valid and honda_reason(CP) else
+              'Choose the steering controller for your next drive. ' + TUNING_GUIDANCE if valid and learning_valid else
               'Saved steering preferences are unreadable or invalid; no change was made.')
     return FeatureRow(DOCUMENT_KEY, 'Steering Controller', value, raw, choices if valid else (),
                       available=allowed, reason=reason, capability=capability,
@@ -251,6 +269,8 @@ class ControllerFeature:
     CP = self.vehicle_params()
     row = self.row()
     if CP is None or row is None or request.value not in row.choices or request.capability != self.capability(CP):
+      return False
+    if request.value == CHOICES[1] and CP.brand == 'honda':   # greyed out: FeatureRow has no per-choice disabled state
       return False
     raw, readable = read_saved(self.params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
     learning, learning_readable = read_saved(self.params, LEARNING_OFF_KEY, 1)

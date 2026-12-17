@@ -282,24 +282,22 @@ def replace_mode(raw: bytes | None, CP, mode: ControllerMode, *, force_torque: b
 
 
 def default_selection(CP) -> ControllerSelection:
-  return steer_learner_override(CP, _default_selection(CP))
+  return honda_override(CP, _default_selection(CP))
 
 
-def steer_learner_override(CP, selection: ControllerSelection) -> ControllerSelection:
-  """The Honda steering auto-learner assumes the plain upstream feedforward (-lat_accel / latAccelFactor), which is
-  ControllerMode.STANDARD. While it is active for this car (HondaSteerLearner on, torque-tune Honda, not MEPS angle mode)
-  the toggle wins over a StarPilot default or a saved entry; off, the selection is returned untouched. Every selection
-  reader (latcontrol_torque, UI, flm) goes through default_selection / selection_from_bytes, so all of them agree."""
-  if selection.mode != ControllerMode.STARPILOT or CP.brand != 'honda' or selection.force_torque:
-    return selection   # force_torque: a PID Honda the user converted to torque; not a native torque tune, no learner
-  from openpilot.starpilot.car.honda.steer_learner import active
-  if not active(CP):
+def honda_override(CP, selection: ControllerSelection) -> ControllerSelection:
+  """StarPilot Controller is not available on Honda: a StarPilot default or saved entry resolves to ControllerMode.STANDARD
+  (the stock torque controller, which the Honda steering auto-learner builds on, or the ATM angle controller). force_torque
+  is kept, so a saved StarPilot + force_torque entry becomes STANDARD + force_torque (the Torque Controller choice). Every
+  selection reader (latcontrol_torque, UI, flm) goes through default_selection / selection_from_bytes, so all of them agree;
+  other brands are returned untouched."""
+  if selection.mode != ControllerMode.STARPILOT or CP.brand != 'honda':
     return selection
   return replace(selection, mode=ControllerMode.STANDARD)
 
 
 def selection_from_bytes(CP, raw: bytes | None) -> ControllerSelection:
-  return steer_learner_override(CP, _selection_from_bytes(CP, raw))
+  return honda_override(CP, _selection_from_bytes(CP, raw))
 
 
 def _selection_from_bytes(CP, raw: bytes | None) -> ControllerSelection:

@@ -46,7 +46,9 @@ def test_explicit_choice_selects_real_controller_and_preserves_authority(identit
   ci = interfaces[identity](prepared)
   controller = create_lateral_controller(prepared.as_reader(), ci, DT_CTRL, mode=selection.mode)
   assert type(controller).__name__ == 'LatControlTorque'
-  assert (controller.starpilot_extension is not None) == (mode == ControllerMode.STARPILOT)
+  effective = ControllerMode.STANDARD if identity == 'HONDA_CIVIC' else mode   # Honda never resolves to StarPilot Controller
+  assert selection.mode == effective
+  assert (controller.starpilot_extension is not None) == (effective == ControllerMode.STARPILOT)
   assert controller.torque_params.to_dict() == prepared.lateralTuning.torque.to_dict()
   restored_raw = replace_mode(raw, prepared, ControllerMode.STANDARD)
   stock = prepare_controller(factory(identity), restored_raw)

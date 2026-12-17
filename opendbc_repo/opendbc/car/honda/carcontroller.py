@@ -518,9 +518,14 @@ class CarController(CarControllerBase):
       # outline lanes while openpilot is engaged, at any speed; fill them only while it steers above the minimum
       # steer speed. The car cannot see an AOL pause, so a paused AOL with openpilot off shows no lanes.
       engaged = CS.out.cruiseState.available and (CC.enabled or CC.latActive)
+      # hollow lanes while the learned wire bound (lat_model.wire_limit) is what holds the torque, only on the stock-torque
+      # path with the steer learner attached; angle mode, the angle sender, MEPS and learner off never set it
+      # (ported from mvl-boston/opendbc c950f161; int() mirrors apply_torque's truncation)
+      steer_maxed = (self.lat_model is not None and not self.angle_mode and self.angle_sender is None and
+                     abs(apply_torque) >= int(self.steer_limit * self.params.STEER_MAX))
       can_sends.extend(hondacan.create_lkas_hud(self.packer, self.CAN.lkas, self.CP, hud_control, CC.latActive,
                                                 steering_available, alert_steer_required, CS.lkas_hud,
-                                                lanes_active=CC.latActive and not overridden and steering_available,
+                                                lanes_active=CC.latActive and not overridden and steering_available and not steer_maxed,
                                                 lanes_outline=engaged))
 
       if self.CP.openpilotLongitudinalControl:

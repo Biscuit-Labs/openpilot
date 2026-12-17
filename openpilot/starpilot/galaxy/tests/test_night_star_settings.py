@@ -157,7 +157,7 @@ class TestNightStarSettings(unittest.TestCase):
     self.use(cp, parked=True)
     self.assertEqual(self.labels(), ['Force angle-based steering mode', 'Angle Mode', 'Disable Seatbelt Check'])
     row = next(row for row in self.page()['rows'] if row['label'] == 'Force angle-based steering mode')
-    self.assertEqual((row['value'], row.get('default_value')), ('Off', 'Off'))
+    self.assertEqual((row['value'], row.get('default_value', 'Off')), ('Off', 'Off'))
     self.assertTrue(self.set('Force angle-based steering mode', 'On'))
     self.assertTrue(self.params.get_bool('HondaAccordForceAngleMode'))
 

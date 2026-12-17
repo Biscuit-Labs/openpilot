@@ -61,6 +61,7 @@ class ConditionalFeatureTests(unittest.TestCase):
     Path(self.params.get_param_path(MANUAL_KEY)).write_bytes(manual)
     drive = SelfdriveD.__new__(SelfdriveD)
     drive.params, drive.CP = self.params, self.cp
+    drive.long_cp, drive.icbm_long = self.cp, False
     drive.conditional_settings = ConditionalSettingsOwner(self.params)
     drive.conditional_replay = False
     now = 1_000_000_000

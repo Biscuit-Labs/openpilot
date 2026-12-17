@@ -1136,6 +1136,7 @@ def test_wheel_confirmation_hint_preserves_toyota_resume(brand, standstill, crui
   ui = vehicle_ui(tmp_path, carFingerprint='', brand=brand, openpilotLongitudinalControl=True, pcmCruise=brand in ('toyota', 'ford'))
   car = ui.sm['carState']
   car.canTimeout, car.canValid, car.standstill = False, True, standstill
+  car.gasPressed = car.brakePressed = False
   car.cruiseState = NS(available=True, enabled=cruise_enabled, standstill=cruise_standstill)
   ui.sm['carControl'].longActive = ui.sm['carControl'].enabled = True
   ui.sm['selfdriveState'].enabled = True

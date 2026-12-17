@@ -88,19 +88,21 @@ class TestSpPlannerOnlySettings(unittest.TestCase):
     self.assertEqual(button_action_label('Off', 0, False), 'Off')
     self.assertEqual(button_action_label('Toggle AOL', 9, False), 'Toggle AOL')
     self.assertEqual(button_action_label('Adopt speed limit', 10, False), 'Adopt speed limit')
-    self.assertEqual(SP_ONLY_BUTTON_ACTIONS, frozenset({2, 6, 7, 14}))
+    self.assertEqual(SP_ONLY_BUTTON_ACTIONS, frozenset({6, 7}))
+    for code in (2, 14):  # Force coast, Pulse and glide: upstream/wheel_coast_port.py
+      self.assertEqual(button_action_label('Action', code, False), 'Action')
 
   def test_key_lists_cover_the_verified_settings(self):
     self.assertIn('FasterLeadTakeoff', SP_PARTIAL_KEYS)
     self.assertNotIn('FasterLeadTakeoff', SP_ONLY_KEYS)
     for key in ('ConvergeToSetSpeed', 'GentleCurveSlowdown', 'CustomPersonalities', 'LongitudinalPersonalityProfiles',
                 'LeadApproachBuffer', 'CurveSpeedController', 'CurveSpeedControllerNoLead', 'CoastDownhills',
-                'DownhillSpeedSurplus', 'PulseGlideSpeedDelta', 'lane_change:close_gap', 'lane_change:close_gap_seconds',
+                'DownhillSpeedSurplus', 'lane_change:close_gap', 'lane_change:close_gap_seconds',
                 'GreenLightAlert', 'LeadDepartingAlert', 'AggressivePersonalityBoost', 'TrafficPersonalityBoost',
                 'RelaxedPersonalityBoostStrength', 'AggressivePersonalityBoostStrength', 'StandardFollow',
                 'RelaxedJerkSpeedDecrease', 'AggressiveJerkDanger'):
       self.assertIn(key, SP_ONLY_KEYS)
-    for key in ('ForceStops', 'SetSpeedAssist', 'UseStarPilotLongitudinalPlanner', 'TrafficFollow'):
+    for key in ('ForceStops', 'SetSpeedAssist', 'UseStarPilotLongitudinalPlanner', 'TrafficFollow', 'PulseGlideSpeedDelta'):
       self.assertNotIn(key, SP_ONLY_KEYS)
 
 

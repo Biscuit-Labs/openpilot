@@ -958,6 +958,10 @@ class SettingsGatewayTest(SettingsGatewayFixture):
     self.context.value = replace(self.context.value, cp=cp)
     from openpilot.starpilot.lateral.lane_change_preferences import DOCUMENT_VERSION, read_saved as read_lane_change
 
+    saved_off = {"version": 3, "enabled": True, "minimumSpeedMps": 0,
+                 "onePerSignal": False, "autoLaneChange": False, "autoDelayS": 1.0, "minimumLaneWidthM": 0,
+                 "closeGap": False, "closeGapSeconds": 0.75}
+    self.params.put("LaneChangePreferences", saved_off, block=True)
     page = self.page("lane_change")
     close = next(i for i, row in enumerate(page["rows"]) if row["label"] == "Close lane-change gap")
     gap = next(i for i, row in enumerate(page["rows"]) if row["label"] == "Lane-change follow gap")
@@ -992,9 +996,7 @@ class SettingsGatewayTest(SettingsGatewayFixture):
     self.context.value = AuthorityContext(True, self.context.value.cp, b"verified-cp")
 
     stale = self.page("lane_change")
-    self.params.put("LaneChangePreferences", {"version": 3, "enabled": True, "minimumSpeedMps": 0,
-                 "onePerSignal": False, "autoLaneChange": False, "autoDelayS": 1.0, "minimumLaneWidthM": 0,
-                 "closeGap": False, "closeGapSeconds": 0.75}, block=True)
+    self.params.put("LaneChangePreferences", saved_off, block=True)
     with self.assertRaises(SettingsChanged):
       self.gateway.preview(stale["view"], close, -1, self.session, self.generation)
     self.context.value.cp.openpilotLongitudinalControl = False

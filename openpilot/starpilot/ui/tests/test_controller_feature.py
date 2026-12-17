@@ -105,6 +105,7 @@ class TestControllerFeature(unittest.TestCase):
           self.assertNotEqual(row.value, 'StarPilot Controller')
           self.assertEqual(row.reason, expected)
           self.assertEqual('steering learner' in row.reason, vehicle == HONDA.HONDA_FIT_4G)
+          self.assertEqual(row.disabled_choices, ('StarPilot Controller',))   # drawn greyed and unselectable
           self.assertFalse(self.owner.apply(replace(required_change(row), value='StarPilot Controller')))
           self.assertIsNone(self.params.get(DOCUMENT_KEY))
 
@@ -133,6 +134,7 @@ class TestControllerFeature(unittest.TestCase):
           self.cp = interfaces[vehicle].get_non_essential_params(vehicle)
           self.assertEqual(default_selection(self.cp).mode, ControllerMode.STARPILOT)
           row = self.require_row()
+          self.assertEqual(row.disabled_choices, ())
           self.assertEqual((row.value, row.choices), ('StarPilot Controller', ('Stock Controller', 'StarPilot Controller')))
           self.assertIn('next drive', row.reason)
 

@@ -169,7 +169,7 @@ class TestControllerFeature(unittest.TestCase):
     self.assertEqual(self.cp.lateralTuning.which(), 'pid')
     original = self.cp.as_reader().as_builder().to_bytes()
     self.assertEqual(self.require_row().choices, ('Stock Controller', 'Torque Controller', 'StarPilot Controller'))
-    self.assertEqual(self.require_row().value, 'Stock Controller')
+    self.assertEqual(self.require_row().value, 'Torque Controller')   # a PID Honda defaults to the stock torque controller
     self.assertIsNone(self.row('ForceAutoTuneOff'))
     self.assertTrue(read_preference(self.params, self.cp).enabled)
     self.assertIsNone(self.params.get('ForceAutoTuneOff'))

@@ -41,7 +41,7 @@ class TestOnroadAxes(unittest.TestCase):
     self.ui = vehicle_ui(self.enterContext(TemporaryDirectory()),
                          carFingerprint='', openpilotLongitudinalControl=True, pcmCruise=False)
     car = self.ui.sm["carState"]
-    car.brakePressed = False
+    car.brakePressed = car.gasPressed = False
     car.canValid = True
     car.canTimeout = False
     car.cruiseState = NS(enabled=False)

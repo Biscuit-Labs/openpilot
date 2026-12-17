@@ -23,6 +23,7 @@ class TestSettingsClockRace(unittest.TestCase):
     self.drive = module.SelfdriveD.__new__(module.SelfdriveD)
     self.drive.CP = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC_BOSCH)
     self.drive.CP.openpilotLongitudinalControl = True
+    self.drive.long_cp, self.drive.icbm_long = self.drive.CP, False
     self.drive.params = self.source.params
     self.drive.conditional_replay = True
     self.drive.conditional_settings = self.source.owner

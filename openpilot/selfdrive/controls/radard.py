@@ -562,7 +562,9 @@ def main() -> None:
     optional_services.append('xcpRadar')
   sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'] + optional_services, poll='modelV2',
                            ignore_alive=optional_services, ignore_avg_freq=optional_services, ignore_valid=optional_services)
-  adjacent_enabled = feature_enabled(params, CP, 'conditional', os.environ) and 'REPLAY' not in os.environ
+  from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active, planner_cp
+  conditional_cp = planner_cp(CP) if icbm_planner_active(CP, params) else CP
+  adjacent_enabled = feature_enabled(params, conditional_cp, 'conditional', os.environ) and 'REPLAY' not in os.environ
   pm = messaging.PubMaster(['radarState', 'starpilotRadarState'] if adjacent_enabled else ['radarState'])
 
   from openpilot.starpilot.car.tesla.preap_radard import is_preap_radar

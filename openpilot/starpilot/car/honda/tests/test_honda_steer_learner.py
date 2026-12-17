@@ -173,3 +173,13 @@ def test_pid_honda_forced_to_torque_gets_no_learner(toggle, tmp_path):
   ci = CarInterface(prepared)
   configure_controller(ci, params)
   assert ci.CC.lat_model is None
+
+
+def test_pid_honda_converted_by_the_default_gets_no_learner(toggle):
+  from openpilot.starpilot.vehicle_preferences import VehicleStartupPreferences
+  cp = VehicleStartupPreferences(controller_selection=None).prepare(cp_for(CAR.HONDA_CIVIC))
+  assert cp.lateralTuning.which() == "torque"   # the default made it the stock torque controller, no saved choice
+  assert steer_learner.supported(cp)   # indistinguishable from a torque tune by the CarParams alone ...
+  assert learner_of(cp).CC.lat_model is None   # ... but the learner stays torque-tune-only
+  native = cp_for(CAR.ACURA_MDX_3G)
+  assert learner_of(native).CC.lat_model is not None

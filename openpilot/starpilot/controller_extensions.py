@@ -177,9 +177,9 @@ def configure_controller(CI, params):
   if controller is not None and cp.brand == "honda" and hasattr(controller, "lat_model"):
     # Steering auto-learner (opendbc/car/honda/lateral_model.py, mvl-boston): torque-tune Honda, toggle on, read once
     from openpilot.starpilot.car.honda.steer_learner import SteerLearnerStore, active as steer_learner_active
-    from openpilot.starpilot.lateral.controller_selection import read_selection
-    try:
-      converted_pid = read_selection(params, cp).force_torque   # a PID Honda forced to torque is not a native torque tune
+    from openpilot.starpilot.lateral.controller_selection import honda_native_pid, read_selection
+    try:   # a PID Honda converted to torque (default or saved choice) is not a native torque tune
+      converted_pid = honda_native_pid(cp) or read_selection(params, cp).force_torque
     except Exception:
       converted_pid = False
     if not converted_pid and steer_learner_active(cp, params):

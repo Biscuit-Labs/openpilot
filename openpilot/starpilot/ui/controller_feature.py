@@ -37,7 +37,7 @@ SETUP_LIMITS = {**dict.fromkeys(SETUP_DEFAULTS, 128), LEARNING_PREFERENCES_KEY: 
 HONDA_REASON = 'StarPilot Controller is not available on Honda. '
 HONDA_TORQUE_REASON = ('Torque-tuned Hondas use the stock torque controller with the Honda steering learner, which is on by default ' +
                        "and learns how your car's steering responds as you drive. ATM mods use the angle controller.")
-HONDA_OTHER_REASON = 'The stock controller is used. ATM mods use the angle controller.'
+HONDA_OTHER_REASON = 'The stock torque controller is the default. ATM mods use the angle controller.'
 
 
 def honda_reason(CP) -> str | None:
@@ -46,7 +46,8 @@ def honda_reason(CP) -> str | None:
     if CP.brand != 'honda':
       return None
     from opendbc.car.honda.steer_learner import supported
-    return HONDA_REASON + (HONDA_TORQUE_REASON if supported(CP) else HONDA_OTHER_REASON)
+    from openpilot.starpilot.lateral.controller_selection import honda_native_pid
+    return HONDA_REASON + (HONDA_TORQUE_REASON if supported(CP) and not honda_native_pid(CP) else HONDA_OTHER_REASON)
   except (AttributeError, TypeError, ValueError, OverflowError):
     return None
 

@@ -88,6 +88,7 @@ class TestModeTransport(unittest.TestCase):
                               vehicle_fingerprint=lambda: cp.carFingerprint, vehicle_params=lambda: cp)
     drive = SelfdriveD.__new__(SelfdriveD)
     drive.params, drive.CP = self.params, cp
+    drive.long_cp, drive.icbm_long = cp, False
     drive.conditional_replay = True
     drive.conditional_settings, drive.conditional_consumer = self.owner, self.consumer
     drive.conditional_car_state_valid = drive.initialized = drive.enabled = True
@@ -251,6 +252,7 @@ class TestModeTransport(unittest.TestCase):
 
   def test_actual_selfdrived_owner_preserves_stock_and_separates_axes(self):
     drive = SelfdriveD.__new__(SelfdriveD)
+    drive.long_cp, drive.icbm_long = SimpleNamespace(openpilotLongitudinalControl=True, passive=False), False
     drive.conditional_replay = False
     drive.requested_experimental_mode = True
     drive.update_conditional_mode(None)

@@ -49,9 +49,9 @@ from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePolicy
 from openpilot.starpilot.lateral.auto_lane_change import (
-  ClockEpochGuard, auto_evidence, auto_trigger_engaged, paired_clocks_ns, session_policy, steering_capable,
+  ClockEpochGuard, auto_evidence_status, auto_trigger_engaged, paired_clocks_ns, session_policy, steering_capable,
 )
-from openpilot.starpilot.lateral.blendful import Blendful, custom_model_driving
+from openpilot.starpilot.lateral.blendful import Blendful, blendful_model_driving
 from openpilot.starpilot.lateral.blendful_feedback import feedback_message
 from openpilot.starpilot.lateral.lane_change_status_wire import (
   Direction as StatusDirection, LaneChangeStatus, Phase as StatusPhase, encode_optional as encode_lane_status,
@@ -599,10 +599,11 @@ def main(demo=False):
   catalog_timing = CatalogInferenceTiming()
 
   # Blendful lateral policy (sunnypilot PR #2073): a curvature correction blended on top of the model's own
-  # steering. Mutual exclusion with starpilot Lane Centering: enabled only for a custom (non-default) model
-  # while the Blendful param is on and the LaneCentering param is off (Lane Centering wins when both are on). That
-  # runtime state is published as starpilotBlendfulState.enabled; the lane centering host refuses only while it is
-  # true, so the two never apply at the same time and a Blendful toggle that is not running never blocks Lane Centering.
+  # steering. Mutual exclusion with starpilot Lane Centering: enabled for any picker model (Scarab included) or the
+  # handed-over Jetson model while the Blendful param is on and the LaneCentering param is off (Lane Centering wins
+  # when both are on). That runtime state is published as starpilotBlendfulState.enabled; the lane centering host
+  # refuses only while it is true, so the two never apply at the same time and a Blendful toggle that is not running
+  # never blocks Lane Centering.
   blendful = Blendful()
   blendful_enabled = False
   params_ticks = 0
@@ -654,8 +655,8 @@ def main(demo=False):
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
     if params_ticks % 60 == 0:
-      custom_model = custom_model_driving(model, jetlink_model, (DEFAULT_SMALL, BUNDLED_CURRENT))
-      blendful_enabled = params.get_bool("Blendful") and not params.get_bool("LaneCentering") and custom_model
+      blendful_model = blendful_model_driving(model, jetlink_model)
+      blendful_enabled = params.get_bool("Blendful") and not params.get_bool("LaneCentering") and blendful_model
     params_ticks += 1
     lateral_delay = sm["lateralDelay"].lateralDelay
     subaru_tau = subaru_smooth_seconds(v_ego, subaru_smoothing)
@@ -808,11 +809,13 @@ def main(demo=False):
       direction = -1 if car_state.leftBlinker and not car_state.rightBlinker else (1 if car_state.rightBlinker and not car_state.leftBlinker else 0)
       mono_now_ns, boot_now_ns, clock_skew_ns = paired_clocks_ns()
       runtime_lane_policy = refresh_lane_change_policy(lane_preferences, DH, car_state, mono_now_ns, auto_vehicle_capable)
-      auto_ready = (runtime_lane_policy.auto_lane_change and direction != 0 and
-                    lane_clock_guard.ready(sm, mono_now_ns, boot_now_ns, clock_skew_ns) and
-                    auto_evidence(sm, modelv2_send.modelV2, direction, runtime_lane_policy.minimum_lane_width_m,
-                                  now_mono_ns=mono_now_ns, now_boot_ns=boot_now_ns,
-                                  model_valid=bool(modelv2_send.valid), vehicle_capable=auto_vehicle_capable))
+      auto_ready = lane_too_narrow = False
+      if (runtime_lane_policy.auto_lane_change and direction != 0 and
+          lane_clock_guard.ready(sm, mono_now_ns, boot_now_ns, clock_skew_ns)):
+        auto_ready, lane_too_narrow = auto_evidence_status(
+          sm, modelv2_send.modelV2, direction, runtime_lane_policy.minimum_lane_width_m,
+          now_mono_ns=mono_now_ns, now_boot_ns=boot_now_ns,
+          model_valid=bool(modelv2_send.valid), vehicle_capable=auto_vehicle_capable)
       signal_turn = navigation_turn.signal_model.observe(
         sm, modelv2_send.modelV2, model_ns=int(modelv2_send.logMonoTime), now_ns=mono_now_ns, now_boot_ns=boot_now_ns,
         valid=bool(modelv2_send.valid), enabled=bool(turn_supported and navigation_turn.steering_capable and
@@ -820,7 +823,7 @@ def main(demo=False):
         clock_skew_ns=clock_skew_ns, lane_change_state=DH.lane_change_state)
       engaged = bool(sm['carControl'].latActive)
       DH.update(car_state, lane_change_available and sm['carControl'].latActive, lane_change_prob,
-                auto_evidence=auto_ready, engaged=auto_trigger_engaged(sm, runtime_lane_policy,
+                auto_evidence=auto_ready, lane_too_narrow=lane_too_narrow, engaged=auto_trigger_engaged(sm, runtime_lane_policy,
                   openpilot_longitudinal=bool(CP.openpilotLongitudinalControl), now_mono_ns=mono_now_ns),
                 navigation_turn=signal_turn or navigation_turn.forced_active,
                 route_turn=matching_turn_signal(sm, mono_now_ns, supported=navigation_turn.automatic_turn_enabled))

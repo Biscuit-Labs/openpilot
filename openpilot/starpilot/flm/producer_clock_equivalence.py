@@ -22,7 +22,7 @@ PRODUCER_SOURCE_HASHES = (
   # schedule was removed; reprojectd's camera source and the lateral-source param are gone, 2026-12-03; Chronos light_transform
   # warp after calibration, 2026-12-07; StarPilot 7.1.0's VW/Kona/Bolt steering smoothing; StarPilot 7.1.2, 2026-12-15;
   # #305 pose-distrust flag, 2026-12-16); same frame clock path
-  ('openpilot', 'selfdrive/modeld/modeld.py', '7a94a60c61f5ce4a313afa2c5764ff50c52c2b47e73d49fe314e1d0a4a5cd064'),
+  ('openpilot', 'selfdrive/modeld/modeld.py', '30415d51515339a7060aeb8c0e4cd65f5f6f7cc7c8c0a3ac78559c0d6e3aa44d'),
   ('openpilot', 'starpilot/car/gm/model_smoothing.py', '1511413c76c32c815b83bb02f3454f743e046a09b8b654187fed3e1042d6949f'),
   ('openpilot', 'starpilot/car/volkswagen/model_smoothing.py', '50bd49cc18ceef6b044ce71a4ab6e31a4ba6f1ecb9b4a6a521ff9c50f05e438d'),
   ('openpilot', 'starpilot/car/hyundai/model_smoothing.py', '28b1b8c64dd2d8e83f1bc71d39de7f797741d0911b39b7184a6e2d7d34d75243'),

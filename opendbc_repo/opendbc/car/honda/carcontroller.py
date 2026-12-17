@@ -525,7 +525,7 @@ class CarController(CarControllerBase):
       can_sends.extend(hondacan.create_lkas_hud(self.packer, self.CAN.lkas, self.CP, hud_control, CC.latActive,
                                                 steering_available, alert_steer_required, CS.lkas_hud,
                                                 lanes_active=CC.latActive and not overridden and steering_available and not steer_maxed,
-                                                lanes_outline=engaged))
+                                                lanes_outline=engaged, steer_maxed=steer_maxed))
 
       if self.CP.openpilotLongitudinalControl:
         # TODO: combining with create_acc_hud block above will change message order and will need replay logs regenerated

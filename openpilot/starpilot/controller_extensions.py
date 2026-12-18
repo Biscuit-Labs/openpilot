@@ -45,6 +45,20 @@ class ResumePlanInputs:
             self.freshness.current(self.sm) and not self.sm['longitudinalPlan'].shouldStop)
 
 
+def torqued_factor_source():
+  """A callable giving torqued's live latAccelFactor (lateralTorqueParameters) when it is valid and in use, else None. Its own
+  one-service SubMaster, so card's service lists stay untouched; the Honda steer learner polls it about once a second."""
+  sm = messaging.SubMaster(["lateralTorqueParameters"])
+
+  def read():
+    sm.update(0)
+    ltp = sm["lateralTorqueParameters"]
+    if sm.seen["lateralTorqueParameters"] and ltp.valid and ltp.useParams:
+      return float(ltp.latAccelFactorFiltered)
+    return None
+  return read
+
+
 def configure_controller(CI, params):
   cp = CI.CP
   controller = CI.CC
@@ -187,6 +201,7 @@ def configure_controller(CI, params):
       store = SteerLearnerStore(params)
       controller.lat_model = HondaLateralModel(cp.lateralTuning.torque.latAccelFactor, store.get)
       controller.lat_model_store = store
+      controller.torqued_factor_source = torqued_factor_source()
 
   if cp.brand == "honda" and hasattr(getattr(CI, "CS", None), "steer_threshold_learner"):
     # Steer-threshold learner (opendbc/car/honda/steer_threshold_learner.py): toggle off by default, read once at car start

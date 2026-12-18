@@ -8,7 +8,7 @@ from opendbc.car import DT_CTRL
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda.lateral_model import (CEILING_KEY, CEILING_MAX, DEFAULT_LAT_ACCEL_FACTOR, FF_CORRECTION_MAX,
                                              FF_SATURATION_FADE, FIT_INTERVAL, FRICTION_FIRST_INTERVAL, GAIN_BINS_MPH, GAIN_BINS_MS,
-                                             GAIN_DIFF_WINDOW, GAIN_TORQUED_ANCHOR_MPH,
+                                             GAIN_DIFF_WINDOW, GAIN_TORQUED_ANCHOR_MPH, TORQUED_ANCHOR_STEP,
                                              GAIN_KEY_FMT, GAIN_MAX, GAIN_MAX_WIRE, GAIN_MIN, GAIN_OVER_RATIO, MAX_LAT_ACCEL,
                                              MAX_LAT_JERK_DOWN, MAX_LAT_JERK_UP, PLANT_TAU_DEFAULT, PLANT_TAU_KEY, PRESS_HOLDOFF,
                                              RATE_MIN_R2, RATE_MIN_SAMPLES, SHAPE_ANCHOR_LAT_ACCEL, SPEED_CLASSES,
@@ -248,6 +248,67 @@ class TestHondaLateralModel(unittest.TestCase):
     again = make_model(json.loads(json.dumps(new)))
     self.assertAlmostEqual(again.wire_delay, WIRE_DELAY_DEFAULT)
     self.assertAlmostEqual(again.plant_tau, PLANT_TAU_DEFAULT)
+
+  def test_anchor_follows_torqued_factor_rate_limited_and_clipped(self):
+    idx = GAIN_BINS_MPH.index(GAIN_TORQUED_ANCHOR_MPH)
+    model = make_model()
+    model.set_torqued_factor(DEFAULT_LAT_ACCEL_FACTOR + 1.0)   # a torqued jump does not step the table
+    self.assertAlmostEqual(model.gains[idx], DEFAULT_LAT_ACCEL_FACTOR + TORQUED_ANCHOR_STEP)
+    for _ in range(20):
+      model.set_torqued_factor(DEFAULT_LAT_ACCEL_FACTOR + 0.01)
+    self.assertAlmostEqual(model.gains[idx], DEFAULT_LAT_ACCEL_FACTOR + 0.01)   # arrives, does not overshoot
+    for _ in range(5000):
+      model.set_torqued_factor(1e6)
+    self.assertAlmostEqual(model.gains[idx], GAIN_MAX)
+    for _ in range(50000):
+      model.set_torqued_factor(1e-6)
+    self.assertAlmostEqual(model.gains[idx], GAIN_MIN)
+
+  def test_anchor_ignores_bad_factors_and_none_reverts(self):
+    idx = GAIN_BINS_MPH.index(GAIN_TORQUED_ANCHOR_MPH)
+    model = make_model()
+    for _ in range(10):
+      model.set_torqued_factor(DEFAULT_LAT_ACCEL_FACTOR + 0.02)
+    held = model.gains[idx]
+    for bad in (float("nan"), float("inf"), -float("inf"), 0.0, -1.0, "x", object()):
+      model.set_torqued_factor(bad)
+      self.assertEqual(model.gains[idx], held)
+    for _ in range(100):
+      model.set_torqued_factor(None)
+    self.assertAlmostEqual(model.gains[idx], DEFAULT_LAT_ACCEL_FACTOR)
+
+  def test_torqued_factor_leaves_feedforward_and_persistence_alone(self):
+    ref, fed = make_model(), make_model()
+    for _ in range(100):
+      fed.set_torqued_factor(DEFAULT_LAT_ACCEL_FACTOR + 0.1)
+    self.assertEqual(fed.lat_accel_factor, ref.lat_accel_factor)
+    self.assertEqual(fed.gain_prior, ref.gain_prior)
+    self.assertEqual(fed.learned_values(), ref.learned_values())
+    # away from the 40 mph bin the correction is the same; feedforward is normalised by the static value
+    for v in (5 * CV.MPH_TO_MS, 10 * CV.MPH_TO_MS):
+      self.assertEqual(fed.feedforward_correction(0.002, v), ref.feedforward_correction(0.002, v))
+    self.assertEqual(fed.feedforward_correction(0.0, 40 * CV.MPH_TO_MS), 0.0)
+    # at the anchor the model's own gain moved, the normaliser did not
+    v40 = 40 * CV.MPH_TO_MS
+    la = 0.002 * v40 * v40
+    self.assertNotEqual(fed.feedforward_correction(0.002, v40), ref.feedforward_correction(0.002, v40))
+    self.assertAlmostEqual(ref.feedforward_correction(0.002, v40), 0.0, places=3)
+    self.assertGreater(la, 0.0)
+
+  def test_feeding_the_models_own_anchor_back_does_not_ratchet(self):
+    # a fixed point: torqued reporting what the table already holds moves nothing, over many 1 Hz calls. This does not
+    # model torqued fitting the car's response (a true closed loop needs the plant), only that the follow cannot drift.
+    idx = GAIN_BINS_MPH.index(GAIN_TORQUED_ANCHOR_MPH)
+    model = make_model()
+    start = model.gains[idx]
+    for _ in range(5000):
+      model.set_torqued_factor(model.gains[idx])
+    self.assertEqual(model.gains[idx], start)
+    # and a small torqued excursion that returns leaves the table where it began
+    for target in (start + 0.05, start):
+      for _ in range(100):
+        model.set_torqued_factor(target)
+    self.assertAlmostEqual(model.gains[idx], start)
 
   def test_torqued_anchor_bin_not_learned_or_persisted(self):
     model = make_model({GAIN_KEY_FMT.format(slot=GAIN_TORQUED_ANCHOR_MPH): 9.0})

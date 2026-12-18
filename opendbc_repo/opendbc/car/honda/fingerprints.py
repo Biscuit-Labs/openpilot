@@ -199,6 +199,7 @@ FW_VERSIONS = {
       b'39990-TBA-A030\x00\x00',
       b'39990+TBA+A030\x00\x00',  # angle PTM image (EPS build 0x0C on)
       b'39990-TBG-A030\x00\x00',
+      b'39990+TBG+A030\x00\x00',  # angle PTM image (EPS build 0x0C on)
       b'39990-TEA-T020\x00\x00',
       b'39990-TEG-A010\x00\x00',
       b'39990+TEG+A010\x00\x00',  # angle PTM image (EPS build 0x0C on)
@@ -541,6 +542,7 @@ FW_VERSIONS = {
     ],
     (Ecu.eps, 0x18da30f1, None): [
       b'39990-T5R-C020\x00\x00',
+      b'39990+T5R+C020\x00\x00',  # angle PTM image (EPS build 0x0C on)
       b'39990-T5R-C030\x00\x00',
       b'39990+T5R+C030\x00\x00',  # angle PTM image (EPS build 0x0C on)
     ],

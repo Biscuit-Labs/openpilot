@@ -204,6 +204,8 @@ class CarController(CarControllerBase):
     # only where honda/steer_learner.supported(CP) and the HondaSteerLearner toggle hold). lat_model_store persists it.
     self.lat_model = None
     self.lat_model_store = None
+    # callable returning torqued's live latAccelFactor or None (set by controller_extensions with the learner); read ~1 Hz
+    self.torqued_factor_source = None
     self.steer_limit = 1.0
     self.steer_torque = 0.0
     # frames the driver has been turning the wheel (+) or let go (-), for the cluster lanes
@@ -580,6 +582,9 @@ class CarController(CarControllerBase):
       # effective torque (request plus only the limiting that happened), not the raw wire: controlsd freezes the
       # integrator when this differs from the request, and torqued fits latAccelFactor to it (lateral_model, "Reporting")
       new_actuators.torque = self.lat_model.reported_torque(actuators.torque, self.steer_torque, self.last_torque, self.steer_limit)
+
+    if self.lat_model is not None and self.torqued_factor_source is not None and self.frame % 100 == 50:
+      self.lat_model.set_torqued_factor(self.torqued_factor_source())
 
     if self.lat_model is not None and self.lat_model_store is not None and self.frame % 6000 == 3000:
       self.lat_model_store.put(self.lat_model.learned_values())

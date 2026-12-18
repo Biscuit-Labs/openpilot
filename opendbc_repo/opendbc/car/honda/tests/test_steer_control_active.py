@@ -90,3 +90,14 @@ def test_learner_not_attached_ignores_the_bit():
     drive(ci)
     out.append(ci.CC.last_torque)
   assert out[0] == out[1] != 0.0
+
+
+def test_torqued_factor_source_is_polled_about_once_a_second():
+  from opendbc.car.honda.lateral_model import GAIN_BINS_MPH, GAIN_TORQUED_ANCHOR_MPH, TORQUED_ANCHOR_STEP
+  idx = GAIN_BINS_MPH.index(GAIN_TORQUED_ANCHOR_MPH)
+  ci = learner_interface()
+  calls = []
+  ci.CC.torqued_factor_source = lambda: calls.append(1) or DEFAULT_LAT_ACCEL_FACTOR + 1.0
+  drive(ci, 250)
+  assert len(calls) == 2   # frames 50 and 150 of the 100 Hz loop (250 calls are frames 0..249)
+  assert abs(ci.CC.lat_model.gains[idx] - (DEFAULT_LAT_ACCEL_FACTOR + 2 * TORQUED_ANCHOR_STEP)) < 1e-9

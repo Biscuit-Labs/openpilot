@@ -438,7 +438,7 @@ Persisting the tables needs the ``HondaLatGainNNParams``, ``HondaLatShapeNNParam
 param writer and that table simply restarts from the priors each drive.
 """
 from collections import deque
-from math import copysign
+from math import copysign, isfinite
 
 import numpy as np
 
@@ -456,6 +456,7 @@ GAIN_BINS_MS = tuple(mph * CV.MPH_TO_MS for mph in GAIN_BINS_MPH)
 # 40 mph bin mirrors torqued's scalar latAccelFactor; not independently learned (HondaLatGain40Params ignored).
 GAIN_TORQUED_ANCHOR_MPH = 40
 GAIN_TORQUED_ANCHOR_IDX = GAIN_BINS_MPH.index(GAIN_TORQUED_ANCHOR_MPH)
+TORQUED_ANCHOR_STEP = 0.002   # max move of the anchor per set_torqued_factor call (fed about 1 Hz)
 GAIN_MIN = 0.10
 GAIN_MAX = 8.00                                   # above every Honda torque tune (ACURA_MDX_4G_MMR: 6.0)
 GAIN_KEY_FMT = "HondaLatGain{slot:02d}Params"
@@ -825,6 +826,7 @@ class HondaLateralModel:
       float(lat_accel_factor) if lat_accel_factor and lat_accel_factor > 0.1 else DEFAULT_LAT_ACCEL_FACTOR
     )
     self.gain_prior = _clip(self.lat_accel_factor, GAIN_MIN, GAIN_MAX)
+    self.anchor_gain = self.gain_prior   # what the 40 mph bin holds; set_torqued_factor moves it, never persisted
     self.gains = []
     for mph in GAIN_BINS_MPH:
       if mph == GAIN_TORQUED_ANCHOR_MPH:
@@ -957,8 +959,26 @@ class HondaLateralModel:
     return float(np.interp(v_ego, GAIN_BINS_MS, self.gains))
 
   def _pin_torqued_gain_anchor(self):
-    """Keep the 40 mph bin equal to latAccelFactor so it does not compete with torqued."""
-    self.gains[GAIN_TORQUED_ANCHOR_IDX] = self.gain_prior
+    """Keep the 40 mph bin on torqued's factor (the CarParams value until torqued is fed) so it does not compete with torqued."""
+    self.gains[GAIN_TORQUED_ANCHOR_IDX] = self.anchor_gain
+
+  def set_torqued_factor(self, factor):
+    """Follow torqued's live latAccelFactor with the 40 mph bin only (departs from MVL, which pins the CarParams value).
+    None goes back to the CarParams value; a non-finite or non-positive value is ignored. The anchor moves at most
+    TORQUED_ANCHOR_STEP per call (the caller feeds this about 1 Hz) and is clipped like any gain. lat_accel_factor, the
+    feedforward normalisation, stays the static CarParams value so torqued and this model do not chase each other."""
+    if factor is None:
+      target = self.gain_prior
+    else:
+      try:
+        factor = float(factor)
+      except (TypeError, ValueError):
+        return
+      if not isfinite(factor) or factor <= 0.0:
+        return
+      target = _clip(factor, GAIN_MIN, GAIN_MAX)
+    self.anchor_gain += _clip(target - self.anchor_gain, -TORQUED_ANCHOR_STEP, TORQUED_ANCHOR_STEP)
+    self._pin_torqued_gain_anchor()
 
   @property
   def plant_alpha(self):

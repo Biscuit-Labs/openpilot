@@ -8,8 +8,9 @@ import { GxNotice } from "./notice.js"
 export const validProviderStatus = value => value && ["comma", "konik"].includes(value.active) &&
   ["comma", "konik"].includes(value.selected) && /^[a-f0-9]{64}$/.test(value.revision) &&
   typeof value.restartRequired === "boolean" && typeof value.canSelect === "boolean" &&
-  Array.isArray(value.providers) && value.providers.length === 2 &&
-  ["comma", "konik"].every(name => value.providers.filter(p => p.id === name).length === 1) &&
+  // the server lists only the selectable providers (Konik only on this fork: provider.ALLOWED_PROVIDERS)
+  Array.isArray(value.providers) && value.providers.length >= 1 &&
+  new Set(value.providers.map(p => p?.id)).size === value.providers.length &&
   value.providers.every(p => ["comma", "konik"].includes(p.id) && typeof p.label === "string" &&
     p.url === (p.id === "comma" ? "https://connect.comma.ai" : "https://stable.konik.ai"))
 

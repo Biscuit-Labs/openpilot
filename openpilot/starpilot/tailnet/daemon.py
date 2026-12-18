@@ -22,6 +22,7 @@ from openpilot.starpilot.tailnet import install as installer
 
 TICK_S = 2.0
 STATUS_S = 5.0
+PROGRESS_S = 5.0
 INSTALL_BACKOFF_S = (60, 600, 3600)
 RESTART_BACKOFF_S = (5, 30, 120, 600)
 MAX_LOG_BYTES = 2 * 1024 * 1024
@@ -135,17 +136,33 @@ class Tailnetd:
     if not self.network_ok():
       self.publish(state='waiting_network', message='Waiting for Wi-Fi to download Tailscale (38 MB)')
       return False
-    self.publish(state='installing', message=f'Downloading Tailscale {installer.VERSION}', downloaded=0)
+    partial = installer.partial_path(self.layout, installer.VERSION)
+    start = partial.stat().st_size if partial.exists() else 0
+    self.publish(state='installing', message=f'Downloading Tailscale {installer.VERSION}', downloaded=start,
+                 total=installer.SIZE)
+    shown = [self.clock()]
+
+    def progress(n: int) -> None:
+      self.status['downloaded'] = n
+      if self.clock() - shown[0] >= PROGRESS_S:   # Galaxy reads status.json: keep it current on a slow link
+        shown[0] = self.clock()
+        self.publish()
+
     try:
-      self.install(self.layout, progress=lambda n: self.status.update(downloaded=n))
+      self.install(self.layout, progress=progress)
     except Exception as e:
+      # a failure that still moved the download forward retries soon: the next attempt resumes where this one stopped
+      if self.status.get('downloaded', 0) > start:
+        self.install_failures = 0
+      self.status['downloaded'] = partial.stat().st_size if partial.exists() else 0   # what the next try resumes from
       delay = INSTALL_BACKOFF_S[min(self.install_failures, len(INSTALL_BACKOFF_S) - 1)]
       self.install_failures += 1
-      self.install_at = now + delay
+      self.install_at = self.clock() + delay   # from the failure: an attempt on slow Wi-Fi can run for many minutes
       self.publish(state='error', message=f'Tailscale could not be installed: {e}')
       return False
     self.install_failures = 0
     self.status.pop('downloaded', None)
+    self.status.pop('total', None)
     return True
 
   def ensure_daemon(self) -> bool:

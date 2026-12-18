@@ -99,8 +99,13 @@ class LaneMapSource:
     from openpilot.starpilot.tailnet.install import VERSION
     on = tailnet.enabled()
     st = tailnet.read_status() if on else {}
-    keep = ('state', 'message', 'auth_url', 'ips', 'dns_name', 'tailnet', 'key_expiry', 'downloaded', 'updated')
-    return {'enabled': on, 'version': VERSION, **{k: st[k] for k in keep if k in st}}
+    keep = ('state', 'message', 'auth_url', 'ips', 'dns_name', 'tailnet', 'key_expiry', 'downloaded', 'total', 'updated')
+    try:
+      offroad = bool(self.params().get_bool('IsOffroad'))
+    except Exception:
+      offroad = None
+    # offroad lets Galaxy tell "waiting for the car to park" apart from "parked, but tailnetd never reported"
+    return {'enabled': on, 'version': VERSION, 'offroad': offroad, **{k: st[k] for k in keep if k in st}}
 
   def tailscale_action(self, action: str) -> dict:
     from openpilot.starpilot import tailnet

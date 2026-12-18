@@ -244,10 +244,12 @@ export const LaneMapPage = {
         case "connected": return `Connected${t.tailnet ? " to " + t.tailnet : ""}${t.ips?.length ? " as " + t.ips[0] : ""}`
         case "needs_login": return "Waiting for you to log in"
         case "needs_approval": return "Waiting for approval in the Tailscale admin console"
-        case "installing": return `Downloading Tailscale ${t.version}${t.downloaded ? ` (${Math.round(t.downloaded / 1048576)} MB)` : ""}`
+        case "installing": return `Downloading Tailscale ${t.version}${t.downloaded ? ` (${Math.round(t.downloaded / 1048576)}${t.total ? ` of ${Math.round(t.total / 1048576)}` : ""} MB)` : ""}`
+        case "error": if (t.downloaded && t.total) return `${t.message || "Tailscale ran into a problem"} (${Math.round(t.downloaded / 1048576)} of ${Math.round(t.total / 1048576)} MB kept; it picks up from there)`
+          return t.message || "Tailscale ran into a problem"
         case "waiting_network": return "Waiting for Wi-Fi to download Tailscale (38 MB)"
-        case "error": return t.message || "Tailscale ran into a problem"
-        case "stopped": case undefined: return "Starts when the car is parked"
+        case undefined: return t.offroad ? "Turned on, but tailnetd hasn't started. If this stays for a minute, reboot the device." : "Starts when the car is parked"
+        case "stopped": return "Starts when the car is parked"
         default: return t.message || "Starting"
       }
     },

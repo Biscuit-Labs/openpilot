@@ -89,6 +89,58 @@ class TestInstall(unittest.TestCase):
     with self.assertRaises(installer.InstallFailed):
       self.run_install(tarball(), url='http://pkgs.tailscale.com/x.tgz')
 
+  def ranged_opener(self, data, honor_range=True, seen=None):
+    def opener(request, timeout):
+      rng = request.get_header('Range') if hasattr(request, 'get_header') else None
+      if seen is not None:
+        seen.append(rng)
+      if rng and honor_range:
+        r = Response(data[int(rng.removeprefix('bytes=').rstrip('-')):])
+        r.status = 206
+        return r
+      return Response(data)
+    return opener
+
+  def test_resumes_a_partial_download(self):
+    data = tarball()
+    partial = installer.partial_path(self.layout, '9.9.9')
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(data[:100])
+    seen, sizes = [], []
+    out = installer.install(self.layout, opener=self.ranged_opener(data, seen=seen), version='9.9.9',
+                            sha256=hashlib.sha256(data).hexdigest(), progress=sizes.append)
+    self.assertEqual(seen, ['bytes=100-'])
+    self.assertEqual(sizes[0], 100)
+    self.assertEqual(sizes[-1], len(data))
+    self.assertEqual((out / 'tailscaled').read_bytes(), b'daemon')
+    self.assertFalse(partial.exists())
+
+  def test_starts_over_when_the_server_ignores_range(self):
+    data = tarball()
+    partial = installer.partial_path(self.layout, '9.9.9')
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(b'junk' * 10)
+    out = installer.install(self.layout, opener=self.ranged_opener(data, honor_range=False), version='9.9.9',
+                            sha256=hashlib.sha256(data).hexdigest())
+    self.assertEqual((out / 'tailscale').read_bytes(), b'cli')
+
+  def test_keeps_the_partial_file_when_interrupted_and_drops_a_bad_one(self):
+    data = tarball()
+
+    class Cut(Response):
+      def read(self, n=-1):
+        if self.tell() >= 50:
+          raise TimeoutError('slow wifi')
+        return super().read(min(n, 50 - self.tell()))
+    with self.assertRaises(TimeoutError):
+      installer.install(self.layout, opener=lambda u, timeout: Cut(data), version='9.9.9',
+                        sha256=hashlib.sha256(data).hexdigest())
+    partial = installer.partial_path(self.layout, '9.9.9')
+    self.assertEqual(partial.read_bytes(), data[:50])
+    with self.assertRaises(installer.InstallFailed):
+      installer.install(self.layout, opener=self.ranged_opener(data), version='9.9.9', sha256='0' * 64)
+    self.assertFalse(partial.exists())
+
   def test_removes_older_releases(self):
     (self.layout.releases / '1.0.0').mkdir(parents=True)
     self.run_install(tarball())
@@ -169,6 +221,26 @@ class TestDaemon(unittest.TestCase):
     self.now[0] += 10
     self.tick()
     self.assertEqual(len([a for a in self.started if 'tailscaled' in a[0]]), 2)
+
+  def test_download_progress_reaches_galaxy_and_a_partial_failure_retries_soon(self):
+    for n in installer.BINARIES:
+      (self.layout.release(installer.VERSION) / n).unlink()
+    seen = []
+
+    def slow_install(layout, progress):
+      for mb in range(1, 4):
+        self.now[0] += 6
+        progress(mb << 20)
+        seen.append(tailnet.read_status(self.layout).get('downloaded'))
+      installer.partial_path(layout, installer.VERSION).write_bytes(b'x' * 10)
+      raise TimeoutError('slow wifi')
+    self.d.install = slow_install
+    st = self.tick()
+    self.assertEqual(seen, [1 << 20, 2 << 20, 3 << 20])   # written to status.json while downloading
+    self.assertEqual(st['state'], 'error')
+    self.assertEqual(st['downloaded'], 10)                 # what is kept on disk for the next try
+    self.assertEqual(st['total'], installer.SIZE)
+    self.assertEqual(self.d.install_at - self.now[0], 60)   # moved forward: shortest backoff
 
   def test_waits_for_unmetered_network_to_install(self):
     import shutil

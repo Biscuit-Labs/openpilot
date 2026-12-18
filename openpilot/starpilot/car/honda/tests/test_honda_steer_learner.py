@@ -127,7 +127,6 @@ def test_carcontroller_applies_the_learner_and_reports_effective_torque(toggle):
   for ci in (with_learner, without):
     ci.update([])
     ci.CS.out = structs.CarState(vEgo=20.0)
-    ci.CS.steer_control_active = True   # the EPS reports it is reacting; with the bit low the learner zeroes last_torque
     for i in range(50):
       actuators, _ = ci.apply(cc.as_reader(), (10 + i) * 10_000_000)
     out.append(actuators)

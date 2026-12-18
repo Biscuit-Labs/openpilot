@@ -27,6 +27,7 @@ def _run(ci, torque, ticks=200, identity=IDENTITY):
   state = structs.CarState(vEgo=30.0)
   state.cruiseState.available = True
   ci.CS.out = state
+  ci.CS.steer_control_active = True   # the EPS reports it is reacting (a real car's STEER_CONTROL_ACTIVE once torque flows)
   solid = apply_torque = None
   for tick in range(ticks):
     cc = structs.CarControl(enabled=True, latActive=True)

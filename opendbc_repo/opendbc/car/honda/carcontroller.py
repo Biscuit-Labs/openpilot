@@ -324,10 +324,10 @@ class CarController(CarControllerBase):
     elif self.lat_model is not None:
       # learned feedforward on top of the torque controller's request, then ISO jerk/accel bounds and the wire bound
       # (lateral_model.update / limit); torque-tune Hondas only (steer_learner.supported)
-      # "EPS reacting" is the EPS's STEER_CONTROL_ACTIVE bit where the DBC has it (CS.steer_control_from_eps, as MVL passes it);
+      # "EPS reacting" is the EPS's STEER_CONTROL_ACTIVE bit where the DBC has it (getattr(CS, "steer_control_from_eps", False), as MVL passes it);
       # the d_ext DBCs (Accord 9G, MDX 3G, TLX 1G) have no such signal, so there it stays "no steering fault"
       fault_free = not (CS.out.steerFaultTemporary or CS.out.steerFaultPermanent)
-      eps_ok = CS.steer_control_active if CS.steer_control_from_eps else fault_free
+      eps_ok = CS.steer_control_active if getattr(CS, "steer_control_from_eps", False) else fault_free
       self.steer_torque = self.lat_model.update(torque_cmd, self.last_torque, CC.latActive, eps_ok, CS.out.steeringPressed,
                                                 CS.out.vEgo, actuators.curvature, CC.currentCurvature,
                                                 CS.out.steeringAngleDeg, CS.out.steeringRateDeg)
@@ -390,7 +390,7 @@ class CarController(CarControllerBase):
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent
       CS.eps_cal_status.note_angle_request(sent, self.apply_angle_raw / RAW_PER_DEG)
-    if not CS.steer_control_from_eps:
+    if not getattr(CS, "steer_control_from_eps", False):
       CS.steer_control_active = bool(lkas_active)   # no EPS bit in this DBC: the request stands in, for the steer-threshold learner (carstate)
     can_sends.append(hondacan.create_steering_control(self.packer, self.CAN, apply_torque, lkas_active, self.tja_control,
                                                       angle_arm=self.params.ANGLE_ARM if self.angle_mode else None,
@@ -531,7 +531,7 @@ class CarController(CarControllerBase):
       # (ported from mvl-boston/opendbc c950f161; int() mirrors apply_torque's truncation)
       steer_maxed = (self.lat_model is not None and not self.angle_mode and self.angle_sender is None and
                      abs(apply_torque) >= int(self.steer_limit * self.params.STEER_MAX))
-      if (self.lat_model is not None and not self.angle_mode and self.angle_sender is None and CS.steer_control_from_eps and
+      if (self.lat_model is not None and not self.angle_mode and self.angle_sender is None and getattr(CS, "steer_control_from_eps", False) and
           not (self.CP.flags & HondaFlags.BOSCH)):
         steer_maxed = steer_maxed or not CS.steer_control_active   # Nidec: grey lanes while the EPS is not reacting (MVL)
       can_sends.extend(hondacan.create_lkas_hud(self.packer, self.CAN.lkas, self.CP, hud_control, CC.latActive,

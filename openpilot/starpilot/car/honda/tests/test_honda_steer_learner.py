@@ -183,3 +183,23 @@ def test_pid_honda_converted_by_the_default_gets_no_learner(toggle):
   assert learner_of(cp).CC.lat_model is None   # ... but the learner stays torque-tune-only
   native = cp_for(CAR.ACURA_MDX_3G)
   assert learner_of(native).CC.lat_model is not None
+
+
+def test_state_saved_before_the_timing_keys_loads_and_gains_them():
+  """HondaSteerLearnerState written before the wire delay / plant tau were learned: loads, defaults, then persists both."""
+  from opendbc.car.honda.lateral_model import (DEFAULT_LAT_ACCEL_FACTOR, PLANT_TAU_DEFAULT, PLANT_TAU_KEY, WIRE_DELAY_DEFAULT,
+                                               WIRE_DELAY_KEY, HondaLateralModel)
+  old = {"HondaLatGain05Params": 1.1, "HondaLatGain40Params": 9.0, "HondaLatGain60Params": 2.5}
+  params = FakeParams(**{steer_learner.STATE_KEY: old})
+  store = steer_learner.SteerLearnerStore(params, threaded=False)
+  model = HondaLateralModel(DEFAULT_LAT_ACCEL_FACTOR, store.get)
+  assert model.wire_delay == pytest.approx(WIRE_DELAY_DEFAULT) and model.plant_tau == pytest.approx(PLANT_TAU_DEFAULT)
+  assert model.gains[0] == pytest.approx(1.1)   # the old state still seeds the bins it covers
+  assert model.gain(40 * 0.44704) == pytest.approx(DEFAULT_LAT_ACCEL_FACTOR)   # 40 mph pinned, the stale 9.0 ignored
+  model.wire_delay, model.plant_tau = 0.25, 1.15
+  store.put(model.learned_values())
+  saved = params.puts[steer_learner.STATE_KEY]
+  assert saved[WIRE_DELAY_KEY] == 0.25 and saved[PLANT_TAU_KEY] == 1.15
+  assert len(saved) < 40   # still one small JSON object, no new params keys
+  reloaded = HondaLateralModel(DEFAULT_LAT_ACCEL_FACTOR, steer_learner.SteerLearnerStore(params, threaded=False).get)
+  assert reloaded.wire_delay == pytest.approx(0.25) and reloaded.plant_tau == pytest.approx(1.15)

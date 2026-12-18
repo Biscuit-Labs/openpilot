@@ -38,6 +38,8 @@ DESCRIPTIONS = {
   'HondaXcpLeadPolicy': ('Adds lead rules tuned on a 10th-gen Accord on top of XCP Radar Assist, which must be on: the radar speed ' +
                          'only while fresh and from a range that matches the camera, a short hold when the pairing drops, keeping a dropped in-lane lead ' +
                          'up to 2 s, an early lead the model also sees, and a vote against a contradicted camera speed.'),
+  'xcp_auto_setup': ('Unlocks XCP on your Bosch radar and turns on XCP Radar Assist and XCP Lead Policy if your radar firmware is already mapped. ' +
+                     'If it is not mapped yet, it captures a survey file for the Biscuit Labs devs instead. Grey once your car is set up.'),
   'AlphaHondaXcpRadarAssist': (
     "XCP is a diagnostic protocol the Bosch radar unit speaks. Through it we read the radar's own " +
     "tracking data at 20 Hz: Doppler-measured speed and acceleration of the car ahead. Normally " +

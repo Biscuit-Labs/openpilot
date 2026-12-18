@@ -826,14 +826,9 @@ AUTO_TOGGLE_KEYS = ("AlphaHondaXcpRadarAssist", "HondaXcpLeadPolicy")
 def _radar_fw_supported(radar_fw: str) -> bool:
   """True only for an exact radar-FW match in the logger's Array B table (no fingerprint/Civic fallback)."""
   _ensure_comma_sys_path()
-  from types import SimpleNamespace
+  from openpilot.starpilot.car.honda import xcp_auto_setup
 
-  from openpilot.starpilot.car.honda import xcp_radar_logger as logger
-
-  # Same FW-string normalization the logger applies to CarParams.carFw.
-  cp = SimpleNamespace(carFw=[SimpleNamespace(ecu="fwdRadar", fwVersion=radar_fw.encode("ascii", errors="ignore"))])
-  fw = logger._extract_fwd_radar_fw(cp)
-  return fw is not None and fw in logger._ARRAY_B_LAYOUT_BY_FW
+  return xcp_auto_setup.fw_is_mapped(radar_fw)  # same FW-string normalization the logger applies to carFw
 
 
 def _make_params():
@@ -870,9 +865,33 @@ def _auto_enable_toggles(params) -> None:
     raise RuntimeError(f"Toggle readback failed for {', '.join(bad)}; XCP is unlocked, set them in Galaxy or re-run --auto")
 
 
+def _write_auto_state(backup_dir: Path, radar_fw: str, survey: str) -> None:
+  """Record that XCP is unlocked on this FW (read by Galaxy to grey out its button). Best effort."""
+  try:
+    from openpilot.starpilot.car.honda import xcp_auto_setup
+
+    xcp_auto_setup.write_state(backup_dir, fw=radar_fw, unlocked=True, survey=survey)
+  except (ImportError, OSError):
+    print("WARNING: could not write the XCP setup state file (Galaxy may still offer its setup button).", file=sys.stderr)
+
+
+EXPLAINER = """\
+Honda Bosch-A XCP setup tool. What this does:
+  --auto --parked   (recommended) saves a backup of the radar's setting DID 0xFD07, flips the single XCP-enable byte,
+                    then turns XCP Radar Assist + Lead Policy on if your radar firmware is already mapped, or captures a
+                    flash survey for the devs if it is not.
+  Needs: car parked, ignition ON, engine off, openpilot/pandad stopped (run `tmux kill-server && sleep 2` first).
+  Easier: press "Set up XCP automatically" in Galaxy (Drive Mode = Offroad); it does all of this for you.
+  Undo:   python3 enable_bosch_a_xcp.py --restore /data/xcp_fd07_backups/<FW>_fd07_factory_original.json --parked
+  Other modes: --status (read only), --enable/--disable, --survey-only. See README.md.
+"""
+
+
 def _auto_finish(result: dict, *, radar_fw: str, xcp, backup_dir: Path, args) -> None:
   """--auto decision after XCP is unlocked: toggles on for a mapped FW, else survey and hand the JSON to the devs."""
-  if _radar_fw_supported(radar_fw):
+  supported = _radar_fw_supported(radar_fw)
+  _write_auto_state(backup_dir, radar_fw, "not_needed" if supported else "needed")
+  if supported:
     params = _make_params()
     capable, why = _car_capable(params)
     auto_info: dict = {"supported": True, "capable": capable}
@@ -898,6 +917,7 @@ def _auto_finish(result: dict, *, radar_fw: str, xcp, backup_dir: Path, args) ->
   _print_survey_summary(survey_res, survey_out)
   if not survey_res.get("pages"):
     raise RuntimeError(f"Survey captured no pages. {restore_hint}")
+  _write_auto_state(backup_dir, radar_fw, "done")
   print(
     f"\nNEXT STEP: send this file to the Biscuit Labs devs so FW {radar_fw} can be added:\n  {survey_out}\n"
     + "After they add it and you update, run --auto --parked again."
@@ -1193,6 +1213,8 @@ def _print_survey_summary(survey_res: dict, out_path: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+  if os.environ.get("XCP_AUTO_FROM_GALAXY") != "1":
+    print(EXPLAINER)
   try:
     run(argv)
     return 0

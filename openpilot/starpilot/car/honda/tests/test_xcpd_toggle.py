@@ -46,7 +46,8 @@ def test_rows_and_apply(tmp_path):
   cp = _civic_cp()
   owner = _owner(params, cp)
   feature = HondaXcpDaemonFeature(owner, galaxy=lambda: True)
-  row, lead_row = feature.rows()  # XCP Radar Assist, then XCP Lead Policy
+  row, lead_row, setup_row = feature.rows()  # XCP Radar Assist, XCP Lead Policy, then the one-shot setup button
+  assert setup_row.label == "Set up XCP automatically"
   assert lead_row.key == LEAD_POLICY_KEY and lead_row.value == "Off" and lead_row.choices == ("Off", "On")
   assert row.key == KEY and row.label == LABEL and row.value == "Off" and row.default_value == "Off"
   assert row.choices == ("Off", "On") and row.available

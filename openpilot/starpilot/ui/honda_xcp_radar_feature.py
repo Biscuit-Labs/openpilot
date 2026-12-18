@@ -1,5 +1,7 @@
 from collections.abc import Callable
 
+from openpilot.starpilot.car.honda import xcp_auto_setup
+from openpilot.starpilot.car.honda.xcp_radar_assist import capability as assist_capability
 from openpilot.starpilot.car.honda.xcp_radar_assist import LEAD_POLICY_KEY, LEAD_POLICY_LABEL, LEAD_POLICY_REASON
 from openpilot.starpilot.car.honda.xcpd_toggle import KEY, LABEL, REASON, capability
 from openpilot.starpilot.saved_document import commit_exact
@@ -11,6 +13,7 @@ class HondaXcpRadarFeature:
   def __init__(self, owner, *, galaxy: Callable[[], bool]):
     self.owner = owner
     self.galaxy = galaxy
+    self.directory = xcp_auto_setup.DIR
 
   def capability(self):
     return capability(self.owner.vehicle_params(), self.owner.params) if self.galaxy() else None
@@ -19,8 +22,41 @@ class HondaXcpRadarFeature:
     binding = self.capability()
     if binding is None:
       return ()
-    return tuple(self._row(key, label, reason, binding) for key, label, reason in
-                 ((KEY, LABEL, REASON), (LEAD_POLICY_KEY, LEAD_POLICY_LABEL, LEAD_POLICY_REASON)))
+    return (*(self._row(key, label, reason, binding) for key, label, reason in
+              ((KEY, LABEL, REASON), (LEAD_POLICY_KEY, LEAD_POLICY_LABEL, LEAD_POLICY_REASON))),
+            self._setup_row(binding))
+
+  def _setup_status(self):
+    cp = self.owner.vehicle_params()
+    try:
+      fw = xcp_auto_setup.cp_radar_fw(cp)
+    except (AttributeError, TypeError):
+      fw = None
+    capable = assist_capability(cp, self.owner.params) is not None
+    return xcp_auto_setup.button_status(fw, capable, self.directory)
+
+  def _setup_row(self, binding):
+    available, value, reason = self._setup_status()
+    return FeatureRow(
+      xcp_auto_setup.KEY,
+      xcp_auto_setup.LABEL,
+      value,
+      capability=binding,
+      vehicle_fingerprint=self.owner.vehicle_fingerprint(),
+      available=available and self.owner.authority("preferences"),
+      reason=reason,
+    )
+
+  def apply_setup(self, request):
+    """Confirmed press: only writes the request file. The manager runs it, and only while offroad."""
+    if request.key != xcp_auto_setup.KEY or request.value != "confirm" or request.dependencies or request.related_source is not None:
+      return False
+    if not (self.owner.authority("preferences") and request.capability == self.capability() and
+            bool(request.vehicle_fingerprint) and request.vehicle_fingerprint == self.owner.vehicle_fingerprint()):
+      return False
+    if not self._setup_status()[0]:
+      return False
+    return xcp_auto_setup.write_request(self.directory)
 
   def _row(self, key, label, reason, binding):
     raw, readable = read_saved(self.owner.params, key, 8)

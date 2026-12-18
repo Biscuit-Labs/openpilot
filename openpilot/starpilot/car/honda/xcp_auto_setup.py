@@ -1,0 +1,114 @@
+"""Files shared by the Galaxy "Set up XCP automatically" button, the manager one-shot and enable_bosch_a_xcp.py.
+
+Galaxy writes a request file; the manager (system/manager/xcp_auto_oneshot.py) runs the script and writes a result
+file; the script writes a state file when XCP is unlocked. All live next to the FD07 backups. No params.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import tempfile
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+DIR = Path("/data/xcp_fd07_backups")
+REQUEST_NAME = "auto_setup_request.json"
+RESULT_NAME = "auto_setup_result.json"
+STATE_NAME = "xcp_auto_state.json"
+KEY = "xcp_auto_setup"
+LABEL = "Set up XCP automatically"
+
+
+def _now() -> float:
+  return datetime.now(UTC).timestamp()
+
+
+def _atomic_write(path: Path, doc: dict) -> None:
+  path.parent.mkdir(parents=True, exist_ok=True)
+  fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=path.parent)
+  try:
+    with os.fdopen(fd, "w") as f:
+      f.write(json.dumps(doc, indent=2, sort_keys=True) + "\n")
+      f.flush()
+      os.fsync(f.fileno())
+    os.replace(tmp, path)
+  except BaseException:
+    with contextlib.suppress(OSError):
+      os.unlink(tmp)
+    raise
+
+
+def _read(path: Path) -> dict | None:
+  try:
+    if path.stat().st_size > 65536:
+      return None
+    doc = json.loads(path.read_text("utf-8"))
+  except (OSError, ValueError):
+    return None
+  return doc if isinstance(doc, dict) else None
+
+
+def write_request(directory: Path = DIR, now=_now) -> bool:
+  try:
+    _atomic_write(directory / REQUEST_NAME, {"requested_at": now()})
+  except OSError:
+    return False
+  return True
+
+
+def pending(directory: Path = DIR) -> bool:
+  return (directory / REQUEST_NAME).exists()
+
+
+def read_result(directory: Path = DIR) -> dict | None:
+  return _read(directory / RESULT_NAME)
+
+
+def write_result(directory: Path, doc: dict) -> None:
+  _atomic_write(directory / RESULT_NAME, doc)
+
+
+def read_state(directory: Path = DIR) -> dict | None:
+  return _read(directory / STATE_NAME)
+
+
+def write_state(directory: Path, *, fw: str, unlocked: bool, survey: str, now=_now) -> None:
+  """survey: "not_needed" (FW already mapped), "done" or "needed" (unmapped FW, survey not captured)."""
+  _atomic_write(directory / STATE_NAME, {"fw": fw, "unlocked": bool(unlocked), "survey": survey, "updated_at": now()})
+
+
+def fw_is_mapped(radar_fw: str) -> bool:
+  """Exact radar-FW match in the logger's Array B table, using the logger's own FW-string normalization.
+
+  The fingerprint/Civic fallback in the logger never counts.
+  """
+  from openpilot.starpilot.car.honda import xcp_radar_logger as logger
+
+  cp = SimpleNamespace(carFw=[SimpleNamespace(ecu="fwdRadar", fwVersion=str(radar_fw).encode("ascii", errors="ignore"))])
+  fw = logger._extract_fwd_radar_fw(cp)
+  return fw is not None and fw in logger._ARRAY_B_LAYOUT_BY_FW
+
+
+def cp_radar_fw(cp) -> str | None:
+  from openpilot.starpilot.car.honda import xcp_radar_logger as logger
+
+  return logger._extract_fwd_radar_fw(cp)
+
+
+def button_status(radar_fw: str | None, capable: bool, directory: Path = DIR) -> tuple[bool, str, str]:
+  """(available, value, reason) for the Galaxy row. Greyed when pending, not capable, or already set up."""
+  result = read_result(directory)
+  last = ""
+  if result:
+    last = f" Last run: {result.get('status', 'unknown')}" + (f" - {result['headline']}" if result.get("headline") else "") + "."
+  if pending(directory):
+    return False, "Requested", "Waiting for the manager to start it. Keep the car parked with ignition on."
+  if not capable:
+    return False, "Unavailable", "Not available for this vehicle or branch."
+  state = read_state(directory) or {}
+  if radar_fw and fw_is_mapped(radar_fw) and state.get("unlocked") is True and state.get("fw") == radar_fw:
+    return False, "Done", f"Radar firmware {radar_fw} is already supported and XCP is unlocked."
+  value = str(result.get("status", "Ready")).capitalize() if result else "Ready"
+  return True, value, "Unlocks XCP and turns on XCP Radar Assist, or captures a survey for a new radar firmware." + last

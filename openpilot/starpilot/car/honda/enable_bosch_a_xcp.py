@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Parked-only Honda Bosch-A XCP enable/restore and optional constructor flash survey tool.
 
-Run directly on a Comma 3X / Comma 4 over SSH after stopping openpilot/pandad:
+Run directly on a Comma 3X / Comma 4 over SSH after stopping openpilot/pandad. Recommended (one command):
   tmux kill-server && sleep 2
+  python3 enable_bosch_a_xcp.py --auto --parked
+--auto unlocks XCP, then either turns XCP Radar Assist + XCP Lead Policy on (radar FW already mapped) or runs
+the flash survey and tells you which JSON to send to the devs (FW not mapped yet).
+
+Advanced / manual steps:
   python3 enable_bosch_a_xcp.py --status
   python3 enable_bosch_a_xcp.py --enable --parked --survey
 
@@ -815,6 +820,90 @@ def _load_backup_file(path: Path) -> tuple[bytes, str]:
   return raw, str(data.get("radar_fw") or "")
 
 
+AUTO_TOGGLE_KEYS = ("AlphaHondaXcpRadarAssist", "HondaXcpLeadPolicy")
+
+
+def _radar_fw_supported(radar_fw: str) -> bool:
+  """True only for an exact radar-FW match in the logger's Array B table (no fingerprint/Civic fallback)."""
+  _ensure_comma_sys_path()
+  from types import SimpleNamespace
+
+  from openpilot.starpilot.car.honda import xcp_radar_logger as logger
+
+  # Same FW-string normalization the logger applies to CarParams.carFw.
+  cp = SimpleNamespace(carFw=[SimpleNamespace(ecu="fwdRadar", fwVersion=radar_fw.encode("ascii", errors="ignore"))])
+  fw = logger._extract_fwd_radar_fw(cp)
+  return fw is not None and fw in logger._ARRAY_B_LAYOUT_BY_FW
+
+
+def _make_params():
+  _ensure_comma_sys_path()
+  from openpilot.common.params import Params
+
+  return Params()
+
+
+def _car_capable(params) -> tuple[bool, str]:
+  """Evaluate xcp_radar_assist.capability() from CarParamsPersistent (card.py stores it in a schema-cache envelope)."""
+  try:
+    from opendbc.car.structs import car
+
+    from openpilot.starpilot.car.honda import xcp_radar_assist
+    from openpilot.starpilot.schema_cache import get_cache
+
+    cp_bytes = get_cache(params, "CarParamsPersistent")
+    if cp_bytes is None:
+      return False, "no CarParamsPersistent yet (start the car once on this branch, then re-run --auto)"
+    with car.CarParams.from_bytes(cp_bytes) as cp:
+      if xcp_radar_assist.capability(cp, params) is None:
+        return False, f"car {cp.carFingerprint} is not a verified Bosch-A Honda, or this is a release branch"
+  except Exception as exc:
+    return False, f"CarParamsPersistent unusable ({type(exc).__name__}: {exc})"
+  return True, ""
+
+
+def _auto_enable_toggles(params) -> None:
+  for key in AUTO_TOGGLE_KEYS:
+    params.put_bool(key, True)
+  bad = [key for key in AUTO_TOGGLE_KEYS if not params.get_bool(key)]
+  if bad:
+    raise RuntimeError(f"Toggle readback failed for {', '.join(bad)}; XCP is unlocked, set them in Galaxy or re-run --auto")
+
+
+def _auto_finish(result: dict, *, radar_fw: str, xcp, backup_dir: Path, args) -> None:
+  """--auto decision after XCP is unlocked: toggles on for a mapped FW, else survey and hand the JSON to the devs."""
+  if _radar_fw_supported(radar_fw):
+    params = _make_params()
+    capable, why = _car_capable(params)
+    auto_info: dict = {"supported": True, "capable": capable}
+    result["auto"] = auto_info
+    if not capable:
+      print(f"FW {radar_fw} is supported and XCP is unlocked, but the toggles were NOT turned on: {why}.")
+      return
+    _auto_enable_toggles(params)
+    auto_info["toggles"] = list(AUTO_TOGGLE_KEYS)
+    print(f"FW {radar_fw} supported: XCP unlocked, XCP Radar Assist ON, XCP Lead Policy ON. Restart openpilot / reboot.")
+    return
+
+  result["auto"] = {"supported": False}
+  print(f"FW {radar_fw} is not mapped yet: XCP is unlocked, toggles left unchanged. Running the flash survey...")
+  survey_out = args.survey_out or (backup_dir / f"{_sanitize_fw(radar_fw)}_xcp_survey.json")
+  restore_hint = f"XCP stays unlocked; to undo run: {Path(sys.argv[0]).name} --restore {result.get('factory_backup_path')} --parked"
+  try:
+    survey_res = run_flash_survey(xcp, radar_fw=radar_fw, out_path=survey_out, pages_to_scan=survey_pages_from_args(args))
+  except (RuntimeError, TimeoutError, OSError) as exc:
+    raise RuntimeError(f"Survey failed ({exc}). {restore_hint}") from exc
+  result["survey"] = survey_res
+  result["survey_out"] = str(survey_out)
+  _print_survey_summary(survey_res, survey_out)
+  if not survey_res.get("pages"):
+    raise RuntimeError(f"Survey captured no pages. {restore_hint}")
+  print(
+    f"\nNEXT STEP: send this file to the Biscuit Labs devs so FW {radar_fw} can be added:\n  {survey_out}\n"
+    + "After they add it and you update, run --auto --parked again."
+  )
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   p = argparse.ArgumentParser(description="Honda Bosch-A parked-only XCP FD07 enable/restore + survey tool")
   mode = p.add_mutually_exclusive_group()
@@ -822,6 +911,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   mode.add_argument("--enable", action="store_true", help="Backup DID 0xFD07 and set XCP enable byte = 0x01 (requires --parked)")
   mode.add_argument("--disable", action="store_true", help="Backup DID 0xFD07 and set XCP enable byte = 0x00 (requires --parked)")
   mode.add_argument("--restore", type=Path, help="Restore exact DID 0xFD07 bytes from backup JSON (requires --parked)")
+  mode.add_argument("--auto", action="store_true",
+                    help="RECOMMENDED (requires --parked): unlock XCP, then turn XCP Radar Assist + Lead Policy on if the FW is mapped, else survey")
   mode.add_argument("--survey-only", action="store_true", help="Run read-only XCP flash survey without touching DID 0xFD07")
 
   p.add_argument("--parked", action="store_true", help="Confirm vehicle is parked cleanly before any write")
@@ -837,8 +928,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   p.add_argument("--allow-unknown-fw", action="store_true", help="Allow non-36802-* firmware IDs (not recommended)")
   p.add_argument("--no-disconnect", action="store_true", help="Skip XCP 0xFE disconnect at exit")
   args = p.parse_args(argv)
-  if not (args.status or args.enable or args.disable or args.restore or args.survey_only):
+  if not (args.status or args.enable or args.disable or args.restore or args.survey_only or args.auto):
     args.status = True
+  if args.auto and (args.survey or args.survey_pages is not None or args.survey_scan is not None):
+    p.error("--auto decides on its own whether to survey; do not combine it with --survey/--survey-pages/--survey-scan")
   if args.survey_pages is not None and args.survey_scan is not None:
     p.error("--survey-pages and --survey-scan are mutually exclusive")
   if args.survey_pages is not None or args.survey_scan is not None:
@@ -860,9 +953,12 @@ def run(
   post_write_wait_s: float = 0.25,
 ) -> dict:
   args = parse_args(argv)
+  auto = bool(args.auto)
+  if auto:
+    args.enable = True  # --auto is exactly the --enable --parked path plus the decision in _auto_finish
   is_write = bool(args.enable or args.disable or args.restore is not None)
   if is_write and not args.parked:
-    raise RuntimeError("Write operation (--enable/--disable/--restore) requires --parked")
+    raise RuntimeError("Write operation (--auto/--enable/--disable/--restore) requires --parked")
   if args.survey and not (args.enable or args.survey_only):
     raise RuntimeError("--survey is only valid with --enable (or use --survey-only)")
 
@@ -885,6 +981,7 @@ def run(
   backup_dir = args.backup_dir or _default_backup_dir()
   result: dict = {
     "mode": (
+      "auto" if auto else
       "enable" if args.enable else
       "disable" if args.disable else
       "restore" if args.restore is not None else
@@ -1055,6 +1152,8 @@ def run(
       result["survey"] = survey_res
       result["survey_out"] = str(survey_out)
       _print_survey_summary(survey_res, survey_out)
+    elif auto:
+      _auto_finish(result, radar_fw=radar_fw, xcp=xcp, backup_dir=backup_dir, args=args)
 
     return result
   finally:

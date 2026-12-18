@@ -41,7 +41,7 @@ def _ci(on):
   ci.update([])
   params = FakeParams(HondaSteerThresholdLearner=on)
   configure_controller(ci, params)
-  ci.CS.steer_control_active = True
+  ci.can_parsers[Bus.pt].vl["STEER_STATUS"]["STEER_CONTROL_ACTIVE"] = 1   # the EPS says it is reacting (this DBC has the bit)
   return ci, params
 
 
@@ -109,8 +109,21 @@ def test_saved_factor_is_loaded_at_start():
   assert ci.CS.steer_threshold_learner.factor == 2.0
 
 
-def test_controller_tells_carstate_when_it_steers():
+def test_carstate_takes_the_eps_bit_where_the_dbc_has_it():
   ci, _ = _ci(on=True)
+  assert ci.CS.update(ci.can_parsers) and ci.CS.steer_control_from_eps and ci.CS.steer_control_active is True
+  ci.can_parsers[Bus.pt].vl["STEER_STATUS"]["STEER_CONTROL_ACTIVE"] = 0
+  ci.CS.update(ci.can_parsers)
+  assert ci.CS.steer_control_active is False
+  ci.CS.out = structs.CarState(vEgo=20.0)
+  ci.apply(structs.CarControl(enabled=True, latActive=True).as_reader(), 10_000_000)
+  assert ci.CS.steer_control_active is False   # the controller's request does not overwrite the EPS's word
+
+
+def test_controller_tells_carstate_when_it_steers():
+  # a DBC without the EPS bit (the d_ext ones): the controller's request stands in
+  ci, _ = _ci(on=True)
+  ci.CS.steer_control_from_eps = False
   ci.CS.steer_control_active = False
   ci.CS.out = structs.CarState(vEgo=20.0)
   ci.apply(structs.CarControl(enabled=True, latActive=True).as_reader(), 10_000_000)

@@ -52,11 +52,15 @@ def drive(ci, frames=30):
     t += 10_000_000
 
 
-def test_eps_bit_off_zeroes_last_torque_but_keeps_the_wire():
+def test_eps_bit_off_keeps_ramping_the_wire():
   ci = learner_interface()
   ci.CS.steer_control_from_eps, ci.CS.steer_control_active = True, False
   drive(ci)
-  assert ci.CC.last_torque == 0.0 and ci.CC.steer_torque != 0.0
+  on = learner_interface()
+  on.CS.steer_control_from_eps, on.CS.steer_control_active = True, True
+  drive(on)
+  assert ci.CC.last_torque != 0.0 and ci.CC.steer_torque != 0.0
+  assert abs(ci.CC.last_torque) == pytest.approx(abs(on.CC.last_torque), rel=0.5)   # not stuck re-ramping from 0
   assert ci.CS.steer_control_active is False   # the EPS's word, not overwritten by the request
 
 

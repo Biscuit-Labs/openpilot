@@ -342,8 +342,10 @@ class CarController(CarControllerBase):
                                   self.params.STEER_DELTA_UP * DT_CTRL)
       lkas_active = CC.latActive
     _projection_previous = self.last_torque if _projection is not None else 0.
-    # MVL: what the EPS actually took is zero while it is not reacting (the learner regresses on last_torque)
-    self.last_torque = limited_torque if (self.lat_model is None or eps_ok) else 0.0
+    # The rate limiter keeps ramping from the last wire torque while the EPS bit is low (MVL zeroed it, which
+    # re-ramped from 0 every frame at low speed); the learner is gated by eps_ok instead, and a steering fault
+    # still zeroes the wire above.
+    self.last_torque = limited_torque
 
     # *** apply brake hysteresis ***
     pre_limit_brake, self.braking, self.brake_steady = actuator_hysteresis(brake, self.braking, self.brake_steady)

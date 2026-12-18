@@ -219,13 +219,13 @@ _ARRAY_B_LAYOUT_BY_FW: dict[str, _ArrayBLayout] = {
   "36802-TLA-A070": _CRV_TLA_LAYOUT,
   # CR-V 5G A080 (dealer recall update over A070). Base from a 2026-12-10 parked XCP flash survey:
   # anchor li r4,5456 at 0xa77a2 clears the struct whose pointer 0xa764c/0xa76da build as 0x400333E8.
-  # Static only; not yet read live on a drive. Way B values are defaults (probe disabled). FD07 47 B, byte[6].
+  # Read live on a drive and verified. Way B values are defaults (probe disabled). FD07 47 B, byte[6].
   "36802-TLA-A080": _ArrayBLayout(
     0x400333E8, 0x400333F0, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
   ),
   # Accord 10G A160. From a flash survey (2026-12-17, 2 ctor pages, no failed pages): anchor e_li r4,5456 at
   # 0xa871c clears the 0x1550 B bank at 0x40034F94 (3 flash refs; next candidate 2), same base as A170.
-  # Static only; not yet read live on a drive. Way B values are defaults (probe disabled).
+  # Read live on a drive and verified. Way B values are defaults (probe disabled).
   "36802-TVA-A160": _ArrayBLayout(
     0x40034F94, 0x40034F9C, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
   ),
@@ -237,7 +237,7 @@ _ARRAY_B_LAYOUT_BY_FW: dict[str, _ArrayBLayout] = {
   ),
   # Accord 10G A080. From a complete flash survey (2026-12-12, 121 pages, no failed pages): ctor anchor
   # e_li r4,5456 at 0xa8880 clears the 0x1550 B bank at 0x40035074 (3 flash refs; next candidate 2).
-  # Static only; not yet read live on a drive. Way B values are defaults (probe disabled).
+  # Read live on a drive and verified. Way B values are defaults (probe disabled).
   "36802-TWA-A080": _ArrayBLayout(
     0x40035074, 0x4003507C, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
   ),
@@ -246,8 +246,8 @@ _ARRAY_B_LAYOUT_BY_FW: dict[str, _ArrayBLayout] = {
   ),
   # Accord 11G (MY21) A330. From a complete flash survey (2026-12-11, 127 pages, no failed pages): ctor
   # e_lwz r3,-0x7870(r13) at 0xae44e then e_li r4,5464 clears the 16 B-header bank; that pointer is set to
-  # 0x400363AC at 0xae2f8 and 0xae398 (3 flash refs; next candidate 2). Static only; not read live on a
-  # drive. Way B values are defaults (probe disabled).
+  # 0x400363AC at 0xae2f8 and 0xae398 (3 flash refs; next candidate 2). Read live on a
+  # drive and verified. Way B values are defaults (probe disabled).
   "36802-TWA-A330": _ArrayBLayout(
     0x400363AC, 0x400363BC, 16, 22, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
   ),
@@ -263,11 +263,18 @@ _ARRAY_B_LAYOUT_BY_FW: dict[str, _ArrayBLayout] = {
   "36802-TXM-A080": _ArrayBLayout(
     0x40036094, 0x4003609C, 18, 24, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
   ),
+  # Acura TLX 2G A060 (banner SYSB_PLUS_HONDA_MY20_TGVA_M_FullDecel_R83I12.1). From a flash survey (2026-12-18,
+  # 10 ctor pages, no failed pages): anchor e_li r4,5464 at 0xafa4e clears the 16 B-header bank at 0x400381AC
+  # (3 flash ha/lo refs at 0xaf746/0xaf8f6/0xaf998; next candidate 2). Way B values are defaults (probe
+  # disabled). FD07 48 B, enable byte[7], factory value 0. Read live on a drive and verified.
+  "36802-TGV-A060": _ArrayBLayout(
+    0x400381AC, 0x400381BC, 16, 22, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
+  ),
   "36802-TNY-A030": _ArrayBLayout(
     0x400360FC, 0x4003610C, 16, 22, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,
   ),
   # Odyssey. From a parked flash survey (2026-12-11): ctor anchor 0xaf71e, 3 of 4 flash refs to the base sit
-  # in the ctor, and base+5460 is also referenced (end of the 5464 B bank). Not yet read live on a drive.
+  # in the ctor, and base+5460 is also referenced (end of the 5464 B bank). Read live on a drive and verified.
   # Way B values are defaults (probe disabled); on this FW they overlap Array B, so keep the probe off.
   "36802-THR-A220": _ArrayBLayout(
     0x4003928C, 0x4003929C, 16, 22, WAYB_DEFAULT_T1_BASE, WAYB_DEFAULT_OUT18_BASE, WAYB_DEFAULT_P_BASE,

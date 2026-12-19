@@ -57,7 +57,7 @@ def _adapter_class():
     # default model
     KEYS = Keys(link="JetlinkMode", offroad="IsOffroad", progress="JetlinkProgress", spec="JetlinkSpec",
                 pointers="JetlinkPointers", big_model="JetlinkModel", charge_phone="JetlinkChargePhone",
-                empty_slot_chooses_default=False)
+                empty_slot_chooses_default=False, modes=("off", "usb", "ios"))
     IN_CONTROL_SERVICES = ("carControl", "selfdriveState")
     _aol = None
     _aol_since = 0.

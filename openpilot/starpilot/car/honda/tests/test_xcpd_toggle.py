@@ -45,9 +45,12 @@ def test_rows_and_apply(tmp_path):
   cp = _civic_cp()
   owner = _owner(params, cp)
   feature = HondaXcpDaemonFeature(owner, galaxy=lambda: True)
-  assert len(feature.rows()) == 2  # the one-shot setup button and the one combined toggle; no separate Lead Policy row
-  setup_row, row = feature.rows()
+  # Setup button, the Lock button (shown because the autouse conftest fixture provides the completed-unlock state), then the one
+  # combined toggle; no separate Lead Policy row.
+  assert len(feature.rows()) == 3
+  setup_row, lock_row, row = feature.rows()
   assert setup_row.label == "Set up XCP automatically"
+  assert lock_row.label == "Lock XCP (back to stock)"
   assert row.key == KEY and row.label == LABEL and row.value == "On" and row.default_value == "On"
   assert row.choices == ("Off", "On") and row.available
 

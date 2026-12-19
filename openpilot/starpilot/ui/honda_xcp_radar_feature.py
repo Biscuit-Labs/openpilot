@@ -22,13 +22,17 @@ class HondaXcpRadarFeature:
     binding = self.capability()
     if binding is None:
       return ()
-    # The setup button is listed first (directly above XCP Radar Assist). The two toggles are hidden until the automatic
-    # unlock has completed successfully (state file says unlocked), and the runtime ignores them until then too.
-    setup = (self._setup_row(binding),)
-    if not xcp_auto_setup.unlock_completed(self.directory):
-      return setup
-    return (*setup, *self._lock_rows(binding), *(self._row(key, label, reason, binding) for key, label, reason in
-                      ((KEY, LABEL, REASON), (LEAD_POLICY_KEY, LEAD_POLICY_LABEL, LEAD_POLICY_REASON))))
+    # Vehicle page: the setup button first, the lock button once unlocked, then the two toggles (locked until unlocked).
+    return (self._setup_row(binding), *self._lock_rows(binding), *self._toggle_rows(binding))
+
+  def toggle_rows(self):
+    """Just the two toggles, for the page where they originally lived (Galaxy driving profiles)."""
+    binding = self.capability()
+    return () if binding is None else self._toggle_rows(binding)
+
+  def _toggle_rows(self, binding):
+    return tuple(self._row(key, label, reason, binding) for key, label, reason in
+                 ((KEY, LABEL, REASON), (LEAD_POLICY_KEY, LEAD_POLICY_LABEL, LEAD_POLICY_REASON)))
 
   def _setup_status(self):
     cp = self.owner.vehicle_params()
@@ -94,6 +98,10 @@ class HondaXcpRadarFeature:
     return xcp_auto_setup.write_request(self.directory)
 
   def _row(self, key, label, reason, binding):
+    if not xcp_auto_setup.unlock_completed(self.directory):
+      # Always visible but locked: a tap opens a confirm dialog with LOCKED_MESSAGE (settings.py) and apply() refuses it.
+      return FeatureRow(key, label, xcp_auto_setup.LOCKED_VALUE, capability=binding, vehicle_fingerprint=self.owner.vehicle_fingerprint(),
+                        available=self.owner.authority("preferences"), reason=xcp_auto_setup.LOCKED_MESSAGE)
     raw, readable = read_saved(self.owner.params, key, 8)
     valid = readable and raw in (None, b"0", b"1")
     return (

@@ -297,3 +297,56 @@ def test_lock_refused_when_onroad_or_not_unlocked(tmp_path):
   files.write_lock_request(tmp_path)
   oneshot.step(True, alive)  # onroad
   assert not calls and files.unlock_completed(tmp_path) is True
+
+
+# ---- XCP toggles: always visible, locked until the unlock completed ----------------------------------------------
+
+def _feature(tmp_path, monkeypatch):
+  from openpilot.starpilot.ui import honda_xcp_radar_feature as mod
+
+  class Owner:
+    params = None
+
+    def authority(self, name):
+      return True
+
+    def vehicle_fingerprint(self):
+      return "fp"
+
+    def vehicle_params(self):
+      return None
+
+  feature = mod.HondaXcpRadarFeature(Owner(), galaxy=lambda: True)
+  feature.directory = tmp_path
+  monkeypatch.setattr(mod, "capability", lambda cp, params=None: ("cap",))
+  monkeypatch.setattr(mod, "assist_capability", lambda cp, params=None: ("cap",))
+  monkeypatch.setattr(mod, "read_saved", lambda params, key, n: (None, True))
+  return feature, mod
+
+
+def test_toggles_visible_but_locked_until_unlocked(tmp_path, monkeypatch):
+  from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
+  feature, mod = _feature(tmp_path, monkeypatch)
+  rows = feature.toggle_rows()
+  assert [r.key for r in rows] == ["AlphaHondaXcpRadarAssist", "HondaXcpLeadPolicy"]
+  assert all(r.value == files.LOCKED_VALUE and not r.choices and r.reason == files.LOCKED_MESSAGE for r in rows)
+  assert [r.key for r in feature.rows()][:1] == [files.KEY]  # Vehicle page: setup row first, then the toggles
+  assert not any(r.key == files.LOCK_KEY for r in feature.rows())
+  req = FeatureSettingsRequest("AlphaHondaXcpRadarAssist", None, "On", confirmation=True, capability=("cap",), vehicle_fingerprint="fp")
+  assert feature.apply(req) is False
+  assert feature.apply(FeatureSettingsRequest("HondaXcpLeadPolicy", None, "confirm", confirmation=True)) is False
+
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  rows = feature.toggle_rows()
+  assert all(r.value == "Off" and r.choices == ("Off", "On") for r in rows)
+  assert files.LOCK_KEY in [r.key for r in feature.rows()]
+
+
+def test_galaxy_locked_toggle_question_is_the_unlock_message():
+  pytest.importorskip("raylib_nb")  # galaxy.settings imports the device UI stack
+  from dataclasses import replace
+  from openpilot.starpilot.galaxy import settings as galaxy
+  from openpilot.starpilot.ui.feature_settings_state import FeatureRow, FeatureSettingsRequest
+  row = FeatureRow("HondaXcpLeadPolicy", "XCP Lead Policy", files.LOCKED_VALUE, available=True)
+  assert galaxy._xcp_locked(row) and not galaxy._xcp_locked(replace(row, value="Off"))
+  assert galaxy._question(row, FeatureSettingsRequest(row.key, None, "confirm", confirmation=True)) == files.LOCKED_MESSAGE

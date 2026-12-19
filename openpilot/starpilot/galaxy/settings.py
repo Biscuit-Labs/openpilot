@@ -36,7 +36,7 @@ from openpilot.starpilot.ui.feature_settings_state import (
   FeatureRow, FeatureSettingsRequest, SettingLevel, setting_levels, FEATURE_CONFIRM_ACTIONS, is_heading, is_long_confirm_action, row_change, row_default,
 )
 from openpilot.starpilot.saved_source import read_saved
-from openpilot.starpilot.car.honda.xcp_auto_setup import KEY as XCP_AUTO_SETUP_KEY, LOCK_KEY as XCP_AUTO_LOCK_KEY
+from openpilot.starpilot.car.honda.xcp_auto_setup import KEY as XCP_AUTO_SETUP_KEY, LOCK_KEY as XCP_AUTO_LOCK_KEY, LOCKED_MESSAGE, LOCKED_VALUE
 from openpilot.starpilot.galaxy.device_settings import CALIBRATION_RESET, DRIVER_MONITORING_RESET, KEY as VOACC_KEY, HOLD_KEY, DeviceSettingsOwner
 from openpilot.starpilot.speed_limits.vision_gate import diagnostic_choice_enabled
 from openpilot.starpilot.parked_evidence import ParkedEvidence, RESUME_SKEW_NS, fresh_offroad, host_parked
@@ -569,6 +569,11 @@ def _projection(row: FeatureRow, default_level: SettingLevel = SettingLevel.SIMP
           **({"previewSound": row.key} if row.key in SOUND_SPECS else {})}
 
 
+def _xcp_locked(row: FeatureRow) -> bool:
+  """XCP Radar Assist / Lead Policy before the automatic unlock: shown as a Locked action whose confirm dialog explains why."""
+  return row.key in ("AlphaHondaXcpRadarAssist", "HondaXcpLeadPolicy") and row.value == LOCKED_VALUE
+
+
 def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
   key = request.key
   if key in POWER_KEYS:
@@ -580,6 +585,8 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
     return f"Set lane centering strength to {level:.2f}? 5 is normal."
   if key == "UseStarPilotLongitudinalPlanner":
     return f"Select {request.value} for {row.label.lower()}? The selected planner starts with the next driving process."
+  if _xcp_locked(row):
+    return LOCKED_MESSAGE
   if key == XCP_AUTO_SETUP_KEY:
     return ("Set up XCP automatically? This writes one setting in your radar after saving a backup of it. The car must be parked "
             + "with ignition on and the engine off, with Drive Mode set to Offroad. openpilot pauses its car connection for about a "
@@ -1072,7 +1079,7 @@ class SettingsGateway:
     if draft is not None and not ((view.page == "vasm" and row.key == VASM_ANNOTATION) or
                                  (view.page == "pip" and row.key == PIP_EDITOR)):
       raise SettingsChanged("Unexpected camera region draft")
-    special = (row.key in CONFIRM_ACTIONS or is_long_confirm_action(row.key) or
+    special = (row.key in CONFIRM_ACTIONS or _xcp_locked(row) or is_long_confirm_action(row.key) or
                row.key in (PIP_RESET, PIP_EDITOR, SENTRY_RESET, VASM_RESET, VASM_ANNOTATION) or row.key.startswith(PIP_FORMAT_PREFIX))
     if reset_default:
       if direction != 0 or value is not None or draft is not None:

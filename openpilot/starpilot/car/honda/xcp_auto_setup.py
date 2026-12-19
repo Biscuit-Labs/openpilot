@@ -95,7 +95,8 @@ def unlock_completed(directory: Path | None = None) -> bool:
   return state is not None and state.get("unlocked") is True
 
 
-GATE_REASON = f'Run "{LABEL}" first (it is greyed once done). XCP must be unlocked on your radar before this can be turned on.'
+LOCKED_VALUE = "Locked"
+LOCKED_MESSAGE = f"XCP is locked. Unlock it first: Vehicle Settings > {LABEL} (park the car, ignition on, Drive Mode set to Offroad)."
 
 
 def write_state(directory: Path, *, fw: str, unlocked: bool, survey: str, now=_now) -> None:

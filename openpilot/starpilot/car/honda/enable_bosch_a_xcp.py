@@ -38,6 +38,7 @@ UDS_RX = 0x18DAF1B0
 XCP_TX = 0x1EC00079
 XCP_RX = 0x1EC00179
 
+MIN_STANDSTILL_SPEED_SAMPLES = 3  # valid speed frames, all ~0, needed in the passive window before the parked check passes
 ENGINE_DATA_ID = 0x158  # Honda ENGINE_DATA: XMISSION_SPEED is big-endian uint16[0:2] * 0.01 km/h
 
 SAFETY_SILENT = 0
@@ -254,7 +255,7 @@ def check_ignition_and_passive_standstill(
   listen_s: float = 0.35,
   allow_ignition_off: bool = False,
 ) -> dict:
-  """Verify ignition and ensure bus has no moving ENGINE_DATA speed frames while silent."""
+  """Verify ignition and ensure bus has valid ENGINE_DATA speed frames (at least MIN_STANDSTILL_SPEED_SAMPLES), all ~0, while silent."""
   if getattr(panda, "bootstub", False):
     raise RuntimeError("Panda is in bootstub mode; aborting")
 
@@ -268,6 +269,7 @@ def check_ignition_and_passive_standstill(
   panda.can_recv()
   max_speed_kph = 0.0
   rx_count = 0
+  speed_samples = 0
   deadline = time.monotonic() + listen_s
   while time.monotonic() < deadline:
     for msg in panda.can_recv():
@@ -280,6 +282,7 @@ def check_ignition_and_passive_standstill(
         raw = int.from_bytes(data[0:2], "big")
         if raw != 0xFFFF:
           speed_kph = raw * 0.01
+          speed_samples += 1
           max_speed_kph = max(max_speed_kph, speed_kph)
           if speed_kph > 0.5:
             raise RuntimeError(
@@ -287,10 +290,18 @@ def check_ignition_and_passive_standstill(
             )
     time.sleep(0.01)
 
+  # No valid speed sample proves nothing about standstill (bus silent, wrong bus, ignition off): refuse rather than pass.
+  if speed_samples < MIN_STANDSTILL_SPEED_SAMPLES:
+    raise RuntimeError(
+      f"Could not read vehicle speed (valid CAN 0x158 samples on bus {bus}: {speed_samples}, need {MIN_STANDSTILL_SPEED_SAMPLES}); " +
+      "make sure the ignition is on"
+    )
+
   return {
     "ignition_line": ignition_line,
     "ignition_can": ignition_can,
     "passive_rx_frames": rx_count,
+    "speed_samples": speed_samples,
     "max_observed_speed_kph": round(max_speed_kph, 3),
   }
 

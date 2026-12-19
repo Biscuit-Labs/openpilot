@@ -66,7 +66,9 @@ class _FakeRadar:
     self.fc_waits = fc_waits
     self.pending_count = pending_count
     self.tuple_len = tuple_len
-    self.passive_frames = list(passive_frames or [])
+    # default: a stopped car streaming valid 0 km/h ENGINE_DATA frames on every run; a given list is delivered once (so [] = silent bus)
+    self._passive_stream = passive_frames is None
+    self.passive_frames = [(0x158, 0, bytes(8), tool.DEFAULT_BUS)] * 5 if passive_frames is None else list(passive_frames)
     self._passive_drained = False
     self.ignition_line = ignition_line
     self.fail_write_midway = fail_write_midway
@@ -151,7 +153,8 @@ class _FakeRadar:
         self._passive_drained = True
         return []
       out = list(self.passive_frames)
-      self.passive_frames.clear()
+      if not self._passive_stream:
+        self.passive_frames.clear()
       return out
     out = list(self._rx_queue)
     self._rx_queue.clear()
@@ -333,6 +336,25 @@ def test_tla_47byte_fd07_uses_index_6(tmp_path):
   res = _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path / "bk")])
   assert res["enable_byte_idx"] == 6
   assert radar.fd07[6] == 1 and radar.fd07[7] == 0
+
+
+def _speed_frame(raw: int, bus: int | None = None) -> tuple:
+  return (0x158, 0, raw.to_bytes(2, "big") + bytes(6), tool.DEFAULT_BUS if bus is None else bus)
+
+
+def test_parked_check_needs_valid_speed_samples(tmp_path):
+  fd07 = bytes(48)
+  other_bus = tool.DEFAULT_BUS + 1
+  # no samples at all, only the 0xFFFF "invalid" sentinel, speed on another bus, or too few samples: all refuse before any write
+  for frames in ([], [_speed_frame(0xFFFF)] * 5, [_speed_frame(0, other_bus)] * 5, [_speed_frame(0)] * (tool.MIN_STANDSTILL_SPEED_SAMPLES - 1)):
+    radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=frames)
+    with pytest.raises(RuntimeError, match="Could not read vehicle speed.*ignition is on"):
+      _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+    assert tool.SAFETY_ALLOUTPUT not in radar.safety_history and radar.nvm_writes == 0
+  # enough valid ~0 samples pass and are reported
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=[_speed_frame(0)] * tool.MIN_STANDSTILL_SPEED_SAMPLES)
+  res = _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+  assert res["standstill_check"]["speed_samples"] == tool.MIN_STANDSTILL_SPEED_SAMPLES
 
 
 def test_safety_gates_and_failure_cleanup(tmp_path):

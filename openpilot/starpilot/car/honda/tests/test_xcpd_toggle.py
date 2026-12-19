@@ -8,6 +8,7 @@ from opendbc.car import gen_empty_fingerprint
 from opendbc.car.honda.interface import CarInterface as HondaInterface
 from opendbc.car.honda.values import CAR as HondaCAR, HondaFlags
 from openpilot.common.params import Params
+from openpilot.starpilot.car.honda.tests.conftest import cp_with_radar_fw
 from openpilot.starpilot.car.honda.xcpd_toggle import DEPRECATED_DAEMON_KEY, KEY, LABEL, capability, enabled
 from openpilot.starpilot.galaxy.settings import AuthorityContext, SettingsGateway
 from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
@@ -16,7 +17,7 @@ from openpilot.starpilot.ui.honda_xcp_radar_feature import HondaXcpRadarFeature 
 
 
 def _civic_cp():
-  return HondaInterface.get_params(HondaCAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False)
+  return cp_with_radar_fw(HondaInterface.get_params(HondaCAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False))
 
 
 def test_capability_supported_and_unsupported(tmp_path):

@@ -103,7 +103,7 @@ class HondaXcpRadarFeature:
 
   def _features_unlocked(self):
     # Unlocked by the radar AND (table FW or a derived layout the drive check verified); a candidate stays locked.
-    return xcp_auto_setup.unlock_completed(self.directory) and xcp_auto_setup.fw_verified_for_features(self.directory)
+    return xcp_auto_setup.features_unlocked(self.directory)
 
   def _row(self, key, label, reason, binding):
     if not self._features_unlocked():

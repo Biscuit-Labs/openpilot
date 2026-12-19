@@ -153,21 +153,32 @@ def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 
 _xcpd_latch: bool | None = None
+_xcpd_fw_latch: bool | None = None
 
 
 def xcpd_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
   # The param is read once per onroad session, so a mid-drive toggle neither starts xcpd late nor kills it and leaves
   # the drive with no XCP reads at all.
   # The CarParams checks stay live: at the first onroad tick manager's carParams is not yet published for this drive.
-  global _xcpd_latch
+  global _xcpd_latch, _xcpd_fw_latch
   if not started:
     _xcpd_latch = None
+    _xcpd_fw_latch = None
     return False
   if _xcpd_latch is None:
+    _xcpd_fw_latch = None
     from openpilot.starpilot.car.honda.xcp_auto_setup import unlock_completed
     # combined toggle; AlphaHondaXcpDaemon is ignored. Also needs the XCP unlock (state file), latched with the toggle.
     _xcpd_latch = params.get_bool("AlphaHondaXcpRadarAssist") and unlock_completed()
-  return _xcpd_latch and _xcpd_car_ok(CP)
+  if not (_xcpd_latch and _xcpd_car_ok(CP)):
+    return False
+  # The state file's radar FW must be the radar connected this drive (device moved to another car -> off). Decided once the
+  # CarParams carry a radar FW, then latched for the drive like the toggle.
+  if _xcpd_fw_latch is None:
+    from openpilot.starpilot.car.honda.xcp_auto_setup import cp_radar_fw, runtime_unlocked
+    if cp_radar_fw(CP) is not None:
+      _xcpd_fw_latch = runtime_unlocked(CP, verified=False)
+  return bool(_xcpd_fw_latch)
 
 
 def _xcpd_car_ok(CP: car.CarParams) -> bool:

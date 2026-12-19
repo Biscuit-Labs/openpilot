@@ -12,6 +12,7 @@ from opendbc.car.honda.interface import CarInterface as HondaInterface
 from opendbc.car.honda.values import CAR as HondaCAR, HondaFlags
 from openpilot.common.params import Params
 from openpilot.starpilot.car.honda.radar import BoschALeadPolicy
+from openpilot.starpilot.car.honda.tests.conftest import cp_with_radar_fw
 from openpilot.starpilot.car.honda.xcp_radar_assist import KEY, LABEL, capability, enabled
 from openpilot.starpilot.car.honda.xcp_radar_logger import XcpRadarLogger
 from openpilot.starpilot.galaxy.settings import AuthorityContext, SettingsGateway
@@ -29,14 +30,14 @@ class _DummyKalman:
 
 
 def _civic_cp(*, radar_unavailable: bool = False):
-  return HondaInterface.get_params(
+  return cp_with_radar_fw(HondaInterface.get_params(  # radar FW = the one in the conftest unlock state, which enabled() must match
     HondaCAR.HONDA_CIVIC_BOSCH,
     gen_empty_fingerprint(),
     [],
     True,
     False,
     radar_unavailable,
-  )
+  ))
 
 
 def _dummy_radar():

@@ -12,7 +12,7 @@ import openpilot.cereal.messaging as default_messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.car.honda import xcp_derived_layout
-from openpilot.starpilot.car.honda.xcp_auto_setup import cp_radar_fw, unlock_completed
+from openpilot.starpilot.car.honda.xcp_auto_setup import cp_radar_fw, runtime_unlocked, unlock_completed
 from openpilot.starpilot.car.honda.xcp_fw_survey import XcpFwSurvey
 from openpilot.starpilot.car.honda.xcp_radar_logger import (
   _DEFAULT_SENDER_LOCK_PATH,
@@ -31,6 +31,26 @@ def _drain_latest(sock, recv_fn):
       break
     latest = msg
   return latest
+
+
+def _drive_id(params) -> str | None:
+  """Stable id of this drive: CurrentRoute (set by loggerd at onroad start, same across xcpd restarts), None when unreadable."""
+  try:
+    raw = params.get("CurrentRoute")
+  except Exception:
+    return None
+  if isinstance(raw, (bytes, bytearray)):
+    raw = bytes(raw).decode("utf-8", errors="ignore")
+  return (raw.strip() or None) if isinstance(raw, str) else None
+
+
+def _feed_lead(verifier, rs_msg) -> None:
+  """radarState event -> verifier reference lead. An event with valid False is no reference (skipped; the last lead ages out);
+  the lead is stamped with the event's own logMonoTime, not the time xcpd happened to receive it."""
+  if not rs_msg.valid:
+    return
+  lead = rs_msg.radarState.leadOne
+  verifier.on_lead(rs_msg.logMonoTime / 1e9, (float(lead.dRel), float(lead.vRel)) if lead.status else None)
 
 
 def run_xcpd(
@@ -82,6 +102,9 @@ def run_xcpd(
 
   with car.CarParams.from_bytes(cp_bytes) as CP_reader:
     CP = CP_reader.as_builder()
+
+  if not runtime_unlocked(CP, verified=False):  # the state file's radar FW must be the radar connected this drive
+    return
 
   sender = sender if sender is not None else XcpTxSender()
   pm = messaging_mod.PubMaster(["xcpRadar"])
@@ -139,7 +162,7 @@ def run_xcpd(
     radar_state_sock = None
     radar_fw = cp_radar_fw(CP)
     if radar_fw is not None and xcp_derived_layout.status(radar_fw) == xcp_derived_layout.CANDIDATE:
-      drive_verifier = xcp_derived_layout.DriveVerifier(radar_fw)
+      drive_verifier = xcp_derived_layout.DriveVerifier(radar_fw, drive_id=_drive_id(params))
       if drive_verifier.active:
         verifier = drive_verifier
         radar_state_sock = messaging_mod.sub_sock("radarState", conflate=True)
@@ -163,10 +186,11 @@ def run_xcpd(
           logger.observe_radar_tracks(rd_msg.radarTracks, now_ns)
 
         if verifier is not None:
+          if verifier.drive_id is None:  # loggerd may publish CurrentRoute after xcpd started
+            verifier.drive_id = _drive_id(params)
           rs_msg = _drain_latest(radar_state_sock, messaging_mod.recv_one_or_none)
           if rs_msg is not None:
-            lead = rs_msg.radarState.leadOne
-            verifier.on_lead(clock_ns() / 1e9, (float(lead.dRel), float(lead.vRel)) if lead.status else None)
+            _feed_lead(verifier, rs_msg)
     finally:
       del can_sock
       if verifier is not None:

@@ -274,13 +274,17 @@ def agrees(xcp: tuple[float, float], lead: tuple[float, float]) -> bool:
 class DriveVerifier:
   """Accumulates matched-lead agreement for a candidate layout and promotes or rejects it. One instance per drive (xcpd run).
 
-  Inputs: on_lead(now_s, (dRel, vRel) | None) from radarState.leadOne, observe(now_s, targets) from each published xcpRadar frame.
+  Inputs: on_lead(t_s, (dRel, vRel) | None) from radarState.leadOne (t_s = the event's own logMonoTime, only for a valid event),
+  observe(now_s, targets) from each published xcpRadar frame (same monotonic clock).
+  A drive counts toward VERIFY_PROMOTE_MIN_DRIVES once per drive_id (e.g. the route name): a restarted xcpd in the same drive
+  carries the same id and is not a second drive. Without a drive_id (unknown) no drive is ever counted.
   Progress lives in the layout json (verification{matched_s, agree_s, drives}); it is saved at most every PERSIST_INTERVAL_S, at a
   status change and at flush(force=True) (drive end), and resumed by the next instance.
   """
 
-  def __init__(self, radar_fw: str, directory: Path | None = None, now=xcp_auto_setup._now) -> None:
+  def __init__(self, radar_fw: str, directory: Path | None = None, now=xcp_auto_setup._now, drive_id: str | None = None) -> None:
     self.fw = radar_fw
+    self.drive_id = drive_id or None
     self.directory = directory
     self._now = now
     doc = read_doc(radar_fw, directory)
@@ -289,8 +293,8 @@ class DriveVerifier:
     self.matched_s = float(ver.get("matched_s", 0.0) or 0.0)
     self.agree_s = float(ver.get("agree_s", 0.0) or 0.0)
     self.drives = int(ver.get("drives", 0) or 0)
+    self._counted_drive_id = ver.get("counted_drive_id") if isinstance(ver.get("counted_drive_id"), str) else None
     self._session_matched_s = 0.0
-    self._session_counted = False
     self._last_frame_s: float | None = None
     self._lead: tuple[float, tuple[float, float]] | None = None
     self._last_persist_s: float | None = None
@@ -312,9 +316,11 @@ class DriveVerifier:
       if agrees(xcp, lead):
         self.agree_s += dt
       self._dirty = True
-      if not self._session_counted and self._session_matched_s >= VERIFY_DRIVE_MIN_MATCHED_S:
-        self._session_counted = True
+      if (self.drive_id is not None and self.drive_id != self._counted_drive_id
+          and self._session_matched_s >= VERIFY_DRIVE_MIN_MATCHED_S):
+        self._counted_drive_id = self.drive_id
         self.drives += 1
+        self._persist(now_s)  # save the counted id at once: a restart right after must not count this drive again
       self._decide(now_s)
     if self.active and self._dirty and (self._last_persist_s is None or now_s - self._last_persist_s >= PERSIST_INTERVAL_S):
       self._persist(now_s)
@@ -340,7 +346,8 @@ class DriveVerifier:
     if doc is None or doc.get("status") != CANDIDATE:
       self.active = False  # replaced or finalized elsewhere: never write over it
       return
-    doc["verification"] = {"matched_s": round(self.matched_s, 3), "agree_s": round(self.agree_s, 3), "drives": self.drives}
+    doc["verification"] = {"matched_s": round(self.matched_s, 3), "agree_s": round(self.agree_s, 3), "drives": self.drives,
+                           "counted_drive_id": self._counted_drive_id}
     if new_status is not None:
       doc["status"] = new_status
       self.active = False

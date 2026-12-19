@@ -165,15 +165,18 @@ def test_assist_flag_file_gate(tmp_path):
       return str(tmp_path / key)
 
   params = SavedParams()
+  from openpilot.starpilot.car.honda.tests.conftest import cp_with_radar_fw
+  cp = cp_with_radar_fw(_civic_cp())
   assert lead_policy_enabled(None) is False
-  assert lead_policy_enabled(params) is True  # nothing saved = the default, on (conftest provides the unlock)
+  assert lead_policy_enabled(params) is False  # no CarParams = no connected radar FW to match: off
+  assert lead_policy_enabled(params, cp) is True  # nothing saved = the default, on (conftest provides the unlock)
   (tmp_path / KEY).write_bytes(b"1")
-  assert lead_policy_enabled(params) is True
+  assert lead_policy_enabled(params, cp) is True
   (tmp_path / KEY).write_bytes(b"0")
-  assert lead_policy_enabled(params) is False
+  assert lead_policy_enabled(params, cp) is False
   (tmp_path / KEY).write_bytes(b"1")
   (tmp_path / LEAD_POLICY_KEY).write_bytes(b"0")  # the deprecated key is ignored
-  assert lead_policy_enabled(params) is True
+  assert lead_policy_enabled(params, cp) is True
   # arm_lead_policy is the only switch radard flips
   radar_mod.arm_lead_policy(False)
   assert radar_mod.XCP_LEAD_POLICY is False

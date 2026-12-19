@@ -1,6 +1,6 @@
 """Beta opt-in gate for fusing Bosch-A XCP Array B kinematics into radard."""
 
-from openpilot.starpilot.car.honda.xcp_auto_setup import fw_verified_for_features, unlock_completed
+from openpilot.starpilot.car.honda.xcp_auto_setup import runtime_unlocked
 from openpilot.starpilot.saved_source import read_saved
 
 KEY = "AlphaHondaXcpRadarAssist"
@@ -50,9 +50,10 @@ def capability(cp, params=None) -> tuple | None:
     return None
 
 
-def _toggle_on(params) -> bool:
+def _toggle_on(params, cp=None) -> bool:
   """Fail-closed: the saved toggle is on (default ON: no saved file = on, exact b'1' = on, anything else = off) AND the
-  XCP auto-unlock completed AND the radar FW is verified. Default on never enables anything on a car that has not unlocked."""
+  XCP auto-unlock completed AND the radar FW is verified AND it is the radar connected now (cp.carFw; no cp = off).
+  Default on never enables anything on a car that has not unlocked."""
   if params is None:
     return False
   try:
@@ -60,14 +61,14 @@ def _toggle_on(params) -> bool:
   except (OSError, TypeError, ValueError, AttributeError):
     return False
   # Callers (radard, the logger) read this once per session start, so the state-file read here is not in a hot loop.
-  return bool(readable and raw in (None, b"1") and unlock_completed() and fw_verified_for_features())
+  return bool(readable and raw in (None, b"1") and runtime_unlocked(cp))
 
 
 def enabled(params, cp) -> bool:
   """Fail-closed runtime gate: a supported non-release vehicle, toggle on (default on) and XCP unlocked and verified."""
   if params is None or capability(cp, params) is None:
     return False
-  return _toggle_on(params)
+  return _toggle_on(params, cp)
 
 
 # Deprecated 2026-12-18: the former separate "XCP Lead Policy" setting. Its behavior (radar.py XCP_LEAD_POLICY: the R1-R6 speed
@@ -78,4 +79,4 @@ LEAD_POLICY_KEY = "HondaXcpLeadPolicy"
 
 def lead_policy_enabled(params, cp=None) -> bool:
   """Lead-policy behavior follows the combined XCP Radar Assist toggle (same gates as enabled()). Pass cp for the car check."""
-  return enabled(params, cp) if cp is not None else _toggle_on(params)
+  return enabled(params, cp) if cp is not None else _toggle_on(params, None)

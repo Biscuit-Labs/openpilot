@@ -1,6 +1,7 @@
 """Derived XCP layouts: store, parked check (with negative controls), logger loading, and the table-FW path."""
 import json
 import random
+from types import SimpleNamespace
 
 import pytest
 
@@ -239,19 +240,39 @@ def test_agreement_thresholds():
 
 
 def test_promotes_after_enough_matched_time_over_two_drives(tmp_path):
-  v = _candidate(tmp_path)
+  v = _candidate(tmp_path, drive_id="route-1")
   _drive(v, 400)
   assert dl.status(FW, tmp_path) == "candidate"
   assert dl.load_usable(FW, tmp_path) is not None
   v.flush()
-  v2 = dl.DriveVerifier(FW, tmp_path)  # second drive resumes the first one's progress
+  v2 = dl.DriveVerifier(FW, tmp_path, drive_id="route-2")  # second drive resumes the first one's progress
   assert v2.drives == 1 and 395 < v2.matched_s < 405
   _drive(v2, 205)
   assert dl.status(FW, tmp_path) == "verified"
 
 
+def test_restarted_xcpd_in_same_drive_is_not_a_second_drive(tmp_path):
+  # M1: same drive id (route) across an xcpd restart counts once; no drive id never counts; a new id counts.
+  v = _candidate(tmp_path, drive_id="route-1")
+  t = _drive(v, 250)
+  assert v.drives == 1
+  v.flush()
+  v2 = dl.DriveVerifier(FW, tmp_path, drive_id="route-1")  # xcpd restarted within the drive
+  assert v2.drives == 1
+  _drive(v2, 250, t0=t)
+  assert v2.drives == 1
+  v2.flush()
+  v3 = dl.DriveVerifier(FW, tmp_path)  # drive id unknown
+  _drive(v3, 250)
+  assert v3.drives == 1
+  v3.flush()
+  v4 = dl.DriveVerifier(FW, tmp_path, drive_id="route-2")
+  _drive(v4, 250)
+  assert v4.drives == 2
+
+
 def test_one_long_drive_is_not_enough(tmp_path):
-  v = _candidate(tmp_path)
+  v = _candidate(tmp_path, drive_id="route-1")
   _drive(v, 900)
   assert v.matched_s >= dl.VERIFY_PROMOTE_MATCHED_S and v.drives == 1
   assert dl.status(FW, tmp_path) == "candidate"
@@ -348,9 +369,10 @@ def test_feature_gate_candidate_off_verified_on_table_unaffected(tmp_path, monke
   monkeypatch.setattr(xcp_auto_setup, "DIR", state)
   xcp_auto_setup.write_state(state, fw=FW, unlocked=True, survey="done")
   dl.set_status(FW, dl.CANDIDATE, state)
-  assert assist.lead_policy_enabled(P()) is False
+  cp = SimpleNamespace(carFw=[SimpleNamespace(ecu="fwdRadar", fwVersion=FW.encode())])
+  assert assist._toggle_on(P(), cp) is False
   dl.set_status(FW, dl.VERIFIED, state)
-  assert assist.lead_policy_enabled(P()) is True
+  assert assist._toggle_on(P(), cp) is True
 
 
 def test_ui_text_shows_progress_and_rejection(tmp_path):

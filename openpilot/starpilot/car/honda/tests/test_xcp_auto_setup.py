@@ -21,6 +21,10 @@ def _nn(value):
 MAPPED_FW = next(iter(logger._ARRAY_B_LAYOUT_BY_FW))
 
 
+def _cp_with_fw(fw):
+  return SimpleNamespace(carFw=[SimpleNamespace(ecu="fwdRadar", fwVersion=fw.encode())])
+
+
 class _FakeProc:
   """Stands in for subprocess.Popen: stdout/stderr are readable streams, wait() returns the exit code (or times out)."""
 
@@ -276,11 +280,80 @@ def test_runtime_gate_follows_state_file(tmp_path, monkeypatch):
   (tmp_path / "params").mkdir()
   (tmp_path / "params" / assist.KEY).write_bytes(b"1")
   monkeypatch.setattr(files, "DIR", tmp_path / "state")
-  assert assist.lead_policy_enabled(SavedParams()) is False  # stored "1" ignored without the unlock
+  cp = _cp_with_fw(MAPPED_FW)
+  assert assist._toggle_on(SavedParams(), cp) is False  # stored "1" ignored without the unlock
   files.write_state(tmp_path / "state", fw="36802-NEW-0000", unlocked=True, survey="done")
-  assert assist.lead_policy_enabled(SavedParams()) is False  # unlocked but the FW is not mapped and not verified
+  assert assist._toggle_on(SavedParams(), _cp_with_fw("36802-NEW-0000")) is False  # unlocked but the FW is not mapped and not verified
   files.write_state(tmp_path / "state", fw=MAPPED_FW, unlocked=True, survey="not_needed")
-  assert assist.lead_policy_enabled(SavedParams()) is True
+  assert assist._toggle_on(SavedParams(), cp) is True
+
+
+def _two_mapped_fws():
+  fws = list(logger._ARRAY_B_LAYOUT_BY_FW)
+  assert len(fws) >= 2
+  return fws[0], fws[1]
+
+
+def test_runtime_gate_requires_state_fw_to_match_connected_radar(tmp_path, monkeypatch):
+  """H1: a state file written for one car must not enable XCP when the device is in another car."""
+  from openpilot.starpilot.car.honda import xcp_radar_assist as assist
+  from openpilot.starpilot.car.honda.tests.conftest import cp_with_radar_fw
+  from opendbc.car import gen_empty_fingerprint
+  from opendbc.car.honda.interface import CarInterface as HondaInterface
+  from opendbc.car.honda.values import CAR as HondaCAR
+
+  mine, other = _two_mapped_fws()
+  state = tmp_path / "state"
+  files.write_state(state, fw=mine, unlocked=True, survey="not_needed")
+  monkeypatch.setattr(files, "DIR", state)
+  monkeypatch.setattr(files, "_mismatch_logged", set())
+  logged = []
+  import openpilot.common.swaglog as swaglog
+  monkeypatch.setattr(swaglog.cloudlog, "warning", lambda msg, *a, **k: logged.append(msg))
+  (tmp_path / "params").mkdir()
+
+  class SavedParams:
+    def get_param_path(self, key=""):
+      return str(tmp_path / "params" / key)
+
+  def civic(fw):
+    cp = HondaInterface.get_params(HondaCAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False)
+    return cp_with_radar_fw(cp, fw) if fw else cp
+
+  assert assist.enabled(SavedParams(), civic(mine)) is True  # same radar: on
+  for _ in range(3):
+    assert assist.enabled(SavedParams(), civic(other)) is False  # another car's radar: off
+  assert len(logged) == 1 and mine in logged[0] and other in logged[0]  # logged once, not per call
+  assert assist.enabled(SavedParams(), civic(None)) is False  # no radar FW in CarParams: cannot confirm, off
+  assert files.runtime_unlocked(None, state) is False
+  assert files.runtime_unlocked(_cp_with_fw(mine), state) is True
+  assert files.runtime_unlocked(_cp_with_fw(other), state, verified=False) is False
+  # xcpd's start condition (verified=False) still needs the match, but not a verified derived layout
+  files.write_state(state, fw="36802-NEW-0000", unlocked=True, survey="done")
+  assert files.runtime_unlocked(_cp_with_fw("36802-NEW-0000"), state) is False
+  assert files.runtime_unlocked(_cp_with_fw("36802-NEW-0000"), state, verified=False) is True
+
+
+def test_state_is_read_once_and_unreadable_state_fails_closed(tmp_path, monkeypatch):
+  """S1: one snapshot answers both questions; a missing/unreadable state is never "verified"."""
+  mine, _ = _two_mapped_fws()
+  assert files.fw_verified_for_features(tmp_path) is False  # no state file
+  assert files.features_unlocked(tmp_path) is False
+  files.write_state(tmp_path, fw=mine, unlocked=True, survey="not_needed")
+  real_read, calls = files.read_state, []
+
+  def counting_read(directory=files.DIR):
+    calls.append(1)
+    return real_read(directory)
+
+  monkeypatch.setattr(files, "read_state", counting_read)
+  assert files.runtime_unlocked(_cp_with_fw(mine), tmp_path) is True and len(calls) == 1
+  calls.clear()
+  assert files.features_unlocked(tmp_path) is True and len(calls) == 1
+  # a read that fails after the first one (flaky storage) must not be able to turn the answer on
+  monkeypatch.setattr(files, "read_state", lambda directory=files.DIR: None)
+  assert files.runtime_unlocked(_cp_with_fw(mine), tmp_path) is False
+  assert files.features_unlocked(tmp_path) is False
 
 
 def test_oneshot_refuses_stale_request_without_ignition(tmp_path):

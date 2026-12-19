@@ -5,13 +5,14 @@ from opendbc.car import gen_empty_fingerprint
 from opendbc.car.honda.interface import CarInterface as HondaInterface
 from opendbc.car.honda.values import CAR as HondaCAR
 from openpilot.starpilot.car.honda import xcp_auto_setup as files, xcp_radar_assist as assist
+from openpilot.starpilot.car.honda.tests.conftest import cp_with_radar_fw
 from openpilot.starpilot.car.honda.xcp_radar_logger import _ARRAY_B_LAYOUT_BY_FW
 
 REPO = Path(__file__).resolve().parents[5]
 
 
 def _cp():
-  return HondaInterface.get_params(HondaCAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False)
+  return cp_with_radar_fw(HondaInterface.get_params(HondaCAR.HONDA_CIVIC_BOSCH, gen_empty_fingerprint(), [], True, False, False))
 
 
 def _saved(tmp_path):

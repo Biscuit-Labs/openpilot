@@ -226,31 +226,71 @@ def read_state(directory: Path = DIR) -> dict | None:
 def unlock_completed(directory: Path | None = None) -> bool:
   """True only when the state file exists, parses and says unlocked == True (the "Set up XCP automatically" run succeeded).
 
-  Gates XCP Radar Assist in the UI and at runtime. Fails closed on a missing/corrupt/oversize file.
+  UI/status use only. Runtime gates call runtime_unlocked() (one state read plus the connected-radar check).
+  Fails closed on a missing/corrupt/oversize file.
   """
   state = read_state(DIR if directory is None else directory)  # DIR resolved at call time so tests can point it elsewhere
   return state is not None and state.get("unlocked") is True
 
 
-def fw_verified_for_features(directory: Path | None = None) -> bool:
-  """Second gate for XCP Radar Assist, always used together with unlock_completed().
-
-  True when the state file's radar FW is in the logger's table, or its derived layout (xcp_derived_layout) is "verified".
-  A candidate or rejected derived layout, or a state file without a FW, is False. With no state file there is nothing to
-  gate (True) because unlock_completed() is already False then.
-  """
-  directory = DIR if directory is None else directory
-  state = read_state(directory)
-  if state is None:
-    return True
+def _state_fw(state: dict | None, directory: Path, verified: bool) -> str | None:
+  """The state snapshot's radar FW when it says unlocked (and, with `verified`, the FW is in the logger's table or its derived
+  layout is "verified"); None otherwise. Pure function of one snapshot: no further file reads for the state."""
+  if state is None or state.get("unlocked") is not True:
+    return None
   fw = state.get("fw")
   if not isinstance(fw, str) or not fw:
-    return False
-  if fw_is_mapped(fw):
-    return True
-  from openpilot.starpilot.car.honda import xcp_derived_layout
+    return None
+  if verified and not fw_is_mapped(fw):
+    from openpilot.starpilot.car.honda import xcp_derived_layout
 
-  return xcp_derived_layout.status(fw, directory) == xcp_derived_layout.VERIFIED
+    if xcp_derived_layout.status(fw, directory) != xcp_derived_layout.VERIFIED:
+      return None
+  return fw
+
+
+def features_unlocked(directory: Path | None = None) -> bool:
+  """Unlocked AND the state's radar FW is in the logger's table or has a "verified" derived layout (xcp_derived_layout).
+
+  Evaluated on one state snapshot, so a failed second read cannot flip the answer. A candidate or rejected derived layout, a state
+  file without a FW, or a missing/unreadable state file is False. UI use; runtime gates call runtime_unlocked().
+  """
+  directory = DIR if directory is None else directory
+  return _state_fw(read_state(directory), directory, True) is not None
+
+
+_mismatch_logged: set[tuple[str, str | None]] = set()
+
+
+def runtime_unlocked(cp, directory: Path | None = None, *, verified: bool = True) -> bool:
+  """Runtime gate for XCP features: one validated state snapshot AND the radar FW connected this drive (cp.carFw) equals the
+  state's FW. A mismatch (device moved to another car), no cp or no radar FW in it is disabled (fail closed); a mismatch is logged
+  once. verified=False is xcpd's start condition: unlocked but the FW need not be verified yet (an unverified derived layout
+  runs read-only there)."""
+  directory = DIR if directory is None else directory
+  fw = _state_fw(read_state(directory), directory, verified)
+  if fw is None:
+    return False
+  try:
+    current = cp_radar_fw(cp) if cp is not None else None
+  except Exception:
+    current = None
+  if current == fw:
+    return True
+  if (fw, current) not in _mismatch_logged:
+    _mismatch_logged.add((fw, current))
+    try:
+      from openpilot.common.swaglog import cloudlog
+
+      cloudlog.warning(f"xcp: state radar FW {fw} does not match the connected radar FW {current}; XCP features stay off")
+    except Exception:
+      pass
+  return False
+
+
+def fw_verified_for_features(directory: Path | None = None) -> bool:
+  """Kept for callers of the old name; same as features_unlocked() (one snapshot, fails closed)."""
+  return features_unlocked(directory)
 
 
 def locked_message(directory: Path | None = None) -> str:

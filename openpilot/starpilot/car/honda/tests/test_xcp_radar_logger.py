@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from opendbc.car.honda.values import CAR, HondaFlags
 import openpilot.starpilot.car.honda.xcp_radar_logger as xcp_mod
+from openpilot.starpilot.car.honda.tests.conftest import cp_with_radar_fw
 from openpilot.starpilot.car.honda.xcp_radar_logger import (
   NUM_SLOTS,
   REC0,
@@ -709,6 +710,7 @@ def test_fast_assist_shm_gated_by_param_and_skipped_on_card_loop_when_io_thread_
     passive=False,
     dashcamOnly=False,
   )
+  cp_with_radar_fw(cp)  # the assist gate needs the connected radar FW to match the unlock state's
 
   ui_off = tmp_path / "points_off.json"
   assist_off = tmp_path / "assist_off.json"

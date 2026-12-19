@@ -15,6 +15,7 @@ from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.pandad import can_list_to_can_capnp
 import openpilot.starpilot.car.honda.xcp_radar_logger as xcp_mod
 from openpilot.starpilot.car.honda.xcp_radar_logger import NUM_SLOTS, REC0, STRIDE, XCP_BUS, XCP_CTO, XCP_DTO, XcpRadarLogger
+from openpilot.starpilot.car.honda.tests.conftest import cp_with_radar_fw
 from openpilot.starpilot.car.honda.tests.test_xcp_radar_logger import _write_slot
 from openpilot.starpilot.car.honda.xcpd import run_xcpd
 from openpilot.system.manager.process_config import managed_processes, xcpd_enabled
@@ -25,6 +26,9 @@ def _bosch_a_cp_bytes(*, flags: int = int(HondaFlags.BOSCH), passive: bool = Fal
   msg.brand = brand
   msg.flags = flags
   msg.passive = passive
+  fws = msg.init("carFw", 1)  # the radar the conftest unlock state was written for (xcpd needs the FWs to match)
+  fws[0].ecu = "fwdRadar"
+  fws[0].fwVersion = next(iter(xcp_mod._ARRAY_B_LAYOUT_BY_FW)).encode()
   return msg.to_bytes()
 
 
@@ -235,6 +239,52 @@ def test_xcpd_startup_interlock_waits_for_carparams_and_carstate():
   assert addr0 == XCP_CTO and bus0 == XCP_BUS and data0[:2] == b"\xFF\x00"
 
 
+def test_xcpd_does_nothing_when_connected_radar_fw_differs_from_unlock_state():
+  # H1: the conftest unlock state is for the table FW; this CarParams reports another radar.
+  stop = threading.Event()
+  msg_mod = _ScriptedMessaging(bytearray(NUM_SLOTS * STRIDE), stop, [1_000_000_000], max_cycles=12)
+  msg_mod.car_state_queue.append(SimpleNamespace(carState=SimpleNamespace(vEgo=0.0)))
+  with car.CarParams.from_bytes(_bosch_a_cp_bytes()) as cp_reader:
+    cp = cp_reader.as_builder()
+  cp.carFw[0].fwVersion = b"36802-OTHER-0000"
+  params = _FakeParams({"AlphaHondaXcpRadarAssist": True, "CarParams": cp.to_bytes()})
+  run_xcpd(
+    params=params,
+    messaging_mod=msg_mod,
+    stop_event=stop,
+    clock_ns=lambda: msg_mod.clock[0],
+    sender_lock_path=None,
+    shm_path=None,
+    assist_shm_path=None,
+    poll_sleep_s=0.002,
+    sender=msg_mod.sender,
+  )
+  assert msg_mod.sender.sent == [] and msg_mod.pm_creations == []
+
+
+def test_drive_verifier_lead_skips_invalid_events_and_uses_log_mono_time():
+  # H2: radarState with valid False is no reference; the lead is stamped with the event's logMonoTime, not the receive time.
+  from openpilot.starpilot.car.honda.xcpd import _feed_lead
+
+  class _V:
+    def __init__(self):
+      self.calls = []
+
+    def on_lead(self, t_s, lead):
+      self.calls.append((t_s, lead))
+
+  def _evt(valid, mono_ns, status=True):
+    lead = SimpleNamespace(status=status, dRel=20.0, vRel=-1.0)
+    return SimpleNamespace(valid=valid, logMonoTime=mono_ns, radarState=SimpleNamespace(leadOne=lead))
+
+  v = _V()
+  _feed_lead(v, _evt(False, 5_000_000_000))
+  assert v.calls == []
+  _feed_lead(v, _evt(True, 7_000_000_000))
+  _feed_lead(v, _evt(True, 7_050_000_000, status=False))
+  assert v.calls == [(7.0, (20.0, -1.0)), (7.05, None)]
+
+
 def test_xcpd_sends_only_xcp_cto_frames_and_logs_reads(monkeypatch, tmp_path):
   events: list[tuple[str, dict]] = []
   monkeypatch.setattr(xcp_mod.cloudlog, "event", lambda name, **kw: events.append((name, kw)))
@@ -355,7 +405,7 @@ def test_card_gating_and_params_key_and_process_config(monkeypatch):
 
     # Construct real Honda Bosch-A CarParams & CarInterface without Panda hardware
     params.put_bool("OpenpilotEnabledToggle", True, block=True)
-    cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC_BOSCH)
+    cp = cp_with_radar_fw(CarInterface.get_non_essential_params(CAR.HONDA_CIVIC_BOSCH))  # radar FW = the unlock state's
     params.put("CarParams", cp.to_bytes(), block=True)
 
     # Manager gating checks

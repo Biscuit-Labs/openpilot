@@ -51,7 +51,7 @@ from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePo
 from openpilot.starpilot.lateral.auto_lane_change import (
   ClockEpochGuard, auto_evidence, auto_trigger_engaged, paired_clocks_ns, session_policy, steering_capable,
 )
-from openpilot.starpilot.lateral.blendful import (MIN_SPEED as BLENDFUL_MIN_SPEED, Blendful, custom_model_driving,
+from openpilot.starpilot.lateral.blendful import (MIN_SPEED as BLENDFUL_MIN_SPEED, Blendful,
                                                    read_min_speed as blendful_min_speed)
 from openpilot.starpilot.lateral.blendful_feedback import feedback_message
 from openpilot.starpilot.lane_map.assist import MapAssist
@@ -434,9 +434,13 @@ def main(demo=False):
   cloudlog.info("modeld got CarParams: %s", CP.brand)
   # The Honda angle mode keeps vfn's 0.1 s curvature smoothing; every runner's action (bundled, catalog, Jetlink) reads this
   # module's LAT_SMOOTH_SECONDS, and the manager runs modeld by its module name, so they all see it
-  from openpilot.selfdrive.controls.lib.honda_angle_timing import lateral_delay_schedule, lateral_smooth_seconds, scheduled_lateral_delay
+  from openpilot.selfdrive.controls.lib.honda_angle_timing import (lateral_delay_schedule, lateral_frame_delay, lateral_smooth_seconds,
+                                                                   scheduled_lateral_delay, smoothing_delay)
   global LAT_SMOOTH_SECONDS
   LAT_SMOOTH_SECONDS = lateral_smooth_seconds(CP, LAT_SMOOTH_SECONDS)
+  # the delay the filter adds (0.077 s at tau 0.1), not tau itself; frame end to publish as measured for the lateral horizon
+  lat_smooth_delay = smoothing_delay(LAT_SMOOTH_SECONDS)
+  lat_frame_delay = lateral_frame_delay(CP, DT_MDL)
   # an angle-mode Honda with a measured delay by speed uses it in place of lagd's, as controlsd does
   lat_delay_schedule = lateral_delay_schedule(CP)
   # Steering Prediction Time (Clarity angle mode, default off): an absolute lateral horizon for a timed action head
@@ -603,7 +607,7 @@ def main(demo=False):
   catalog_timing = CatalogInferenceTiming()
 
   # Blendful lateral policy (sunnypilot PR #2073): a curvature correction blended on top of the model's own
-  # steering. Mutual exclusion with starpilot Lane Centering: enabled only for a custom (non-default) model
+  # steering. Mutual exclusion with starpilot Lane Centering: enabled with any driving model
   # while the Blendful param is on and the LaneCentering param is off (Lane Centering wins when both are on). That
   # runtime state is published as starpilotBlendfulState.enabled; the lane centering host refuses only while it is
   # true, so the two never apply at the same time and a Blendful toggle that is not running never blocks Lane Centering.
@@ -662,8 +666,7 @@ def main(demo=False):
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
     if params_ticks % 60 == 0:
-      custom_model = custom_model_driving(model, jetlink_model, (DEFAULT_SMALL, BUNDLED_CURRENT))
-      blendful_enabled = params.get_bool("Blendful") and not params.get_bool("LaneCentering") and custom_model
+      blendful_enabled = params.get_bool("Blendful") and not params.get_bool("LaneCentering")
       blendful_engage_speed = blendful_min_speed(params)
       lane_map_opts = read_lane_map_settings(params)
     params_ticks += 1
@@ -671,7 +674,7 @@ def main(demo=False):
     subaru_tau = subaru_smooth_seconds(v_ego, subaru_smoothing)
     volkswagen_tau = volkswagen_smoothing(CP, receipt_owner.load)
     steering_smoothing = subaru_tau + volkswagen_tau + kona_tau + bolt_tau
-    lat_delay = lateral_delay + LAT_SMOOTH_SECONDS + steering_smoothing
+    lat_delay = lateral_delay + lat_smooth_delay + steering_smoothing
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
       device_from_calib_euler = np.array(sm["extrinsicsCalibration"].rpyCalib, dtype=np.float32)
       dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
@@ -706,7 +709,7 @@ def main(demo=False):
     transforms = {name: model_transform_extra if 'big' in name else model_transform_main for name in model.vision_input_names}
     frame_delay = DT_MDL # compensate for time passed since the frame was captured: current_time - timestamp_eof is 50ms on average
     action_delay = DT_MDL / 2 # middle of the interval between model output (current state) and next frame (expected state)
-    lat_delay, lat_action_t = lateral_model_times(manual_lookahead, timed_action_head(model), lat_delay, frame_delay, action_delay)
+    lat_delay, lat_action_t = lateral_model_times(manual_lookahead, timed_action_head(model), lat_delay, lat_frame_delay, action_delay)
     long_action_t = long_delay + frame_delay + action_delay
     inputs: dict[str, np.ndarray] = {
       'desire_pulse': vec_desire,

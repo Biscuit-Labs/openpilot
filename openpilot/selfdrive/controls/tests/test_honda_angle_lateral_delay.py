@@ -36,9 +36,9 @@ def test_rdx_angle_mode_uses_the_measured_schedule():
   schedule = lateral_delay_schedule(car("ACURA_RDX_3G", True))
   assert schedule is not None
   assert scheduled_lateral_delay(schedule, 5.0, 0.2) == 0.39   # town: held below the first band
-  assert scheduled_lateral_delay(schedule, 20.0, 0.2) == 0.38
+  assert scheduled_lateral_delay(schedule, 20.0, 0.2) == 0.33
   assert scheduled_lateral_delay(schedule, 35.0, 0.3) == 0.22  # highway: held above the last band
-  assert 0.22 < scheduled_lateral_delay(schedule, 25.0, 0.2) < 0.38
+  assert 0.22 < scheduled_lateral_delay(schedule, 25.0, 0.2) < 0.33
 
 
 def test_lagd_is_kept_without_a_schedule():
@@ -46,3 +46,31 @@ def test_lagd_is_kept_without_a_schedule():
     schedule = lateral_delay_schedule(cp)
     assert schedule is None
     assert scheduled_lateral_delay(schedule, 20.0, 0.31) == 0.31
+
+
+# --- the fixed offsets: the filter's real lag and the measured frame delay ---
+import math  # noqa: E402
+
+import numpy as np  # noqa: E402
+
+from openpilot.common.realtime import DT_MDL  # noqa: E402
+from openpilot.selfdrive.controls.lib.drive_helpers import smooth_value  # noqa: E402
+from openpilot.selfdrive.controls.lib.honda_angle_timing import FRAME_DELAY_SECONDS, lateral_frame_delay, smoothing_delay  # noqa: E402
+
+
+def test_smoothing_delay_is_the_filters_lag():
+  assert smoothing_delay(0.0) == 0.0
+  assert math.isclose(smoothing_delay(LAT_SMOOTH_SECONDS), 0.0771, abs_tol=5e-4)
+  # a ramp through smooth_value settles that far behind the input
+  y, rate = 0.0, 1.0
+  for k in range(200):
+    y = smooth_value(rate * k * DT_MDL, y, LAT_SMOOTH_SECONDS)
+  assert math.isclose((rate * 199 * DT_MDL - y) / rate, smoothing_delay(LAT_SMOOTH_SECONDS), rel_tol=1e-6)
+  assert np.isfinite(smoothing_delay(1e-3))
+
+
+def test_angle_mode_takes_the_measured_frame_delay():
+  assert lateral_frame_delay(car("ACURA_RDX_3G", True), DT_MDL) == FRAME_DELAY_SECONDS == 0.04
+  assert lateral_frame_delay(car("HONDA_CLARITY", True), DT_MDL) == 0.04
+  assert lateral_frame_delay(car("ACURA_RDX_3G", False), DT_MDL) == DT_MDL
+  assert lateral_frame_delay(car("ACURA_RDX_3G", True, brand="toyota"), DT_MDL) == DT_MDL

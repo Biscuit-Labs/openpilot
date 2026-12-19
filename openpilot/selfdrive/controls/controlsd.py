@@ -29,7 +29,7 @@ from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle
 from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.selfdrive.controls.lib.lateral_controller_factory import create_lateral_controller
-from openpilot.selfdrive.controls.lib.honda_angle_timing import lateral_delay_schedule, lateral_smooth_seconds, scheduled_lateral_delay
+from openpilot.selfdrive.controls.lib.honda_angle_timing import lateral_delay_schedule, lateral_smooth_seconds, scheduled_lateral_delay, smoothing_delay
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 from openpilot.selfdrive.modeld.constants import LAT_SMOOTH_SECONDS
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
@@ -325,8 +325,8 @@ class Controls:
       # one read at startup: the map a drive steers through and measures curvature through does not change mid-drive
       self.LaC.use_understeer_correction(self.params.get_bool("HondaAngleUndersteerCorrection"))
     self.vgr_inverse = self.LaC.vgr_inverse if isinstance(self.LaC, LatControlAngle) else None
-    # the Honda angle mode keeps vfn's 0.1 s model-curvature smoothing: its delay is added here
-    self.lat_smooth_seconds = lateral_smooth_seconds(self.CP, LAT_SMOOTH_SECONDS)
+    # the Honda angle mode keeps vfn's 0.1 s model-curvature smoothing: its delay (0.077 s, smoothing_delay) is added here
+    self.lat_smooth_seconds = smoothing_delay(lateral_smooth_seconds(self.CP, LAT_SMOOTH_SECONDS))
     # an angle-mode Honda with a measured delay by speed uses it in place of lagd's (honda_angle_timing)
     self.lat_delay_schedule = lateral_delay_schedule(self.CP)
 

@@ -12,8 +12,8 @@ Applies only when all of these hold, otherwise every model input is exactly what
     reads its plan at lat_action_t and is left alone)
 Then lateral_model_times returns (manual, manual): action_t's lateral horizon and the delay in lateral_control_params
 both become the manual value (nrdr's modeld_v2 variant). nrdr gates on LagdToggle off (no live delay learning); this
-branch has no such toggle: in Honda angle mode the model's lateral delay is always lagd's learned delay
-(no delay schedule exists on this branch), so a non-zero setting is the choice to replace it.
+branch has no such toggle: in Honda angle mode the model's lateral delay is the measured schedule
+(honda_angle_timing.ANGLE_DELAY_SCHEDULES) or lagd's learned delay, so a non-zero setting is the choice to replace it.
 """
 KEY = "HondaAngleLookaheadMs"
 VALID_MS = range(5, 401, 5)

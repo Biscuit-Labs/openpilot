@@ -12,8 +12,8 @@ import pytest
 from openpilot.selfdrive.modeld.honda_angle_lookahead import KEY, angle_manual_lookahead, lateral_model_times, timed_action_head
 
 MODELD = Path(__file__).resolve().parents[1] / "modeld.py"
-NEW_LINE = "lat_delay, lat_action_t = lateral_model_times(manual_lookahead, timed_action_head(model), lat_delay, frame_delay, action_delay)"
-OLD_LINE = "lat_action_t = lat_delay + frame_delay + action_delay"
+NEW_LINE = "lat_delay, lat_action_t = lateral_model_times(manual_lookahead, timed_action_head(model), lat_delay, lat_frame_delay, action_delay)"
+OLD_LINE = "lat_action_t = lat_delay + lat_frame_delay + action_delay"
 
 
 class Params(dict):
@@ -70,12 +70,12 @@ class Catalog(NS):
   pass
 
 
-def _run(block, model, manual, cls_catalog, jetlink):
+def _run(block, model, manual, cls_catalog, jetlink, lat_frame_delay=0.05):
   prev_action = NS(desiredCurvature=0.01, desiredAcceleration=0.2)
   sm = {"carControl": NS(latActive=True), "controlsState": NS(curvature=0.02)}
   ctx = {"np": np, "DT_MDL": 0.05, "CatalogModelState": cls_catalog, "jetlink_model": jetlink, "model": model, "sm": sm,
          "prev_action": prev_action, "lat_delay": 0.15, "long_delay": 0.5, "v_ego": 12.0, "vec_desire": np.zeros(8),
-         "traffic_convention": np.array([1., 0.]), "frame_drop_ratio": 0.0, "manual_lookahead": manual,
+         "traffic_convention": np.array([1., 0.]), "frame_drop_ratio": 0.0, "manual_lookahead": manual, "lat_frame_delay": lat_frame_delay,
          "lateral_model_times": lateral_model_times, "timed_action_head": timed_action_head,
          "LaboratoryPair": type("LaboratoryPair", (), {}),   # modeld's frame block now tests isinstance(model, LaboratoryPair)
          "ChronosModelState": type("ChronosModelState", (), {})}   # and isinstance(model, ChronosModelState) (StarPilot 7.1.2)
@@ -129,3 +129,11 @@ def test_horizon_moves_action_t_and_lateral_control_params(ms):
   assert ctx["inputs"]["action_t"] == pytest.approx([ms / 1000, 0.575])
   assert ctx["inputs"]["lateral_control_params"] == pytest.approx([12.0, ms / 1000])
   assert ctx["lat_action_t"] == pytest.approx(ms / 1000)
+
+
+def test_lateral_horizon_takes_the_frame_delay_and_longitudinal_keeps_dt():
+  # angle mode's measured 40 ms frame delay (honda_angle_timing.lateral_frame_delay) moves only the lateral horizon
+  block = _frame_block(MODELD.read_text())
+  ctx = _run(block, Catalog(output_slices={"action": 0}, npy={"action_t": 0}), None, Catalog, object(), lat_frame_delay=0.04)
+  assert ctx["inputs"]["action_t"] == pytest.approx([0.15 + 0.04 + 0.025, 0.575])
+  assert ctx["inputs"]["lateral_control_params"] == pytest.approx([12.0, 0.15])

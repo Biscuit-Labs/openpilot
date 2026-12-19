@@ -42,7 +42,7 @@ def test_jetlink_gets_the_frames_delay_before_every_run():
   assert (line("subaru_tau = subaru_smooth_seconds(v_ego, subaru_smoothing)") <
           line("volkswagen_tau = volkswagen_smoothing(CP, receipt_owner.load)") <
           line("steering_smoothing = subaru_tau + volkswagen_tau + kona_tau + bolt_tau") <
-          line("lat_delay = lateral_delay + LAT_SMOOTH_SECONDS + steering_smoothing") <
+          line("lat_delay = lateral_delay + lat_smooth_delay + steering_smoothing") <
           line("model.lat_delay = lat_delay") < run)
   assignments = {ast.unparse(node.targets[0]): node for node in statements if isinstance(node, ast.Assign)}
   # Reuse the same joined runner across frames: each write must include the current delay and smoothing.
@@ -51,7 +51,7 @@ def test_jetlink_gets_the_frames_delay_before_every_run():
     (.1, 0., 0., 0., 0.), (.25, .4, 0., 0., 0.), (.05, 2., 0., 0., 0.),
     (.2, 0., .3, 0., 0.), (.15, .4, .3, 0., 0.), (.3, 0., 0., .1, 0.), (.2, 0., 0., 0., .1), (.1, 0., 0., 0., 0.),
   ):
-    env = {"lateral_delay": delay, "LAT_SMOOTH_SECONDS": .03,
+    env = {"lateral_delay": delay, "lat_smooth_delay": .03,
            "subaru_tau": subaru_tau, "volkswagen_tau": volkswagen_tau, "kona_tau": kona_tau, "bolt_tau": bolt_tau, "model": model}
     code = ast.Module(body=[assignments[name] for name in ("steering_smoothing", "lat_delay", "model.lat_delay")], type_ignores=[])
     exec(compile(ast.fix_missing_locations(code), str(MODEL_SOURCE), "exec"), env)

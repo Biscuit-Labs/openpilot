@@ -164,7 +164,9 @@ def xcpd_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
     _xcpd_latch = None
     return False
   if _xcpd_latch is None:
-    _xcpd_latch = params.get_bool("AlphaHondaXcpRadarAssist")  # combined toggle; AlphaHondaXcpDaemon is ignored
+    from openpilot.starpilot.car.honda.xcp_auto_setup import unlock_completed
+    # combined toggle; AlphaHondaXcpDaemon is ignored. Also needs the XCP unlock (state file), latched with the toggle.
+    _xcpd_latch = params.get_bool("AlphaHondaXcpRadarAssist") and unlock_completed()
   return _xcpd_latch and _xcpd_car_ok(CP)
 
 

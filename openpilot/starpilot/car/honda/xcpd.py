@@ -11,6 +11,7 @@ from opendbc.car.structs import car
 import openpilot.cereal.messaging as default_messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.starpilot.car.honda.xcp_auto_setup import unlock_completed
 from openpilot.starpilot.car.honda.xcp_fw_survey import XcpFwSurvey
 from openpilot.starpilot.car.honda.xcp_radar_logger import (
   _DEFAULT_SENDER_LOCK_PATH,
@@ -48,7 +49,7 @@ def run_xcpd(
   messaging_mod = messaging_mod if messaging_mod is not None else default_messaging
   stop_event = stop_event if stop_event is not None else threading.Event()
 
-  if not params.get_bool(PARAM_KEY):
+  if not params.get_bool(PARAM_KEY) or not unlock_completed():
     return
 
   car_state_sock = messaging_mod.sub_sock("carState", conflate=True)

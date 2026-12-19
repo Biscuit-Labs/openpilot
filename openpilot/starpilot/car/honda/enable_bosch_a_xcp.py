@@ -795,6 +795,9 @@ def _sanitize_fw(radar_fw: str) -> str:
 
 
 def _save_fd07_backups(backup_dir: Path, *, radar_fw: str, fd07: bytes, enable_idx: int) -> tuple[Path, Path]:
+  """(timestamped backup, special backup). The special file is <FW>_fd07_factory_original.json only when the live enable
+  byte is 0x00 (the real stock state). If XCP was already unlocked (0x01, e.g. by an older tool) the bytes are NOT factory,
+  so it is <FW>_fd07_preexisting_unlocked.json instead; undo that with --disable --parked. Both are O_EXCL, never overwritten."""
   backup_dir.mkdir(parents=True, exist_ok=True)
   fw_tag = _sanitize_fw(radar_fw)
   stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -811,7 +814,8 @@ def _save_fd07_backups(backup_dir: Path, *, radar_fw: str, fd07: bytes, enable_i
   ts_path = backup_dir / f"{fw_tag}_fd07_{stamp}.json"
   _atomic_write_json(ts_path, record)
 
-  factory_path = backup_dir / f"{fw_tag}_fd07_factory_original.json"
+  name = "factory_original" if fd07[enable_idx] == 0 else "preexisting_unlocked"
+  factory_path = backup_dir / f"{fw_tag}_fd07_{name}.json"
   try:
     fd = os.open(factory_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
   except FileExistsError:
@@ -896,9 +900,10 @@ Honda Bosch-A XCP setup tool. What this does:
   --auto --parked   (recommended) saves a backup of the radar's setting DID 0xFD07, flips the single XCP-enable byte,
                     then turns XCP Radar Assist + Lead Policy on if your radar firmware is already mapped, or captures a
                     flash survey for the devs if it is not.
-  Needs: car parked, ignition ON, engine off, openpilot/pandad stopped (run `tmux kill-server && sleep 2` first).
+  Needs: car parked, ignition ON (accessory mode or engine running), openpilot/pandad stopped (run `tmux kill-server && sleep 2` first).
   Easier: press "Set up XCP automatically" in Galaxy (Drive Mode = Offroad); it does all of this for you.
-  Undo:   python3 enable_bosch_a_xcp.py --restore /data/xcp_fd07_backups/<FW>_fd07_factory_original.json --parked
+  Undo:   python3 enable_bosch_a_xcp.py --disable --parked   (writes only the XCP-enable byte back to 0x00 = stock; exact-bytes
+          restore: --restore /data/xcp_fd07_backups/<FW>_fd07_factory_original.json --parked, which exists only if XCP was locked at the first run)
   Other modes: --status (read only), --enable/--disable, --survey-only. See README.md.
 """
 
@@ -923,7 +928,7 @@ def _auto_finish(result: dict, *, radar_fw: str, xcp, backup_dir: Path, args) ->
   result["auto"] = {"supported": False}
   print(f"FW {radar_fw} is not mapped yet: XCP is unlocked, toggles left unchanged. Running the flash survey...")
   survey_out = args.survey_out or (backup_dir / f"{_sanitize_fw(radar_fw)}_xcp_survey.json")
-  restore_hint = f"XCP stays unlocked; to undo run: {Path(sys.argv[0]).name} --restore {result.get('factory_backup_path')} --parked"
+  restore_hint = f"XCP stays unlocked; to undo run: {Path(sys.argv[0]).name} --disable --parked"
   try:
     survey_res = run_flash_survey(xcp, radar_fw=radar_fw, out_path=survey_out, pages_to_scan=survey_pages_from_args(args))
   except (RuntimeError, TimeoutError, OSError) as exc:
@@ -1134,7 +1139,8 @@ def run(
     )
     result["backup_path"] = str(ts_backup)
     result["factory_backup_path"] = str(factory_backup)
-    print(f"Saved FD07 backup: {ts_backup} (factory: {factory_backup})")
+    result["backup_is_factory"] = factory_backup.name.endswith("_factory_original.json")
+    print(f"Saved FD07 backup: {ts_backup} ({'factory' if result['backup_is_factory'] else 'pre-existing unlocked state'}: {factory_backup})")
 
     if proposed == fd07:
       print(f"DID 0xFD07[{enable_idx}] already 0x{proposed[enable_idx]:02x}; skipping NVM write.")

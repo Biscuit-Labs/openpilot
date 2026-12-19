@@ -216,3 +216,40 @@ def test_script_explains_itself_unless_launched_by_galaxy(monkeypatch, capsys):
   monkeypatch.setenv("XCP_AUTO_FROM_GALAXY", "1")
   script.main([])
   assert capsys.readouterr().out == ""
+
+
+# ---- unlock gate (hides/blocks XCP Radar Assist + Lead Policy until the automatic unlock succeeded) ----------------
+
+def test_unlock_completed_gate(tmp_path):
+  assert files.unlock_completed(tmp_path) is False  # missing
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=False, survey="needed")
+  assert files.unlock_completed(tmp_path) is False
+  (tmp_path / files.STATE_NAME).write_text("{not json")
+  assert files.unlock_completed(tmp_path) is False  # corrupt
+  (tmp_path / files.STATE_NAME).write_text('{"unlocked": "yes"}')
+  assert files.unlock_completed(tmp_path) is False  # not exactly True
+  files.write_state(tmp_path, fw="unmapped-fw", unlocked=True, survey="needed")
+  assert files.unlock_completed(tmp_path) is True  # any FW
+
+
+def test_runtime_gate_follows_state_file(tmp_path, monkeypatch):
+  from openpilot.starpilot.car.honda import xcp_radar_assist as assist
+
+  class SavedParams:
+    def get_param_path(self, key=""):
+      return str(tmp_path / "params" / key)
+
+  (tmp_path / "params").mkdir()
+  (tmp_path / "params" / assist.LEAD_POLICY_KEY).write_bytes(b"1")
+  monkeypatch.setattr(files, "DIR", tmp_path / "state")
+  assert assist.lead_policy_enabled(SavedParams()) is False  # stored "1" ignored without the unlock
+  files.write_state(tmp_path / "state", fw="x", unlocked=True, survey="done")
+  assert assist.lead_policy_enabled(SavedParams()) is True
+
+
+def test_oneshot_refuses_stale_request_without_ignition(tmp_path):
+  calls = []
+  oneshot, alive = _oneshot(tmp_path, lambda *a, **k: calls.append(a))
+  files.write_request(tmp_path)
+  oneshot.step(False, alive, ignition=False)
+  assert not calls and not files.pending(tmp_path) and files.read_result(tmp_path)["status"] == "refused"

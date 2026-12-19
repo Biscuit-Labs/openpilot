@@ -22,9 +22,13 @@ class HondaXcpRadarFeature:
     binding = self.capability()
     if binding is None:
       return ()
-    return (*(self._row(key, label, reason, binding) for key, label, reason in
-              ((KEY, LABEL, REASON), (LEAD_POLICY_KEY, LEAD_POLICY_LABEL, LEAD_POLICY_REASON))),
-            self._setup_row(binding))
+    # The setup button is listed first (directly above XCP Radar Assist). The two toggles are hidden until the automatic
+    # unlock has completed successfully (state file says unlocked), and the runtime ignores them until then too.
+    setup = (self._setup_row(binding),)
+    if not xcp_auto_setup.unlock_completed(self.directory):
+      return setup
+    return (*setup, *(self._row(key, label, reason, binding) for key, label, reason in
+                      ((KEY, LABEL, REASON), (LEAD_POLICY_KEY, LEAD_POLICY_LABEL, LEAD_POLICY_REASON))))
 
   def _setup_status(self):
     cp = self.owner.vehicle_params()
@@ -78,7 +82,8 @@ class HondaXcpRadarFeature:
 
   def apply(self, request):
     if (
-      request.key not in (KEY, LEAD_POLICY_KEY)
+      not xcp_auto_setup.unlock_completed(self.directory)
+      or request.key not in (KEY, LEAD_POLICY_KEY)
       or request.value not in ("Off", "On")
       or request.expected not in (None, b"0", b"1")
       or request.dependencies

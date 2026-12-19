@@ -44,7 +44,7 @@ class XcpAutoSetup:
     except OSError:
       cloudlog.exception("xcp auto setup: could not write result")
 
-  def step(self, started: bool, pandad_alive) -> None:
+  def step(self, started: bool, pandad_alive, ignition: bool = True) -> None:
     """Call once per manager loop, before ensure_running."""
     self.started = started
     if self._busy or not files.pending(self.dir):
@@ -52,6 +52,9 @@ class XcpAutoSetup:
     try:
       (self.dir / files.REQUEST_NAME).unlink()  # first, so a crash can never loop
     except OSError:
+      return
+    if not ignition:
+      self._result("refused", "refused: ignition is off. Turn the ignition (accessory mode) on with the car parked, then try again.")
       return
     if started:
       cloudlog.warning("xcp auto setup: refused, device is onroad")

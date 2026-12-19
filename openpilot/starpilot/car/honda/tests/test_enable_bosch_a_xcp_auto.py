@@ -86,7 +86,7 @@ def test_survey_failure_exits_nonzero_keeps_unlock(env, tmp_path, monkeypatch, c
 
   monkeypatch.setattr(tool, "run_flash_survey", boom)
   radar = _FakeRadar(fw=UNSUPPORTED_FW, fd07=FD07)
-  with pytest.raises(RuntimeError, match="--restore"):
+  with pytest.raises(RuntimeError, match="--disable"):
     _run(radar, ["--auto", "--parked", "--backup-dir", str(tmp_path)])
   assert radar.fd07[7] == 1 and params.puts == []
 

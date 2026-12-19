@@ -74,6 +74,18 @@ def read_state(directory: Path = DIR) -> dict | None:
   return _read(directory / STATE_NAME)
 
 
+def unlock_completed(directory: Path | None = None) -> bool:
+  """True only when the state file exists, parses and says unlocked == True (the "Set up XCP automatically" run succeeded).
+
+  Gates XCP Radar Assist and XCP Lead Policy in the UI and at runtime. Fails closed on a missing/corrupt/oversize file.
+  """
+  state = read_state(DIR if directory is None else directory)  # DIR resolved at call time so tests can point it elsewhere
+  return state is not None and state.get("unlocked") is True
+
+
+GATE_REASON = f'Run "{LABEL}" first (it is greyed once done). XCP must be unlocked on your radar before this can be turned on.'
+
+
 def write_state(directory: Path, *, fw: str, unlocked: bool, survey: str, now=_now) -> None:
   """survey: "not_needed" (FW already mapped), "done" or "needed" (unmapped FW, survey not captured)."""
   _atomic_write(directory / STATE_NAME, {"fw": fw, "unlocked": bool(unlocked), "survey": survey, "updated_at": now()})

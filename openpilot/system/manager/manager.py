@@ -219,7 +219,7 @@ def manager_thread(nvme_fallback: NvmeFallback | None = None) -> bool:
 
     managed_processes['modeld'].observe(sm, started)
     # Galaxy's "Set up XCP automatically": holds pandad off (pandad_allowed) while the one-shot runs, offroad only
-    XCP_AUTO_SETUP.step(started, lambda: managed_processes['pandad'].proc is not None and managed_processes['pandad'].proc.is_alive())
+    XCP_AUTO_SETUP.step(started, lambda: managed_processes['pandad'].proc is not None and managed_processes['pandad'].proc.is_alive(), ignition)
     if nvme_fallback is not None:
       nvme_fallback.update(managed_processes, cloudlog)
     ensure_running(managed_processes.values(), started, params=params, CP=sm['carParams'], not_run=ignore)

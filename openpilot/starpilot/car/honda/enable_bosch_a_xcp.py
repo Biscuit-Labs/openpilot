@@ -294,18 +294,19 @@ def check_ignition_and_passive_standstill(
       if counter is not None:
         in_sequence = last_counter is None or counter == (last_counter + 1) & 0x3
         last_counter = counter
-        if not in_sequence:
-          continue  # counter skipped or repeated: not a trustworthy sample
         # 0xFEFF/0xFFFF can be invalid sentinel on some states; treat >300 km/h as invalid only if == 0xFFFF
         raw = int.from_bytes(data[0:2], "big")
         if raw != 0xFFFF:
           speed_kph = raw * 0.01
-          speed_samples += 1
-          max_speed_kph = max(max_speed_kph, speed_kph)
+          # Any well-formed frame that reports movement refuses, whatever its counter; only standstill evidence needs an
+          # unbroken counter.
           if speed_kph > 0.5:
             raise RuntimeError(
               f"Vehicle moving ({speed_kph:.2f} km/h on CAN 0x158 bus {bus}); refusing all UDS/XCP operations"
             )
+          if in_sequence:
+            speed_samples += 1
+            max_speed_kph = max(max_speed_kph, speed_kph)
     time.sleep(0.01)
 
   # No valid speed sample proves nothing about standstill (bus silent, wrong bus, ignition off): refuse rather than pass.

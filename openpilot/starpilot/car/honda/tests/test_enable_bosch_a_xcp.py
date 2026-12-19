@@ -370,6 +370,11 @@ def test_parked_check_ignores_malformed_speed_frames(tmp_path):
   radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=_speed_frames(1234, n))
   with pytest.raises(RuntimeError, match="Vehicle moving"):
     _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+  # a well-formed moving frame refuses even when its counter skips (Codex: 3 stopped frames then 1 km/h, counter jump)
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=[*_speed_frames(0, n), _speed_frame(100, counter=n + 1)])
+  with pytest.raises(RuntimeError, match="Vehicle moving"):
+    _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+  assert tool.SAFETY_ALLOUTPUT not in radar.safety_history and radar.nvm_writes == 0
 
 
 def test_parked_check_needs_valid_speed_samples(tmp_path):

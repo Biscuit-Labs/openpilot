@@ -27,7 +27,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from jetlink.openpilot.interface import MODES, PORT_MODES, Keys
+from jetlink.openpilot.interface import PORT_MODES, Keys
 
 
 class FileParams:
@@ -79,7 +79,8 @@ class Settings:
     """The Jetlink setting, one of MODES. Unset or unreadable is 'off'; manager
     writes the default before anything runs."""
     index = self.params.get_int(self.keys.link)
-    return MODES[index] if index is not None and 0 <= index < len(MODES) else 'off'
+    modes = self.keys.modes
+    return modes[index] if index is not None and 0 <= index < len(modes) else 'off'
 
   def holds_port(self, mode: str | None = None) -> bool:
     """Does the setting take the comma's USB port (USB or iOS)? Off and Wi-Fi

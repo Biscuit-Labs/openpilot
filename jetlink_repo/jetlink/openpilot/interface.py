@@ -74,6 +74,8 @@ class Keys:
   # JSON: the comma's own download of the pick, for the panels (fetch.FetchRun).
   # Without the key the download goes on unseen
   fetch: str | None = None
+  # Adapters can restrict the mode indices to those their manager supports.
+  modes: tuple[str, ...] = MODES
 
 
 @dataclass(frozen=True)

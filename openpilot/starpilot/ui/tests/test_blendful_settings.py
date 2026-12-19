@@ -1,4 +1,4 @@
-"""Blendful setting ownership: custom-model gating and mutual exclusion with Lane Centering."""
+"""Blendful setting ownership: available with any model, mutually exclusive with Lane Centering."""
 
 import tempfile
 import unittest
@@ -42,44 +42,13 @@ class BlendfulSettingsTests(unittest.TestCase):
   def _row(self, key):
     return next(row for row in self._lane() if row.key == key)
 
-  def test_blendful_hidden_without_a_custom_model(self):
-    row = self._row("Blendful")
-    self.assertFalse(row.available)
-    self.assertIn("non-Default", row.reason)
-    request = FeatureSettingsRequest("Blendful", None, "On", vehicle_fingerprint=self.fingerprint)
-    self.assertFalse(self.owner.apply(request))
-    self.assertIsNone(self.params.get("Blendful"))
-
-  def _jetlink(self, mode, model=None):
-    self.params.put("JetlinkMode", mode, block=True)
-    if model is not None:
-      self.params.put("JetlinkModel", model, block=True)
-
-  def test_jetlink_model_selects_blendful_with_default_preferences(self):
-    self._jetlink(1, {"sha256": "a" * 64, "displayName": "Big"})
+  def test_blendful_available_with_the_default_model(self):
     with patch("openpilot.starpilot.models.manager.preferences", return_value={"small": DEFAULT_SMALL, "big": ""}):
-      self.assertTrue(self.owner_selected())
       row = self._row("Blendful")
       self.assertTrue(row.available)
+      self.assertNotIn("non-Default", row.reason)
       self.assertTrue(self.owner.apply(required_change(row)))
     self.assertTrue(self.params.get_bool("Blendful"))
-
-  def test_jetlink_off_with_model_is_not_selected(self):
-    self._jetlink(0, {"sha256": "a" * 64, "displayName": "Big"})
-    with patch("openpilot.starpilot.models.manager.preferences", return_value={"small": DEFAULT_SMALL, "big": ""}):
-      self.assertFalse(self.owner_selected())
-      row = self._row("Blendful")
-      self.assertFalse(row.available)
-      self.assertIn("turn on Jetlink", row.reason)
-
-  def test_jetlink_on_with_app_picked_model_is_selected(self):
-    self._jetlink(1)
-    with patch("openpilot.starpilot.models.manager.preferences", return_value={"small": DEFAULT_SMALL, "big": ""}):
-      self.assertTrue(self.owner_selected())
-
-  def owner_selected(self):
-    from openpilot.starpilot.ui.blendful_settings import model_selected
-    return model_selected(self.owner)
 
   def test_enabling_blendful_turns_lane_centering_off(self):
     self.params.put_bool("LaneCentering", True, block=True)

@@ -43,18 +43,6 @@ def read_min_speed(params) -> float:
   return MIN_SPEED if raw is None else clamp_min_speed(raw.decode() if isinstance(raw, bytes) else raw)
 
 
-def custom_model_driving(model, jetlink_model, defaults) -> bool:
-  """True when a non-default model is driving: a picker model with a model_id outside `defaults`, or the Jetson
-  big model while Jetlink has handed over (big_model_state == 'running')."""
-  try:
-    if jetlink_model is not None and model is jetlink_model and getattr(model, "big_model_state", None) == "running":
-      return True
-    model_id = getattr(model, "model_id", None)
-    return isinstance(model_id, str) and model_id not in defaults
-  except Exception:
-    return False
-
-
 class Blendful:
   def __init__(self):
     self.lane_width = FirstOrderFilter(LANE_WIDTH_DEFAULT, 10.0, DT_MDL, initialized=False)

@@ -8,7 +8,7 @@ import numpy as np
 
 from openpilot.common.realtime import DT_MDL
 from openpilot.common.test import OpenpilotTestCase
-from openpilot.starpilot.lateral.blendful import Blendful, custom_model_driving
+from openpilot.starpilot.lateral.blendful import Blendful
 from openpilot.selfdrive.modeld.constants import ModelConstants
 
 X = np.array(ModelConstants.X_IDXS)
@@ -213,52 +213,3 @@ class TestBlendfulFeedbackEnabled(OpenpilotTestCase):
     assert feedback_message(bf, model_valid=True, model_mono_time=1, enabled=True).starpilotBlendfulState.enabled is True
     assert feedback_message(bf, model_valid=True, model_mono_time=1, enabled=False).starpilotBlendfulState.enabled is False
     assert feedback_message(bf, model_valid=True, model_mono_time=1).starpilotBlendfulState.enabled is False
-
-
-
-class _Model:
-  def __init__(self, model_id=None, state=None):
-    if model_id is not None:
-      self.model_id = model_id
-    if state is not None:
-      self.big_model_state = state
-
-
-class _Raises:
-  def __getattr__(self, name):
-    raise RuntimeError(name)
-
-
-class TestCustomModelDriving(OpenpilotTestCase):
-  DEFAULTS = ("default-small", "bundled-current")
-
-  def check(self, model, jetlink=None):
-    return custom_model_driving(model, jetlink, self.DEFAULTS)
-
-  def test_picker_models(self):
-    self.assertTrue(self.check(_Model("custom-lateral")))
-    self.assertFalse(self.check(_Model("default-small")))
-    self.assertFalse(self.check(_Model("bundled-current")))
-    self.assertFalse(self.check(_Model()))
-
-  def test_jetlink_big_model_running(self):
-    big = _Model(state="running")
-    self.assertTrue(self.check(big, big))
-
-  def test_jetlink_not_handed_over(self):
-    for state in ("ready", "joining"):
-      joining = _Model("default-small", state)
-      self.assertFalse(self.check(joining, joining))
-
-  def test_jetlink_joining_with_custom_small(self):
-    joining = _Model("custom-lateral", "joining")
-    self.assertTrue(self.check(joining, joining))
-
-  def test_running_state_ignored_without_jetlink_model(self):
-    self.assertFalse(self.check(_Model(state="running"), None))
-    self.assertFalse(self.check(_Model(state="running"), _Model(state="running")))
-
-  def test_never_raises(self):
-    broken = _Raises()
-    self.assertFalse(self.check(broken))
-    self.assertFalse(self.check(broken, broken))

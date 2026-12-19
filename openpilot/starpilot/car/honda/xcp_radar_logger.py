@@ -255,10 +255,27 @@ def _extract_fwd_radar_fw(CP) -> str | None:
   return None
 
 
+def _derived_layout(fw: str) -> _ArrayBLayout | None:
+  """Layout the on-car survey derived for an unmapped FW, only while its status is candidate or verified (xcp_derived_layout).
+
+  The static table always wins (callers reach this only when it has no entry). Any failure reads as "no layout" (fails closed).
+  """
+  try:
+    from openpilot.starpilot.car.honda import xcp_derived_layout
+
+    found = xcp_derived_layout.load_usable(fw)
+  except Exception:
+    return None
+  return None if found is None else _ArrayBLayout(*found)
+
+
 def _resolve_array_b_layout_optional(CP) -> _ArrayBLayout | None:
   fw = _extract_fwd_radar_fw(CP)
   if fw is not None:
-    return _ARRAY_B_LAYOUT_BY_FW.get(fw)
+    layout = _ARRAY_B_LAYOUT_BY_FW.get(fw)
+    if layout is None:
+      layout = _derived_layout(fw)
+    return layout
   fp = getattr(CP, "carFingerprint", "")
   if fp in ("", "HONDA_CIVIC_BOSCH"):
     return _CIVIC_TBA_LAYOUT
@@ -303,6 +320,24 @@ def key_for_seed(seed_be: bytes) -> bytes:
       break
     value ^= 0xFB312378
   return value.to_bytes(4, "little")
+
+
+def decode_kin6(data: bytes) -> tuple[int, int, int]:
+  """(X_raw, Vx_raw, Ax_raw): three big-endian s16 from the 6-byte kinematic read of one Array B slot."""
+  return (
+    int.from_bytes(data[0:2], "big", signed=True),
+    int.from_bytes(data[2:4], "big", signed=True),
+    int.from_bytes(data[4:6], "big", signed=True),
+  )
+
+
+def decode_lat6(data: bytes) -> tuple[int, int, int]:
+  """(Y_raw, raw24, Vy_raw) from the 6-byte lateral read of one Array B slot."""
+  return (
+    int.from_bytes(data[0:2], "big", signed=True),
+    int.from_bytes(data[2:4], "big", signed=False),
+    int.from_bytes(data[4:6], "big", signed=True),
+  )
 
 
 def decode_flags(flags: int, subflags: int, age: int) -> dict:
@@ -424,6 +459,7 @@ class XcpRadarLogger:
         self._assist_fast_publish_enabled = False
     else:
       self._assist_fast_publish_enabled = False
+    self.frame_observer = None  # optional callable(event_kwargs) run on every published xcpRadar frame (xcpd's drive verifier)
     self.enabled = False
     self.state = "DISABLED"
     self.in_flight = None  # oldest outstanding request (cmd_type, slot, offset, size, sent_ns)
@@ -639,9 +675,7 @@ class XcpRadarLogger:
 
     kin_changed = False
     if offset == self._kin_offset and size == 6:
-      new_x = int.from_bytes(data[0:2], "big", signed=True)
-      new_vx = int.from_bytes(data[2:4], "big", signed=True)
-      new_ax = int.from_bytes(data[4:6], "big", signed=True)
+      new_x, new_vx, new_ax = decode_kin6(data)
       if (
         rec["kin_changed_ns"] == 0
         or new_x != rec["X_raw"]
@@ -656,9 +690,7 @@ class XcpRadarLogger:
       rec["Ax_raw"] = new_ax
       rec["kin_updated_ns"] = now_ns
     elif offset == self._lat_offset and size == 6:
-      rec["Y_raw"] = int.from_bytes(data[0:2], "big", signed=True)
-      rec["raw24"] = int.from_bytes(data[2:4], "big", signed=False)
-      rec["Vy_raw"] = int.from_bytes(data[4:6], "big", signed=True)
+      rec["Y_raw"], rec["raw24"], rec["Vy_raw"] = decode_lat6(data)
       rec["lat_updated_ns"] = now_ns
       if slot in self.active_slots and not self._is_moving_target_locked(rec):
         if rec["X_raw"] > 0 and (bool(rec["subflags"] & 0x0400) or abs(rec["Y_raw"]) < STATIONARY_IN_PATH_Y_RAW):
@@ -1826,6 +1858,12 @@ class XcpRadarLogger:
 
   def _publish_xcp_radar(self, event_kwargs: dict, *, boot_offset_ns: int | None = None) -> None:
     """Publish one xcpRadar message per snapshot. Never raises into the read loop."""
+    observer = self.frame_observer
+    if observer is not None:
+      try:
+        observer(event_kwargs)
+      except Exception:
+        cloudlog.exception("xcp_radar_logger: frame observer failed")
     if self._pm is None or self._radar_topic is None:
       return
     try:

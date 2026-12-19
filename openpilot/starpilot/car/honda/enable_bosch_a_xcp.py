@@ -431,6 +431,11 @@ class IsoTpUds:
     return resp
 
 
+# Read-only window for the derived-layout parked check: the RAM that holds Array B (matches reconstruct_array_b_layout).
+RAM_ARRAY_B_LO = 0x40030000
+RAM_ARRAY_B_HI = 0x4003C000
+
+
 def validate_xcp_cto(pkt: bytes) -> bytes:
   raw = bytes(pkt)
   if len(raw) != 8:
@@ -445,7 +450,8 @@ def validate_xcp_cto(pkt: bytes) -> bytes:
     if raw[2] != 0 or raw[3] != 0:
       raise ValueError("SHORT_UPLOAD reserved bytes must be 0")
     addr = int.from_bytes(raw[4:8], "big")
-    if addr < FLASH_APP_LO or addr + sz > FLASH_APP_HI:
+    in_ram = RAM_ARRAY_B_LO <= addr and addr + sz <= RAM_ARRAY_B_HI
+    if not in_ram and (addr < FLASH_APP_LO or addr + sz > FLASH_APP_HI):
       raise ValueError(
         f"SHORT_UPLOAD out of application flash bounds: 0x{addr:08x}+{sz} "
         + f"outside [0x{FLASH_APP_LO:08x}, 0x{FLASH_APP_HI:08x})"
@@ -515,6 +521,18 @@ class XcpClient:
       if resp is not None and resp[0] == 0xFF and len(resp) >= 1 + size:
         return resp[1 : 1 + size]
     raise RuntimeError(f"XCP SHORT_UPLOAD failed @ 0x{addr:08x}+{size}: {last_resp.hex() if last_resp else 'timeout'}")
+
+  def read_ram(self, addr: int, length: int, *, retries: int = 3, timeout: float = 0.25) -> bytes:
+    """SHORT_UPLOAD reads inside the Array B RAM window only (validate_xcp_cto enforces it again per packet)."""
+    if addr < RAM_ARRAY_B_LO or addr + length > RAM_ARRAY_B_HI or length < 1:
+      raise ValueError(f"RAM read out of bounds: 0x{addr:08x}+{length}")
+    out = bytearray()
+    pos = addr
+    while pos < addr + length:
+      n = min(7, addr + length - pos)
+      out.extend(self.short_upload(pos, n, retries=retries, timeout=timeout))
+      pos += n
+    return bytes(out)
 
   def read_flash(
     self, addr: int, length: int, *, retries: int = 3, timeout: float = 0.25, pace: float = 0.0
@@ -902,6 +920,49 @@ Honda Bosch-A XCP setup tool. What this does:
 """
 
 
+def _auto_derive_layout(survey_res: dict, *, radar_fw: str, xcp, backup_dir: Path, auto_info: dict) -> None:
+  """Survey status "ok": store the derived layout as a candidate and prove it parked (read-only RAM reads).
+
+  Pass: the candidate stays and the toggles go ON so xcpd runs in shadow; assist and lead policy remain gated off until the drive
+  check verifies the layout. Fail: status rejected_parked, toggles untouched. Any other survey status stores nothing.
+  """
+  from openpilot.starpilot.car.honda import xcp_derived_layout as dl
+
+  rec = survey_res.get("reconstructed")
+  if not isinstance(rec, dict) or rec.get("status") != "ok":
+    return
+  try:
+    doc = dl.write_candidate(radar_fw, rec, survey_res.get("pages") or [], Path(backup_dir))
+  except OSError as exc:
+    print(f"WARNING: could not store the derived layout ({exc}); nothing was enabled.", file=sys.stderr)
+    return
+  if doc is None:
+    return
+  auto_info["derived_layout"] = str(dl.layout_path(radar_fw, Path(backup_dir)))
+  if doc["status"] != dl.CANDIDATE:
+    print(f"Derived layout for {radar_fw} already has status {doc['status']}; left as is.")
+    return
+  check = dl.parked_check(xcp.read_ram, doc["layout"])
+  auto_info["parked_check"] = check
+  try:
+    dl.record_parked_result(radar_fw, check, Path(backup_dir))
+  except OSError as exc:
+    print(f"WARNING: could not record the parked check ({exc}); nothing was enabled.", file=sys.stderr)
+    return
+  if not check.get("ok"):
+    print(f"Derived layout REJECTED by the parked check ({check.get('reason')}). Toggles stay locked; send the survey to the devs.")
+    return
+  params = _make_params()
+  capable, why = _car_capable(params)
+  if not capable:
+    print(f"Derived layout passed the parked check, but the toggles were NOT turned on: {why}.")
+    return
+  _auto_enable_toggles(params)
+  auto_info["toggles"] = list(AUTO_TOGGLE_KEYS)
+  print("Derived layout passed the parked check. It now runs read-only on your drives; XCP Radar Assist and Lead Policy "
+        + "unlock after it is verified (about 10 minutes of lead tracking over 2 drives). Restart openpilot / reboot.")
+
+
 def _auto_finish(result: dict, *, radar_fw: str, xcp, backup_dir: Path, args) -> None:
   """--auto decision after XCP is unlocked: toggles on for a mapped FW, else survey and hand the JSON to the devs."""
   supported = _radar_fw_supported(radar_fw)
@@ -933,6 +994,7 @@ def _auto_finish(result: dict, *, radar_fw: str, xcp, backup_dir: Path, args) ->
   if not survey_res.get("pages"):
     raise RuntimeError(f"Survey captured no pages. {restore_hint}")
   _write_auto_state(backup_dir, radar_fw, "done")
+  _auto_derive_layout(survey_res, radar_fw=radar_fw, xcp=xcp, backup_dir=backup_dir, auto_info=result["auto"])
   print(
     f"\nNEXT STEP: send this file to the Biscuit Labs devs so FW {radar_fw} can be added:\n  {survey_out}\n"
     + "After they add it and you update, run --auto --parked again."

@@ -128,7 +128,7 @@ def test_request_runs_script_holds_pandad_and_writes_result(tmp_path):
   assert seen["cmd"][-2:] == ["--auto", "--parked"] and seen["timeout"] == 180
   assert seen["held"] and seen["request_gone"]  # pandad held and the request deleted BEFORE the child ran
   assert not o.held.is_set()  # released afterwards
-  res = _nn(files.read_result(tmp_path)) or {}
+  res = files.read_result(tmp_path) or {}
   assert res["status"] == "ok" and res["exit_code"] == 0 and "supported" in res["headline"]
 
 
@@ -154,7 +154,7 @@ def test_pandad_never_exits_is_refused_without_running(tmp_path):
   calls = []
   o, _ = _oneshot(tmp_path, lambda *a, **k: calls.append(a), pandad_wait=1.0)
   o.step(False, lambda: True)
-  assert not calls and (_nn(files.read_result(tmp_path)) or {})["status"] == "refused" and not o.held.is_set()
+  assert not calls and (files.read_result(tmp_path) or {})["status"] == "refused" and not o.held.is_set()
 
 
 def test_onroad_is_refused_and_request_deleted(tmp_path):
@@ -163,7 +163,7 @@ def test_onroad_is_refused_and_request_deleted(tmp_path):
   o, alive = _oneshot(tmp_path, lambda *a, **k: calls.append(a))
   o.step(True, alive)
   assert not calls and not files.pending(tmp_path) and not o.held.is_set()
-  res = _nn(files.read_result(tmp_path)) or {}
+  res = files.read_result(tmp_path) or {}
   assert res["status"] == "refused" and "onroad" in res["headline"] and "Offroad" in res["headline"]
 
 
@@ -175,14 +175,14 @@ def test_timeout_writes_result_and_releases(tmp_path):
 
   o, alive = _oneshot(tmp_path, run)
   o.step(False, alive)
-  assert (_nn(files.read_result(tmp_path)) or {})["status"] == "timeout" and not o.held.is_set()
+  assert (files.read_result(tmp_path) or {})["status"] == "timeout" and not o.held.is_set()
 
 
 def test_child_failure_recorded(tmp_path):
   files.write_request(tmp_path)
   o, alive = _oneshot(tmp_path, _done(1, "", "ERROR: pandad is running\n"))
   o.step(False, alive)
-  res = _nn(files.read_result(tmp_path)) or {}
+  res = files.read_result(tmp_path) or {}
   assert res["status"] == "failed" and res["exit_code"] == 1 and "ERROR" in res["headline"]
 
 
@@ -195,7 +195,7 @@ def test_crash_cannot_loop_and_releases_hold(tmp_path):
   o, alive = _oneshot(tmp_path, run)
   o.step(False, alive)
   assert not files.pending(tmp_path) and not o.held.is_set()
-  assert (_nn(files.read_result(tmp_path)) or {})["status"] == "failed"
+  assert (files.read_result(tmp_path) or {})["status"] == "failed"
   calls = []
   o.run = lambda *a, **k: calls.append(a)
   o.step(False, alive)  # nothing left to run
@@ -267,7 +267,7 @@ def test_oneshot_refuses_stale_request_without_ignition(tmp_path):
 # ---- Lock XCP (back to stock) -----------------------------------------------------------------------------------
 
 def test_lock_button_hidden_until_unlocked(tmp_path):
-  assert _nn(files.lock_button_status(True, tmp_path)) is None
+  assert files.lock_button_status(True, tmp_path) is None
   files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
   assert files.lock_button_status(False, tmp_path) is None  # not capable
   ok, value, _ = _nn(files.lock_button_status(True, tmp_path))

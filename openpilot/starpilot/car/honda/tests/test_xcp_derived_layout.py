@@ -354,7 +354,7 @@ def test_feature_gate_candidate_off_verified_on_table_unaffected(tmp_path, monke
 
 
 def test_ui_text_shows_progress_and_rejection(tmp_path):
-  assert _nn(dl.ui_message(FW, tmp_path)) is None
+  assert dl.ui_message(FW, tmp_path) is None
   dl.write_candidate(FW, RECONSTRUCTED, PAGES, tmp_path)
   assert _nn(dl.ui_message(FW, tmp_path)).startswith("Verifying radar map: 0/10 min")
   v = dl.DriveVerifier(FW, tmp_path)
@@ -364,5 +364,5 @@ def test_ui_text_shows_progress_and_rejection(tmp_path):
   dl.set_status(FW, dl.REJECTED_DRIVE, tmp_path)
   assert "couldn't be verified" in _nn(dl.ui_message(FW, tmp_path)) and "survey" in _nn(dl.ui_message(FW, tmp_path))
   xcp_auto_setup.write_state(tmp_path, fw=FW, unlocked=True, survey="done")
-  assert xcp_auto_setup.locked_message(tmp_path) == _nn(dl.ui_message(FW, tmp_path))
+  assert xcp_auto_setup.locked_message(tmp_path) == dl.ui_message(FW, tmp_path)
   assert xcp_auto_setup.locked_message(tmp_path / "none") == xcp_auto_setup.LOCKED_MESSAGE

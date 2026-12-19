@@ -97,11 +97,15 @@ class HondaXcpRadarFeature:
       return False
     return xcp_auto_setup.write_request(self.directory)
 
+  def _features_unlocked(self):
+    # Unlocked by the radar AND (table FW or a derived layout the drive check verified); a candidate stays locked.
+    return xcp_auto_setup.unlock_completed(self.directory) and xcp_auto_setup.fw_verified_for_features(self.directory)
+
   def _row(self, key, label, reason, binding):
-    if not xcp_auto_setup.unlock_completed(self.directory):
+    if not self._features_unlocked():
       # Always visible but locked: a tap opens a confirm dialog with LOCKED_MESSAGE (settings.py) and apply() refuses it.
       return FeatureRow(key, label, xcp_auto_setup.LOCKED_VALUE, capability=binding, vehicle_fingerprint=self.owner.vehicle_fingerprint(),
-                        available=self.owner.authority("preferences"), reason=xcp_auto_setup.LOCKED_MESSAGE)
+                        available=self.owner.authority("preferences"), reason=xcp_auto_setup.locked_message(self.directory))
     raw, readable = read_saved(self.owner.params, key, 8)
     valid = readable and raw in (None, b"0", b"1")
     return (
@@ -121,7 +125,7 @@ class HondaXcpRadarFeature:
 
   def apply(self, request):
     if (
-      not xcp_auto_setup.unlock_completed(self.directory)
+      not self._features_unlocked()
       or request.key not in (KEY, LEAD_POLICY_KEY)
       or request.value not in ("Off", "On")
       or request.expected not in (None, b"0", b"1")

@@ -195,3 +195,168 @@ def test_ram_read_window_is_enforced():
   for addr in (0x4002FFF8, 0x4003BFFC, 0x20000000):
     with pytest.raises(ValueError):
       tool.validate_xcp_cto(bytes([0xF4, 6, 0, 0]) + addr.to_bytes(4, "big"))
+
+
+# ---------------------------------------------------------------- drive verifier and the feature gate
+
+def _target(d=20.0, v=-1.0, y=0.0, **kw):
+  return {"dRel_m": d, "vRel_mps": v, "yRel_m": y, "fw_stage": "measured", "ghost": False, "kin_age_ms": 20.0, **kw}
+
+
+def _candidate(tmp_path, **kw):
+  dl.write_candidate(FW, RECONSTRUCTED, PAGES, tmp_path)
+  return dl.DriveVerifier(FW, tmp_path, **kw)
+
+
+def _drive(v, seconds, *, lead=(20.0, -1.0), xcp=(20.0, -1.0), t0=1000.0, hz=20):
+  """Feed `seconds` of frames; the lead is refreshed on every frame."""
+  t = t0
+  for _ in range(int(seconds * hz)):
+    t += 1.0 / hz
+    v.on_lead(t, lead)
+    v.observe(t, [_target(*xcp)] if xcp is not None else [])
+  return t
+
+
+def test_xcp_primary_uses_only_xcp_fields():
+  assert dl.xcp_primary([_target(30.0), _target(15.0), _target(10.0, y=3.0), _target(5.0, ghost=True), _target(6.0, fw_stage="coasting")]) == (15.0, -1.0)
+  assert dl.xcp_primary([_target(10.0, kin_age_ms=500.0)]) is None
+  assert dl.xcp_primary([]) is None
+
+
+def test_agreement_thresholds():
+  assert dl.agrees((20.0, 0.0), (21.4, 0.9))
+  assert not dl.agrees((20.0, 0.0), (21.6, 0.0))
+  assert dl.agrees((40.0, 0.0), (38.1, 0.0))  # 5% of 38 m is 1.9 m, above the 1.5 m floor
+  assert not dl.agrees((40.0, 0.0), (37.9, 0.0))
+  assert not dl.agrees((20.0, 0.0), (20.0, 1.2))
+
+
+def test_promotes_after_enough_matched_time_over_two_drives(tmp_path):
+  v = _candidate(tmp_path)
+  _drive(v, 400)
+  assert dl.status(FW, tmp_path) == "candidate"
+  assert dl.load_usable(FW, tmp_path) is not None
+  v.flush()
+  v2 = dl.DriveVerifier(FW, tmp_path)  # second drive resumes the first one's progress
+  assert v2.drives == 1 and 395 < v2.matched_s < 405
+  _drive(v2, 205)
+  assert dl.status(FW, tmp_path) == "verified"
+
+
+def test_one_long_drive_is_not_enough(tmp_path):
+  v = _candidate(tmp_path)
+  _drive(v, 900)
+  assert v.matched_s >= dl.VERIFY_PROMOTE_MATCHED_S and v.drives == 1
+  assert dl.status(FW, tmp_path) == "candidate"
+
+
+def test_rejects_on_disagreement_after_300s(tmp_path):
+  v = _candidate(tmp_path)
+  _drive(v, 250, xcp=(20.0, -1.0), lead=(25.0, -1.0))
+  assert dl.status(FW, tmp_path) == "candidate"  # under 300 s: no verdict yet
+  _drive(v, 100, xcp=(20.0, -1.0), lead=(25.0, -1.0), t0=2000.0)
+  assert dl.status(FW, tmp_path) == "rejected_drive"
+  assert dl.load_usable(FW, tmp_path) is None  # the logger stops using it
+
+
+def test_between_thresholds_neither_promotes_nor_rejects(tmp_path):
+  v = _candidate(tmp_path)
+  t = 1000.0
+  for i in range(int(700 * 20)):  # 90% agreement over 700 s
+    t += 0.05
+    v.on_lead(t, (20.0, -1.0))
+    v.observe(t, [_target(20.0 if i % 10 else 26.0, -1.0)])
+  assert v.matched_s > 600 and 0.8 <= v.agree_frac < 0.95
+  assert dl.status(FW, tmp_path) == "candidate"
+
+
+def test_no_credit_without_both_leads_stale_lead_or_far_range(tmp_path):
+  v = _candidate(tmp_path)
+  _drive(v, 30, xcp=None)
+  _drive(v, 30, lead=None, t0=2000.0)
+  assert v.matched_s == 0.0
+  t = 3000.0
+  v.on_lead(t, (20.0, -1.0))
+  for _ in range(40):  # radarState stops arriving: its last lead goes stale after 0.25 s
+    t += 0.05
+    v.observe(t, [_target()])
+  assert v.matched_s <= dl.VERIFY_LEAD_MAX_AGE_S + 0.2  # 40 frames fed, only ~6 inside the age limit
+  before = v.matched_s
+  _drive(v, 20, xcp=(60.0, 0.0), lead=(60.0, 0.0), t0=4000.0)
+  assert v.matched_s == before
+
+
+def test_persist_is_throttled_and_atomic_and_flushed_at_drive_end(tmp_path):
+  writes = []
+  v = _candidate(tmp_path, now=lambda: writes.append(1) or 5.0)
+  writes.clear()
+  _drive(v, 25)  # 25 s of frames: first write after the first matched frame, then one every 10 s
+  assert 2 <= len(writes) <= 4, len(writes)
+  mid = json.loads((tmp_path / dl.SUBDIR / f"{FW}.json").read_text())["verification"]["matched_s"]
+  assert 0 < mid < 25
+  v.flush()
+  end = json.loads((tmp_path / dl.SUBDIR / f"{FW}.json").read_text())["verification"]["matched_s"]
+  assert end > mid and abs(end - 25) < 1
+
+
+def test_verifier_never_writes_over_a_layout_that_changed_underneath(tmp_path):
+  v = _candidate(tmp_path)
+  dl.set_status(FW, dl.REJECTED_PARKED, tmp_path)
+  _drive(v, 30)
+  v.flush()
+  assert dl.status(FW, tmp_path) == "rejected_parked"
+
+
+def test_table_fw_and_candidate_never_make_a_verifier_active(tmp_path):
+  assert dl.DriveVerifier("36802-NOPE-0000", tmp_path).active is False
+  dl.write_candidate(FW, RECONSTRUCTED, PAGES, tmp_path)
+  dl.set_status(FW, dl.VERIFIED, tmp_path)
+  assert dl.DriveVerifier(FW, tmp_path).active is False
+
+
+def test_feature_gate_candidate_off_verified_on_table_unaffected(tmp_path, monkeypatch):
+  from openpilot.starpilot.car.honda import xcp_radar_assist as assist
+  mapped = next(iter(lg._ARRAY_B_LAYOUT_BY_FW))
+
+  class P:
+    def get_param_path(self, key=""):
+      return str(tmp_path / "params" / key)
+  (tmp_path / "params").mkdir()
+  (tmp_path / "params" / assist.LEAD_POLICY_KEY).write_bytes(b"1")
+  state = tmp_path / "state"
+  state.mkdir()
+  xcp_auto_setup.write_state(state, fw=FW, unlocked=True, survey="done")
+  assert xcp_auto_setup.unlock_completed(state)  # xcpd (shadow) keeps running
+  assert xcp_auto_setup.fw_verified_for_features(state) is False  # no layout at all
+  dl.write_candidate(FW, RECONSTRUCTED, PAGES, state)
+  assert xcp_auto_setup.fw_verified_for_features(state) is False
+  for st in (dl.REJECTED_PARKED, dl.REJECTED_DRIVE):
+    dl.set_status(FW, st, state)
+    assert xcp_auto_setup.fw_verified_for_features(state) is False
+  dl.set_status(FW, dl.VERIFIED, state)
+  assert xcp_auto_setup.fw_verified_for_features(state) is True
+  xcp_auto_setup.write_state(state, fw=mapped, unlocked=True, survey="not_needed")
+  assert xcp_auto_setup.fw_verified_for_features(state) is True  # table FW needs no derived layout
+  # the runtime gate itself, through lead_policy_enabled (DIR is redirected like production's /data path)
+  monkeypatch.setattr(xcp_auto_setup, "DIR", state)
+  xcp_auto_setup.write_state(state, fw=FW, unlocked=True, survey="done")
+  dl.set_status(FW, dl.CANDIDATE, state)
+  assert assist.lead_policy_enabled(P()) is False
+  dl.set_status(FW, dl.VERIFIED, state)
+  assert assist.lead_policy_enabled(P()) is True
+
+
+def test_ui_text_shows_progress_and_rejection(tmp_path):
+  assert dl.ui_message(FW, tmp_path) is None
+  dl.write_candidate(FW, RECONSTRUCTED, PAGES, tmp_path)
+  assert dl.ui_message(FW, tmp_path).startswith("Verifying radar map: 0/10 min")
+  v = dl.DriveVerifier(FW, tmp_path)
+  _drive(v, 250)
+  v.flush()
+  assert dl.ui_message(FW, tmp_path).startswith("Verifying radar map: 4/10 min")
+  dl.set_status(FW, dl.REJECTED_DRIVE, tmp_path)
+  assert "couldn't be verified" in dl.ui_message(FW, tmp_path) and "survey" in dl.ui_message(FW, tmp_path)
+  xcp_auto_setup.write_state(tmp_path, fw=FW, unlocked=True, survey="done")
+  assert xcp_auto_setup.locked_message(tmp_path) == dl.ui_message(FW, tmp_path)
+  assert xcp_auto_setup.locked_message(tmp_path / "none") == xcp_auto_setup.LOCKED_MESSAGE

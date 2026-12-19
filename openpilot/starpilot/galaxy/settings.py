@@ -36,7 +36,8 @@ from openpilot.starpilot.ui.feature_settings_state import (
   FeatureRow, FeatureSettingsRequest, SettingLevel, setting_levels, FEATURE_CONFIRM_ACTIONS, is_heading, is_long_confirm_action, row_change, row_default,
 )
 from openpilot.starpilot.saved_source import read_saved
-from openpilot.starpilot.car.honda.xcp_auto_setup import KEY as XCP_AUTO_SETUP_KEY, LOCK_KEY as XCP_AUTO_LOCK_KEY, LOCKED_MESSAGE, LOCKED_VALUE
+from openpilot.starpilot.car.honda.xcp_auto_setup import KEY as XCP_AUTO_SETUP_KEY, LOCK_KEY as XCP_AUTO_LOCK_KEY, LOCKED_VALUE
+from openpilot.starpilot.car.honda.xcp_auto_setup import locked_message as xcp_locked_message
 from openpilot.starpilot.galaxy.device_settings import CALIBRATION_RESET, DRIVER_MONITORING_RESET, KEY as VOACC_KEY, HOLD_KEY, DeviceSettingsOwner
 from openpilot.starpilot.speed_limits.vision_gate import diagnostic_choice_enabled
 from openpilot.starpilot.parked_evidence import ParkedEvidence, RESUME_SKEW_NS, fresh_offroad, host_parked
@@ -586,7 +587,7 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
   if key == "UseStarPilotLongitudinalPlanner":
     return f"Select {request.value} for {row.label.lower()}? The selected planner starts with the next driving process."
   if _xcp_locked(row):
-    return LOCKED_MESSAGE
+    return xcp_locked_message()
   if key == XCP_AUTO_SETUP_KEY:
     return ("Set up XCP automatically? This writes one setting in your radar after saving a backup of it. The car must be parked "
             + "with ignition on and the engine off, with Drive Mode set to Offroad. openpilot pauses its car connection for about a "

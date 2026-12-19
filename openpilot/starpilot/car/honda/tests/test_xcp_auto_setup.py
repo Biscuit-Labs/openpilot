@@ -244,7 +244,9 @@ def test_runtime_gate_follows_state_file(tmp_path, monkeypatch):
   (tmp_path / "params" / assist.LEAD_POLICY_KEY).write_bytes(b"1")
   monkeypatch.setattr(files, "DIR", tmp_path / "state")
   assert assist.lead_policy_enabled(SavedParams()) is False  # stored "1" ignored without the unlock
-  files.write_state(tmp_path / "state", fw="x", unlocked=True, survey="done")
+  files.write_state(tmp_path / "state", fw="36802-NEW-0000", unlocked=True, survey="done")
+  assert assist.lead_policy_enabled(SavedParams()) is False  # unlocked but the FW is not mapped and not verified
+  files.write_state(tmp_path / "state", fw=MAPPED_FW, unlocked=True, survey="not_needed")
   assert assist.lead_policy_enabled(SavedParams()) is True
 
 

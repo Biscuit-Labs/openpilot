@@ -1,6 +1,6 @@
 """Beta opt-in gate for fusing Bosch-A XCP Array B kinematics into radard."""
 
-from openpilot.starpilot.car.honda.xcp_auto_setup import unlock_completed
+from openpilot.starpilot.car.honda.xcp_auto_setup import fw_verified_for_features, unlock_completed
 from openpilot.starpilot.saved_source import read_saved
 
 KEY = "AlphaHondaXcpRadarAssist"
@@ -55,7 +55,7 @@ def enabled(params, cp) -> bool:
   except (OSError, TypeError, ValueError):
     return False
   # Callers (radard, the logger) read this once per session start, so the state-file read here is not in a hot loop.
-  return bool(readable and raw == b"1" and unlock_completed())
+  return bool(readable and raw == b"1" and unlock_completed() and fw_verified_for_features())
 
 
 
@@ -79,4 +79,4 @@ def lead_policy_enabled(params) -> bool:
     raw, readable = read_saved(params, LEAD_POLICY_KEY, 8)
   except (OSError, TypeError, ValueError, AttributeError):
     return False
-  return bool(readable and raw == b"1" and unlock_completed())
+  return bool(readable and raw == b"1" and unlock_completed() and fw_verified_for_features())

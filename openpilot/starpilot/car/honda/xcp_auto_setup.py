@@ -95,6 +95,38 @@ def unlock_completed(directory: Path | None = None) -> bool:
   return state is not None and state.get("unlocked") is True
 
 
+def fw_verified_for_features(directory: Path | None = None) -> bool:
+  """Second gate for XCP Radar Assist and Lead Policy, always used together with unlock_completed().
+
+  True when the state file's radar FW is in the logger's table, or its derived layout (xcp_derived_layout) is "verified".
+  A candidate or rejected derived layout, or a state file without a FW, is False. With no state file there is nothing to
+  gate (True) because unlock_completed() is already False then.
+  """
+  directory = DIR if directory is None else directory
+  state = read_state(directory)
+  if state is None:
+    return True
+  fw = state.get("fw")
+  if not isinstance(fw, str) or not fw:
+    return False
+  if fw_is_mapped(fw):
+    return True
+  from openpilot.starpilot.car.honda import xcp_derived_layout
+
+  return xcp_derived_layout.status(fw, directory) == xcp_derived_layout.VERIFIED
+
+
+def locked_message(directory: Path | None = None) -> str:
+  """Text for the locked rows: LOCKED_MESSAGE, or the verification progress / rejection once XCP itself is unlocked."""
+  directory = DIR if directory is None else directory
+  if not unlock_completed(directory):
+    return LOCKED_MESSAGE
+  from openpilot.starpilot.car.honda import xcp_derived_layout
+
+  state = read_state(directory) or {}
+  return xcp_derived_layout.ui_message(state.get("fw"), directory) or LOCKED_MESSAGE
+
+
 LOCKED_VALUE = "Locked"  # same string as feature_settings_state.LOCKED_VALUE (the device UI keys its info dialog on it)
 LOCKED_MESSAGE = f"XCP is locked. Unlock it first: Vehicle Settings > {LABEL} (park the car, ignition on, Drive Mode set to Offroad)."
 

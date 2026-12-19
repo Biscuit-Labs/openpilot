@@ -26,18 +26,20 @@ A stock Honda Bosch-A radar (`36802-*`) has **two separate XCP gates**:
 | `36802-TBA-A160` | 16 B header | 48 B (`byte[7]`) | `0x400371C4` | `0x400371D4` | `+16` / `+22` | Active on drive |
 | `36802-TGH-A140` | 16 B header | 48 B (`byte[7]`) | `0x4003695C` | `0x4003696C` | `+16` / `+22` | Active on drive |
 | `36802-TLA-A070` | 8 B header | 47 B (`byte[6]`) | `0x40034CA8` | `0x40034CB0` | `+18` / `+24` | Active on drive |
-| `36802-TLA-A080` | 8 B header | 47 B (`byte[6]`) | `0x400333E8` | `0x400333F0` | `+18` / `+24` | Active on drive (layout from parked flash survey only; not yet checked on a drive) |
+| `36802-TLA-A080` | 8 B header | 47 B (`byte[6]`) | `0x400333E8` | `0x400333F0` | `+18` / `+24` | Active on drive (layout from parked flash survey; read live on a drive and verified) |
+| `36802-TVA-A160` | 8 B header | auto-detected | `0x40034F94` | `0x40034F9C` | `+18` / `+24` | Active on drive (layout from flash survey; read live on a drive and verified) |
 | `36802-TVA-A170` | 8 B header | 48 B (`byte[7]`) | `0x40034F94` | `0x40034F9C` | `+18` / `+24` | Active on drive |
 | `36802-TVA-A180` | 8 B header | 48 B (`byte[7]`) | `0x40034FB4` | `0x40034FBC` | `+18` / `+24` | Active on drive |
-| `36802-TWA-A080` | 8 B header | auto-detected | `0x40035074` | `0x4003507C` | `+18` / `+24` | Active on drive (layout from complete flash survey only; not yet checked on a drive) |
+| `36802-TWA-A080` | 8 B header | auto-detected | `0x40035074` | `0x4003507C` | `+18` / `+24` | Active on drive (layout from complete flash survey; read live on a drive and verified) |
 | `36802-TWA-A210` | 8 B header | 48 B (`byte[7]`) | `0x400350B4` | `0x400350BC` | `+18` / `+24` | Active on drive |
-| `36802-TWA-A330` | 16 B header | auto-detected | `0x400363AC` | `0x400363BC` | `+16` / `+22` | Active on drive (layout from complete flash survey only; not yet checked on a drive) |
+| `36802-TWA-A330` | 16 B header | auto-detected | `0x400363AC` | `0x400363BC` | `+16` / `+22` | Active on drive (layout from complete flash survey; read live on a drive and verified) |
 | `36802-TGG-A070` | 8 B header | 47 B (`byte[6]`) | `0x40033968` | `0x40033970` | `+18` / `+24` | Active on drive |
 | `36802-TGG-G060` | 8 B header | 47 B (`byte[6]`) | `0x40034C48` | `0x40034C50` | `+18` / `+24` | Active on drive |
 | `36802-TJB-A050` | 8 B header | 48 B (`byte[7]`) | `0x400350B4` | `0x400350BC` | `+18` / `+24` | Active on drive |
 | `36802-TXM-A080` | 8 B header | 48 B (`byte[7]`) | `0x40036094` | `0x4003609C` | `+18` / `+24` | Active on drive |
-| `36802-TNY-A030` | 16 B header | 48 B (`byte[7]`) | `0x400360FC` | `0x4003610C` | `+16` / `+22` | Active on drive (layout seen parked only; not yet checked on a drive) |
-| `36802-THR-A220` | 16 B header | auto-detected | `0x4003928C` | `0x4003929C` | `+16` / `+22` | Active on drive (layout from parked flash survey only; not yet checked on a drive) |
+| `36802-TGV-A060` | 16 B header | 48 B (`byte[7]`) | `0x400381AC` | `0x400381BC` | `+16` / `+22` | Active on drive (Acura TLX 2G; layout from flash survey; read live on a drive and verified) |
+| `36802-TNY-A030` | 16 B header | 48 B (`byte[7]`) | `0x400360FC` | `0x4003610C` | `+16` / `+22` | Active on drive (layout seen parked; read live on a drive and verified) |
+| `36802-THR-A220` | 16 B header | auto-detected | `0x4003928C` | `0x4003929C` | `+16` / `+22` | Active on drive (layout from parked flash survey; read live on a drive and verified) |
 | Any other `36802-*` | Unmapped | `47` or `48` B auto-detected | Reconstructed from flash | `base + hdr` | Reconstructed | Logger **fail-closed**; runs parked-only `rlog` flash survey |
 
 ---

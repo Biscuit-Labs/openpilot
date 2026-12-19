@@ -408,3 +408,13 @@ def test_link_keep_in_path_vision_nearer_than_tol_is_dropped(monkeypatch):
 def test_link_keep_in_path_without_vision_is_kept(monkeypatch):
   step = _lk_lock(monkeypatch, 0.2)
   assert step(10.20, [_lk_t(38.0, op=None)], py=0.2).xcp_active
+
+
+def test_published_drel_is_never_negative_but_the_lead_stays():
+  # Observed (limited road evidence): reversing, xcp_fallback lead, leadOne dRel -1.4 then -0.6 m. The lead is bounded, not deleted.
+  xr = XcpRangeAuthority()
+  tracks = {7: xcp_track()}
+  for d in (-1.4, -0.6, 0.0):
+    out = run(xr, [lead(d, radar=True), {'present': False}], tracks, None)[0]
+    assert out['present'] and out['dRel'] >= 0.0
+  assert run(xr, [lead(12.0, radar=True), {'present': False}], tracks, None)[0]['dRel'] > 0.1  # normal lead untouched by the floor

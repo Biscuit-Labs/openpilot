@@ -136,7 +136,7 @@ class _SurveyResponder:
 
 
 def test_fw_layout_resolution_and_fail_closed_gate():
-  assert len(_ARRAY_B_LAYOUT_BY_FW) == 16
+  assert len(_ARRAY_B_LAYOUT_BY_FW) == 18
   thr = _ARRAY_B_LAYOUT_BY_FW["36802-THR-A220"]
   assert (thr.array_b_base, thr.rec0, thr.kin_offset, thr.lat_offset) == (0x4003928C, 0x4003929C, 16, 22)
   tny = _ARRAY_B_LAYOUT_BY_FW["36802-TNY-A030"]
@@ -147,6 +147,10 @@ def test_fw_layout_resolution_and_fail_closed_gate():
   assert (twa080.array_b_base, twa080.rec0, twa080.kin_offset, twa080.lat_offset) == (0x40035074, 0x4003507C, 18, 24)
   twa330 = _ARRAY_B_LAYOUT_BY_FW["36802-TWA-A330"]
   assert (twa330.array_b_base, twa330.rec0, twa330.kin_offset, twa330.lat_offset) == (0x400363AC, 0x400363BC, 16, 22)
+  tgv060 = _ARRAY_B_LAYOUT_BY_FW["36802-TGV-A060"]
+  assert (tgv060.array_b_base, tgv060.rec0, tgv060.kin_offset, tgv060.lat_offset) == (0x400381AC, 0x400381BC, 16, 22)
+  tva160 = _ARRAY_B_LAYOUT_BY_FW["36802-TVA-A160"]
+  assert (tva160.array_b_base, tva160.rec0, tva160.kin_offset, tva160.lat_offset) == (0x40034F94, 0x40034F9C, 18, 24)
   for fw_name, expected in _ARRAY_B_LAYOUT_BY_FW.items():
     with car.CarParams.from_bytes(_make_cp_bytes(radar_fw=fw_name)) as cp:
       assert _extract_fwd_radar_fw(cp) == fw_name

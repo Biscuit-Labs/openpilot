@@ -104,8 +104,8 @@ DESCRIPTIONS = {
                          'Adjust the amount with your driving personality’s Boost Strength. ' +
                          'Lead spacing, stops, speed limits, curves and driver overrides still take priority. ' +
                          'Turning this on turns off Set Speed Assist; the two never run together.'),
-  'SetSpeedAssist': ('In Experimental mode, pulls toward your set speed and following distance when the driving model holds back. ' +
-                     'The model still makes every slowdown. Turns off Add Extra Boost while on.'),
+  'SetSpeedAssist': ('Drive toward your set speed and following distance whenever the driving model holds back. ' +
+                     'The model still makes every slowdown.'),
   'ExperimentalEngageAtSetSpeed': ('With the upstream planner in Experimental mode, engaging sets the engage speed below ' +
                                    '(30-66 mph) or the current speed if faster. Off keeps the current speed, as in Chill. ' +
                                    'Applies with Set Speed Assist on too.'),
@@ -121,6 +121,7 @@ DESCRIPTIONS = {
   'reset_profiles': 'Restores the default acceleration, braking and following curves and presets.',
   'CurveSpeedController': 'Adjusts cruise speed for curves ahead using available learned cornering preferences.',
   'GentleCurveSlowdown': 'Gently slows for curves in End to End when Curve Speed Controller has no speed target.',
+  'CurveComfortFloor': 'Lowest sideways acceleration the curve controller plans for, in m/s². Higher = faster through curves. 1.2 is the default.',
   'CurveSpeedControllerNoLead': 'Pauses curve-speed adjustments while following a lead vehicle.',
   'ShowCSCStatus': 'Shows when Curve Speed Controller is adjusting speed on the driving screen.',
   'curve_reset': 'Deletes saved cornering learning so Curve Speed Controller can learn your preferences again.',
@@ -589,6 +590,8 @@ def description(row):
     warning = warning[warning.index('With ICBM:'):]
     suffix = (suffix + ' ' + warning).strip()
     return ' '.join(value for value in (base, suffix) if value)
+  if row.key == 'LateralControllerSelection' and warning.startswith('StarPilot Controller is not available on Honda'):
+    return ' '.join(value for value in (base, suffix, warning) if value)
   related = any(word in warning.lower() for word in
     ('temporarily ignored', 'temporarily ignores', 'stock power policy applies', 'fixed torque conversion', 'inactive while', 'custom display is off',
      'require', 'needs', 'uses its vehicle tune', 'unavailable', 'paused', 'starpilot planner'))

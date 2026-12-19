@@ -424,6 +424,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CurveSpeedController", {PERSISTENT | DONT_LOG, BOOL, "0"}},
     {"CurveSpeedControllerNoLead", {PERSISTENT | DONT_LOG, BOOL, "0"}},
     {"GentleCurveSlowdown", {PERSISTENT | DONT_LOG, BOOL, "1"}},
+    {"CurveComfortFloor", {PERSISTENT, FLOAT, "1.2"}},
     {"ShowCSCStatus", {PERSISTENT | DONT_LOG, BOOL, "0"}},
     {"CurvatureData", {PERSISTENT | DONT_LOG, JSON}},
     {"CurveComfortData", {PERSISTENT | DONT_LOG, JSON}},
@@ -499,4 +500,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // Honda steering auto-learner (opendbc/car/honda/lateral_model.py, by mvl-boston); torque-tune Hondas only, read at car start
     {"HondaSteerLearner", {PERSISTENT, BOOL, "1"}},
     {"HondaSteerLearnerState", {PERSISTENT | DONT_LOG, JSON}},
+    // Honda steer-threshold learner (opendbc/car/honda/steer_threshold_learner.py, ported from mvl-boston/opendbc c950f161); off by default, read at car start
+    {"HondaSteerThresholdLearner", {PERSISTENT, BOOL, "0"}},
+    {"HondaSteerThresholdFactorParams", {PERSISTENT, FLOAT, "1.0"}},
 };

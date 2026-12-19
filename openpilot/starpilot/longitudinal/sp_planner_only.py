@@ -15,7 +15,9 @@ NOTE = "Only with the StarPilot planner"
 PARTIAL_NOTE = "Partly works without the StarPilot planner"
 
 # Row keys that do nothing (or less than they say) with the upstream planner.
-# ForceStops and SetSpeedAssist are deliberately absent: they apply to both planners.
+# ForceStops and SetSpeedAssist are deliberately absent: they apply to both planners. lane_change:close_gap and
+# lane_change:close_gap_seconds are absent too: upstream/lane_change_gap_port.py runs them on the upstream planner (not under ICBM,
+# which always plans with the StarPilot planner).
 SP_ONLY_KEYS = frozenset((
   "ConvergeToSetSpeed",
   "RelaxedPersonalityBoost", "StandardPersonalityBoost", "AggressivePersonalityBoost", "TrafficPersonalityBoost",
@@ -24,16 +26,15 @@ SP_ONLY_KEYS = frozenset((
   "CustomPersonalities", PERSONALITY_PROFILES_PARAM,
   *(key for name in NAMES for key in SCALARS[name]),
   "LeadApproachBuffer",
-  "CurveSpeedController", "CurveSpeedControllerNoLead",
+  "CurveSpeedController", "CurveSpeedControllerNoLead", "CurveComfortFloor",
   "CoastDownhills", "DownhillSpeedSurplus",
-  "PulseGlideSpeedDelta",
-  "lane_change:close_gap", "lane_change:close_gap_seconds",
   "GreenLightAlert", "LeadDepartingAlert",
 ))
 SP_PARTIAL_KEYS = frozenset({"FasterLeadTakeoff"})
-# Wheel button actions that only the StarPilot planner performs; their stored
+# Wheel button actions that only the StarPilot planner performs (Force coast 2 and Pulse and glide 14 run on the upstream planner
+# too, via upstream/wheel_coast_port.py); their stored
 # numbers and apply mapping stay unchanged, only the displayed label gains a suffix.
-SP_ONLY_BUTTON_ACTIONS = frozenset({2, 6, 7, 14})
+SP_ONLY_BUTTON_ACTIONS = frozenset({6, 7})
 
 
 def starpilot_planner_selected(params) -> bool:

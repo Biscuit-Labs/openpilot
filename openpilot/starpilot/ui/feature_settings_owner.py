@@ -147,7 +147,7 @@ TORQUE_NUMBERS = LEGACY_KEYS
 LANE_LIVE_KEYS = frozenset(("LaneCentering", "LaneCenteringPauseOnSignal", "LaneCenterOffset",
                             "LaneCenteringE2EAuthority", "LaneCenteringStrength", "Blendful"))
 CURVE_KEYS = frozenset((CURVE_MASTER_KEY, CURVE_NO_LEAD_KEY))
-CURVE_PAGE_KEYS = CURVE_KEYS | {"ShowCSCStatus", GENTLE_KEY}
+CURVE_PAGE_KEYS = CURVE_KEYS | {"ShowCSCStatus", GENTLE_KEY, "CurveComfortFloor"}
 
 
 class FeatureSettingsOwner:
@@ -897,6 +897,8 @@ class FeatureSettingsOwner:
       return "0"
     if key in SLC_OFFSET_KEYS or key in ("ForceStopDistanceOffset", *ADVANCE_KEYS):
       return "0"
+    if key == "CurveComfortFloor":
+      return "1.2"
     value = self.params.get_default_value(key)
     return str(value) if value is not None else ""
 
@@ -1217,6 +1219,9 @@ class FeatureSettingsOwner:
                                  "Unavailable with the current vehicle or feature settings"))
       rows.append(self._bool_row(GENTLE_KEY, "Gentle Curve Slowdown", allowed,
                                  reason="Gently slows for curves in End to End when Curve Speed Controller has no speed target"))
+      floor_row = self._number_row("CurveComfortFloor", "Curve Minimum Cornering Force", allowed)
+      rows.append(replace(floor_row, reason=floor_row.reason or
+                          "Lowest sideways acceleration the curve controller plans for, in m/s². Higher = faster through curves. 1.2 is the default."))
       rows.append(self._bool_row("ShowCSCStatus", "Show Curve status", allowed,
                                  reason="Display preference only; it does not enable control"))
       rows.append(FeatureRow("", "Saved learning", "Valid" if learning.valid else "Unavailable",
@@ -1448,9 +1453,8 @@ class FeatureSettingsOwner:
       rows.append(self._bool_row(NUDGE_KEY, "Add Extra Boost", self.authority("preferences"),
                                 reason="Turning this on turns off Set Speed Assist; the two never run together."))
       rows.append(self._bool_row(SET_SPEED_ASSIST_KEY, "Set Speed Assist", self.authority("preferences"),
-                                reason="In Experimental mode, pulls toward your set speed and following distance when the driving " +
-                                       "model holds back. The model still makes every slowdown. Turns off Accel Boost while on. " +
-                                       "Turning this on turns off Add Extra Boost; the two never run together."))
+                                reason="Drive toward your set speed and following distance whenever the driving model holds back. " +
+                                       "The model still makes every slowdown."))
       engage_at_set_speed = self._bool_row(ENGAGE_AT_SET_SPEED_KEY, "Engage at set speed in Experimental", self.authority("preferences"),
                                            reason="With the upstream planner in Experimental mode, engaging sets the engage speed " +
                                                   "below (30-66 mph) or the current speed if faster. Off keeps the current speed. " +

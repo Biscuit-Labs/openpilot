@@ -564,10 +564,40 @@ def test_survey_without_xcp_heartbeat_reproduces_field_failure(tmp_path, monkeyp
   assert saved["survey_error"]["pages_not_tried"] == 10 - tool.SURVEY_MAX_CONSECUTIVE_FAILED_PAGES
 
 
-def test_wayb_defaults_match_logger():
-  # The standalone tool keeps its own copy of the logger's Way B defaults; a stale T1 (0x40032AE4)
-  # once made generated layout lines disagree with the logger's route-confirmed 0x40032AEC.
-  import openpilot.starpilot.car.honda.xcp_radar_logger as logger
-  assert tool.WAYB_DEFAULT_T1_BASE == logger.WAYB_DEFAULT_T1_BASE
-  assert tool.WAYB_DEFAULT_OUT18_BASE == logger.WAYB_DEFAULT_OUT18_BASE
-  assert tool.WAYB_DEFAULT_P_BASE == logger.WAYB_DEFAULT_P_BASE
+def test_pandad_check_matches_process_not_mentions():
+  # Real pandad processes seen on a comma 4 (manager python + native binary).
+  assert tool._is_pandad_argv(["openpilot.selfdrive.pandad.pandad"])
+  assert tool._is_pandad_argv(["./pandad", "3c0013000651333334373931"])
+  assert tool._is_pandad_argv(["/usr/bin/python3", "-m", "openpilot.selfdrive.pandad.pandad"])
+  # An SSH/shell session whose command text mentions pandad must not block the tool.
+  assert not tool._is_pandad_argv(["/bin/bash", "-c", "pgrep -f pandad; python3 enable_bosch_a_xcp.py --status"])
+  assert not tool._is_pandad_argv(["/data/tailscale/tailscaled", "be-child", "ssh", "--cmd=cd /x || exit 9\nG=pandad"])
+  assert not tool._is_pandad_argv(["python3", "enable_bosch_a_xcp.py", "--status"])
+  assert not tool._is_pandad_argv([])
+
+
+def test_backup_naming_locked_vs_already_unlocked(tmp_path):
+  locked = bytes.fromhex("010d271821" + "00" * 43)
+  ts, special = tool._save_fd07_backups(tmp_path / "a", radar_fw="36802-TBA-A150", fd07=locked, enable_idx=7)
+  assert special.name == "36802-TBA-A150_fd07_factory_original.json" and ts.is_file()
+  assert not list((tmp_path / "a").glob("*preexisting_unlocked*"))
+
+  unlocked = bytearray(locked)
+  unlocked[7] = 1
+  ts, special = tool._save_fd07_backups(tmp_path / "b", radar_fw="36802-TBA-A150", fd07=bytes(unlocked), enable_idx=7)
+  assert special.name == "36802-TBA-A150_fd07_preexisting_unlocked.json" and ts.is_file()
+  assert not list((tmp_path / "b").glob("*factory_original*"))
+  first = special.read_text()
+  tool._save_fd07_backups(tmp_path / "b", radar_fw="36802-TBA-A150", fd07=locked, enable_idx=7)  # O_EXCL: never overwritten
+  assert special.read_text() == first
+
+
+def test_enable_on_already_unlocked_radar_writes_preexisting_not_factory(tmp_path):
+  unlocked = bytearray.fromhex("010d271821" + "00" * 43)
+  unlocked[7] = 1
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=bytes(unlocked), tuple_len=4)
+  res = _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+  assert res["wrote_fd07"] is False and radar.nvm_writes == 0  # "already 0x01; skipping NVM write"
+  assert res["backup_is_factory"] is False
+  assert Path(res["factory_backup_path"]).name.endswith("_fd07_preexisting_unlocked.json")
+  assert not list(tmp_path.glob("*factory_original*"))

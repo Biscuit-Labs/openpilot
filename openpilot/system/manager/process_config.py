@@ -11,6 +11,7 @@ from openpilot.starpilot.models.recovery_process import ModeldProcess
 from openpilot.starpilot.system.jetlink.process import JetlinkProcess
 from openpilot.starpilot.sentry_mode.preferences import enabled as sentry_enabled
 from openpilot.starpilot.galaxy.camera_request import requested as camera_requested
+from openpilot.system.manager.xcp_auto_oneshot import pandad_allowed
 from openpilot.starpilot.spot_monitor.preferences import enabled as vasm_enabled
 from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH
 
@@ -163,7 +164,9 @@ def xcpd_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
     _xcpd_latch = None
     return False
   if _xcpd_latch is None:
-    _xcpd_latch = params.get_bool("AlphaHondaXcpRadarAssist")  # combined toggle; AlphaHondaXcpDaemon is ignored
+    from openpilot.starpilot.car.honda.xcp_auto_setup import unlock_completed
+    # combined toggle; AlphaHondaXcpDaemon is ignored. Also needs the XCP unlock (state file), latched with the toggle.
+    _xcpd_latch = params.get_bool("AlphaHondaXcpRadarAssist") and unlock_completed()
   return _xcpd_latch and _xcpd_car_ok(CP)
 
 
@@ -255,7 +258,7 @@ procs = [
   PythonProcess("deleter", "openpilot.system.loggerd.deleter", always_run),
   PythonProcess("dmonitoringd", "openpilot.selfdrive.monitoring.dmonitoringd", driverview, enabled=(WEBCAM or not PC)),
   PythonProcess("qcomgpsd", "openpilot.system.qcomgpsd.qcomgpsd", qcomgps, enabled=COMMA_HARDWARE),
-  PythonProcess("pandad", "openpilot.selfdrive.pandad.pandad", always_run),
+  PythonProcess("pandad", "openpilot.selfdrive.pandad.pandad", pandad_allowed),
   PythonProcess("paramsd", "openpilot.selfdrive.locationd.paramsd", only_onroad),
   PythonProcess("lagd", "openpilot.selfdrive.locationd.lagd", only_onroad),
   PythonProcess("ubloxd", "openpilot.system.ubloxd.ubloxd", ublox, enabled=COMMA_HARDWARE),

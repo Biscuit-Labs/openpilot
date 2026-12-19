@@ -11,6 +11,8 @@ from opendbc.car.structs import car
 import openpilot.cereal.messaging as default_messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.starpilot.car.honda import xcp_derived_layout
+from openpilot.starpilot.car.honda.xcp_auto_setup import cp_radar_fw, unlock_completed
 from openpilot.starpilot.car.honda.xcp_fw_survey import XcpFwSurvey
 from openpilot.starpilot.car.honda.xcp_radar_logger import (
   _DEFAULT_SENDER_LOCK_PATH,
@@ -48,7 +50,7 @@ def run_xcpd(
   messaging_mod = messaging_mod if messaging_mod is not None else default_messaging
   stop_event = stop_event if stop_event is not None else threading.Event()
 
-  if not params.get_bool(PARAM_KEY):
+  if not params.get_bool(PARAM_KEY) or not unlock_completed():
     return
 
   car_state_sock = messaging_mod.sub_sock("carState", conflate=True)
@@ -131,6 +133,18 @@ def run_xcpd(
     with logger._lock:
       logger.last_v_ego = latest_v_ego
 
+    # A derived (not table) layout in "candidate" status runs read-only here and is compared with radard's own lead on every
+    # published frame; radarState carries no XCP input while the assist is gated off (radard subscribes xcpRadar only then).
+    verifier = None
+    radar_state_sock = None
+    radar_fw = cp_radar_fw(CP)
+    if radar_fw is not None and xcp_derived_layout.status(radar_fw) == xcp_derived_layout.CANDIDATE:
+      drive_verifier = xcp_derived_layout.DriveVerifier(radar_fw)
+      if drive_verifier.active:
+        verifier = drive_verifier
+        radar_state_sock = messaging_mod.sub_sock("radarState", conflate=True)
+        logger.frame_observer = lambda event_kwargs: drive_verifier.observe(clock_ns() / 1e9, event_kwargs.get("targets") or [])
+
     can_sock = messaging_mod.sub_sock("can", timeout=5)
     logger.arm_tx(clock_ns())
     try:
@@ -147,8 +161,16 @@ def run_xcpd(
         rd_msg = _drain_latest(radar_tracks_sock, messaging_mod.recv_one_or_none)
         if rd_msg is not None:
           logger.observe_radar_tracks(rd_msg.radarTracks, now_ns)
+
+        if verifier is not None:
+          rs_msg = _drain_latest(radar_state_sock, messaging_mod.recv_one_or_none)
+          if rs_msg is not None:
+            lead = rs_msg.radarState.leadOne
+            verifier.on_lead(clock_ns() / 1e9, (float(lead.dRel), float(lead.vRel)) if lead.status else None)
     finally:
       del can_sock
+      if verifier is not None:
+        verifier.flush()
   finally:
     logger.close()
     if hasattr(sender, "close"):

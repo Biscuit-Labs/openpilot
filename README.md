@@ -97,6 +97,23 @@ Radar FW (22 F1 81): 36802-TBA-A150
 DID 0xFD07 (48B): 010d27182100000000000000000000000000000000000000000000000000000000000000000000000000000000000000  [byte[7] = 0x00]
 ```
 
+### Recommended — one command (`--auto --parked`)
+
+With the vehicle **in Park (P)**, ignition **ON**, and openpilot stopped (Step 2), run:
+
+```bash
+python3 /data/openpilot/openpilot/starpilot/car/honda/enable_bosch_a_xcp.py --auto --parked
+```
+
+It uses the same safety gates and FD07 backup as Step 4, unlocks XCP, reads your radar firmware, then:
+
+- **FW is in the pre-mapped table:** makes sure **XCP Radar Assist** is ON for you (it is on by default; this writes it explicitly) (read back and verified) and prints `FW <x> supported: XCP unlocked, XCP Radar Assist ON. Restart openpilot / reboot.` The toggles are only set on a supported non-release Bosch-A car whose `CarParamsPersistent` exists (start the car once on this branch first); otherwise XCP is unlocked, the toggles are left alone, and the reason is printed.
+- **FW is not mapped yet:** XCP is unlocked, the toggles are left unchanged, and the flash survey runs immediately. It prints the path of `/data/xcp_fd07_backups/<FW>_xcp_survey.json`. Send that file to the Biscuit Labs devs so your FW can be added, then update and run `--auto --parked` again. If the survey fails the command exits with an error and XCP stays unlocked; undo with `--restore` (Step 8).
+
+Reboot afterward. Steps 3-8 below are the **advanced / manual** path; you only need them to inspect or undo things.
+
+### Advanced: manual steps
+
 ### Step 4 — Unlock XCP & Capture Constructor Flash Survey (`--enable --parked --survey`)
 
 With the vehicle **in Park (P)** and **ignition ON**, run:

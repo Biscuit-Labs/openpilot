@@ -346,7 +346,12 @@ def test_card_gating_and_params_key_and_process_config(monkeypatch):
 
   with OpenpilotPrefix(), patch.dict(os.environ, {"SIMULATION": "1"}):
     params = Params()
-    assert params.get_bool("AlphaHondaXcpRadarAssist") is False
+    # Default on is the registry default, which manager_init writes into an absent key at startup (get_bool alone never falls back
+    # to it, so an unset key reads False). Do the same here, then the unlock state file still gates xcpd.
+    assert params.get_default_value("AlphaHondaXcpRadarAssist") in (True, "1", b"1")  # registry default is on
+    assert params.get_bool("AlphaHondaXcpRadarAssist") is False  # absent until the manager writes the default
+    params.put_bool("AlphaHondaXcpRadarAssist", True, block=True)  # what manager_init does for an absent default-on key
+    assert params.get_bool("AlphaHondaXcpRadarAssist") is True
 
     # Construct real Honda Bosch-A CarParams & CarInterface without Panda hardware
     params.put_bool("OpenpilotEnabledToggle", True, block=True)
@@ -355,7 +360,9 @@ def test_card_gating_and_params_key_and_process_config(monkeypatch):
 
     # Manager gating checks
     assert xcpd_enabled(False, params, cp) is False
-    assert xcpd_enabled(True, params, cp) is False
+    params.put_bool("AlphaHondaXcpRadarAssist", False, block=True)
+    assert xcpd_enabled(True, params, cp) is False  # explicitly off
+    assert xcpd_enabled(False, params, cp) is False  # new drive: reset the latch
     params.put_bool("AlphaHondaXcpRadarAssist", True, block=True)
     assert params.get_bool("AlphaHondaXcpRadarAssist") is True
     assert xcpd_enabled(False, params, cp) is False

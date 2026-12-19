@@ -351,3 +351,16 @@ def test_galaxy_locked_toggle_question_is_the_unlock_message():
   row = FeatureRow("HondaXcpLeadPolicy", "XCP Lead Policy", files.LOCKED_VALUE, available=True)
   assert galaxy._xcp_locked(row) and not galaxy._xcp_locked(replace(row, value="Off"))
   assert galaxy._question(row, FeatureSettingsRequest(row.key, None, "confirm", confirmation=True)) == files.LOCKED_MESSAGE
+
+
+def test_device_tap_on_locked_row_is_an_info_action_with_no_request():
+  from openpilot.starpilot.ui import feature_settings_state as fs
+  assert fs.LOCKED_VALUE == files.LOCKED_VALUE
+  row = fs.FeatureRow("HondaXcpLeadPolicy", "XCP Lead Policy", files.LOCKED_VALUE, available=True, reason=files.LOCKED_MESSAGE)
+  state = fs.FeatureSettingsState(rows=(row,), title="Vehicle")
+  top = fs.feature_row_top(state)
+  action = fs.FeatureInput.target(1900, top + fs.FEATURE_ROW_HEIGHT // 2, state)
+  assert action == fs.FeatureUiAction("locked", row)
+  assert fs.value_request(state, action) is None
+  unlocked = fs.FeatureRow(row.key, row.label, "Off", choices=("Off", "On"), available=True, reason="x")
+  assert fs.FeatureInput.target(1900, top + fs.FEATURE_ROW_HEIGHT // 2, fs.FeatureSettingsState(rows=(unlocked,), title="Vehicle")).kind == "change"

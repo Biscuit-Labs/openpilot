@@ -95,7 +95,7 @@ def unlock_completed(directory: Path | None = None) -> bool:
   return state is not None and state.get("unlocked") is True
 
 
-LOCKED_VALUE = "Locked"
+LOCKED_VALUE = "Locked"  # same string as feature_settings_state.LOCKED_VALUE (the device UI keys its info dialog on it)
 LOCKED_MESSAGE = f"XCP is locked. Unlock it first: Vehicle Settings > {LABEL} (park the car, ignition on, Drive Mode set to Offroad)."
 
 

@@ -202,6 +202,20 @@ def _unpack_can_frame(msg: tuple) -> tuple[int, bytes, int]:
   raise ValueError(f"Unexpected CAN tuple length {len(msg)}")
 
 
+def _is_pandad_argv(argv: list[str]) -> bool:
+  """True for the pandad process itself (`./pandad <serial>` or manager's `openpilot.selfdrive.pandad.pandad`).
+
+  Matches whole argv tokens, not substrings, so a shell or SSH session whose command text merely mentions
+  pandad (seen on-device: a Tailscale SSH `bash -c "... pandad ..."`) is not mistaken for it.
+  """
+  for arg in argv[:3]:  # argv[0], or `python -m <module>` / `python <script>`
+    if any(c.isspace() for c in arg):
+      continue
+    if Path(arg).name == "pandad" or arg.endswith(".pandad.pandad"):
+      return True
+  return False
+
+
 def check_pandad_stopped() -> None:
   """Refuse to contend with an active pandad instance."""
   found: list[str] = []
@@ -209,15 +223,17 @@ def check_pandad_stopped() -> None:
   if proc_root.is_dir():
     for cmd_path in proc_root.glob("[0-9]*/cmdline"):
       try:
-        cmd = cmd_path.read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="ignore").strip()
+        argv = [a.decode("utf-8", errors="ignore") for a in cmd_path.read_bytes().split(b"\x00") if a]
       except OSError:
         continue
-      if "pandad" in cmd and "enable_bosch_a_xcp" not in cmd:
-        found.append(f"{cmd_path.parent.name}: {cmd}")
+      if _is_pandad_argv(argv):
+        found.append(f"{cmd_path.parent.name}: {' '.join(argv)}")
   else:
     res = subprocess.run(["pgrep", "-af", "pandad"], capture_output=True, text=True, check=False)
-    if res.returncode == 0 and res.stdout.strip():
-      found.extend(res.stdout.strip().splitlines())
+    for line in res.stdout.splitlines():
+      pid, _, cmd = line.strip().partition(" ")
+      if _is_pandad_argv(cmd.split()):
+        found.append(f"{pid}: {cmd}")
   if found:
     raise RuntimeError(
       "pandad is still running; stop openpilot first:\n"

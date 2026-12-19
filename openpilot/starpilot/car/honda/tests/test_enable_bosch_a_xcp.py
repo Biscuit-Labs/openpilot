@@ -571,3 +571,15 @@ def test_wayb_defaults_match_logger():
   assert tool.WAYB_DEFAULT_T1_BASE == logger.WAYB_DEFAULT_T1_BASE
   assert tool.WAYB_DEFAULT_OUT18_BASE == logger.WAYB_DEFAULT_OUT18_BASE
   assert tool.WAYB_DEFAULT_P_BASE == logger.WAYB_DEFAULT_P_BASE
+
+
+def test_pandad_check_matches_process_not_mentions():
+  # Real pandad processes seen on a comma 4 (manager python + native binary).
+  assert tool._is_pandad_argv(["openpilot.selfdrive.pandad.pandad"])
+  assert tool._is_pandad_argv(["./pandad", "3c0013000651333334373931"])
+  assert tool._is_pandad_argv(["/usr/bin/python3", "-m", "openpilot.selfdrive.pandad.pandad"])
+  # An SSH/shell session whose command text mentions pandad must not block the tool.
+  assert not tool._is_pandad_argv(["/bin/bash", "-c", "pgrep -f pandad; python3 enable_bosch_a_xcp.py --status"])
+  assert not tool._is_pandad_argv(["/data/tailscale/tailscaled", "be-child", "ssh", "--cmd=cd /x || exit 9\nG=pandad"])
+  assert not tool._is_pandad_argv(["python3", "enable_bosch_a_xcp.py", "--status"])
+  assert not tool._is_pandad_argv([])

@@ -70,12 +70,12 @@ def enabled(params, cp) -> bool:
   return _toggle_on(params)
 
 
-# Deprecated 2026-12-18: the former separate "XCP Lead Policy" setting. Its behaviour (radar.py XCP_LEAD_POLICY: the R1-R6 speed
+# Deprecated 2026-12-18: the former separate "XCP Lead Policy" setting. Its behavior (radar.py XCP_LEAD_POLICY: the R1-R6 speed
 # rules, lead tweaks, Bosch hold, early confirm, lead vote) now follows the one combined toggle above. The key stays registered
 # in params_keys.h so old params files do not break, but nothing reads or writes it any more.
 LEAD_POLICY_KEY = "HondaXcpLeadPolicy"
 
 
 def lead_policy_enabled(params, cp=None) -> bool:
-  """Lead-policy behaviour follows the combined XCP Radar Assist toggle (same gates as enabled()). Pass cp for the car check."""
+  """Lead-policy behavior follows the combined XCP Radar Assist toggle (same gates as enabled()). Pass cp for the car check."""
   return enabled(params, cp) if cp is not None else _toggle_on(params)

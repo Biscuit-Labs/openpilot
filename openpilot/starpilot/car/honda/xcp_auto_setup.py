@@ -155,7 +155,7 @@ def cp_radar_fw(cp) -> str | None:
 
 
 def button_status(radar_fw: str | None, capable: bool, directory: Path = DIR) -> tuple[bool, str, str]:
-  """(available, value, reason) for the Galaxy row. Greyed when pending, not capable, or already set up."""
+  """(available, value, reason) for the Galaxy row. Grayed when pending, not capable, or already set up."""
   result = read_result(directory)
   last = ""
   if result:

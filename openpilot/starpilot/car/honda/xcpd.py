@@ -139,12 +139,11 @@ def run_xcpd(
     radar_state_sock = None
     radar_fw = cp_radar_fw(CP)
     if radar_fw is not None and xcp_derived_layout.status(radar_fw) == xcp_derived_layout.CANDIDATE:
-      verifier = xcp_derived_layout.DriveVerifier(radar_fw)
-      if verifier.active:
+      drive_verifier = xcp_derived_layout.DriveVerifier(radar_fw)
+      if drive_verifier.active:
+        verifier = drive_verifier
         radar_state_sock = messaging_mod.sub_sock("radarState", conflate=True)
-        logger.frame_observer = lambda event_kwargs: verifier.observe(clock_ns() / 1e9, event_kwargs.get("targets") or [])
-      else:
-        verifier = None
+        logger.frame_observer = lambda event_kwargs: drive_verifier.observe(clock_ns() / 1e9, event_kwargs.get("targets") or [])
 
     can_sock = messaging_mod.sub_sock("can", timeout=5)
     logger.arm_tx(clock_ns())

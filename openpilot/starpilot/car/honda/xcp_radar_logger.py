@@ -938,7 +938,7 @@ class XcpRadarLogger:
 
     rem_matched = [s for s in self._op_matched_slots if s in self.active_slots and s not in prio]
     if len(rem_matched) > 1:
-      def _matched_key(idx_s: tuple[int, int]) -> tuple[int, int, int, int]:
+      def _matched_key(idx_s: tuple[int, int]) -> tuple[int, int, int, int, int]:
         idx, s = idx_s
         rec = self.slot_cache[s]
         x_raw = rec["X_raw"]

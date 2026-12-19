@@ -8,6 +8,12 @@ from openpilot.starpilot.car.honda import xcp_auto_setup as files
 from openpilot.starpilot.car.honda import xcp_radar_logger as logger
 from openpilot.system.manager.xcp_auto_oneshot import XcpAutoSetup, pandad_allowed, ONESHOT
 
+
+def _nn(value):
+  """The value, asserted not None (narrows Optional results for the type checker)."""
+  assert value is not None
+  return value
+
 MAPPED_FW = next(iter(logger._ARRAY_B_LAYOUT_BY_FW))
 
 
@@ -122,7 +128,7 @@ def test_request_runs_script_holds_pandad_and_writes_result(tmp_path):
   assert seen["cmd"][-2:] == ["--auto", "--parked"] and seen["timeout"] == 180
   assert seen["held"] and seen["request_gone"]  # pandad held and the request deleted BEFORE the child ran
   assert not o.held.is_set()  # released afterwards
-  res = files.read_result(tmp_path) or {}
+  res = _nn(files.read_result(tmp_path)) or {}
   assert res["status"] == "ok" and res["exit_code"] == 0 and "supported" in res["headline"]
 
 
@@ -148,7 +154,7 @@ def test_pandad_never_exits_is_refused_without_running(tmp_path):
   calls = []
   o, _ = _oneshot(tmp_path, lambda *a, **k: calls.append(a), pandad_wait=1.0)
   o.step(False, lambda: True)
-  assert not calls and (files.read_result(tmp_path) or {})["status"] == "refused" and not o.held.is_set()
+  assert not calls and (_nn(files.read_result(tmp_path)) or {})["status"] == "refused" and not o.held.is_set()
 
 
 def test_onroad_is_refused_and_request_deleted(tmp_path):
@@ -157,7 +163,7 @@ def test_onroad_is_refused_and_request_deleted(tmp_path):
   o, alive = _oneshot(tmp_path, lambda *a, **k: calls.append(a))
   o.step(True, alive)
   assert not calls and not files.pending(tmp_path) and not o.held.is_set()
-  res = files.read_result(tmp_path) or {}
+  res = _nn(files.read_result(tmp_path)) or {}
   assert res["status"] == "refused" and "onroad" in res["headline"] and "Offroad" in res["headline"]
 
 
@@ -169,14 +175,14 @@ def test_timeout_writes_result_and_releases(tmp_path):
 
   o, alive = _oneshot(tmp_path, run)
   o.step(False, alive)
-  assert (files.read_result(tmp_path) or {})["status"] == "timeout" and not o.held.is_set()
+  assert (_nn(files.read_result(tmp_path)) or {})["status"] == "timeout" and not o.held.is_set()
 
 
 def test_child_failure_recorded(tmp_path):
   files.write_request(tmp_path)
   o, alive = _oneshot(tmp_path, _done(1, "", "ERROR: pandad is running\n"))
   o.step(False, alive)
-  res = files.read_result(tmp_path) or {}
+  res = _nn(files.read_result(tmp_path)) or {}
   assert res["status"] == "failed" and res["exit_code"] == 1 and "ERROR" in res["headline"]
 
 
@@ -189,7 +195,7 @@ def test_crash_cannot_loop_and_releases_hold(tmp_path):
   o, alive = _oneshot(tmp_path, run)
   o.step(False, alive)
   assert not files.pending(tmp_path) and not o.held.is_set()
-  assert (files.read_result(tmp_path) or {})["status"] == "failed"
+  assert (_nn(files.read_result(tmp_path)) or {})["status"] == "failed"
   calls = []
   o.run = lambda *a, **k: calls.append(a)
   o.step(False, alive)  # nothing left to run
@@ -255,19 +261,19 @@ def test_oneshot_refuses_stale_request_without_ignition(tmp_path):
   oneshot, alive = _oneshot(tmp_path, lambda *a, **k: calls.append(a))
   files.write_request(tmp_path)
   oneshot.step(False, alive, ignition=False)
-  assert not calls and not files.pending(tmp_path) and files.read_result(tmp_path)["status"] == "refused"
+  assert not calls and not files.pending(tmp_path) and _nn(files.read_result(tmp_path))["status"] == "refused"
 
 
 # ---- Lock XCP (back to stock) -----------------------------------------------------------------------------------
 
 def test_lock_button_hidden_until_unlocked(tmp_path):
-  assert files.lock_button_status(True, tmp_path) is None
+  assert _nn(files.lock_button_status(True, tmp_path)) is None
   files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
   assert files.lock_button_status(False, tmp_path) is None  # not capable
-  ok, value, _ = files.lock_button_status(True, tmp_path)
+  ok, value, _ = _nn(files.lock_button_status(True, tmp_path))
   assert ok and value == "Ready"
   files.write_lock_request(tmp_path)
-  assert files.lock_button_status(True, tmp_path)[0] is False and files.pending(tmp_path)
+  assert _nn(files.lock_button_status(True, tmp_path))[0] is False and files.pending(tmp_path)
 
 
 def test_lock_request_runs_disable_and_flips_state(tmp_path):
@@ -277,8 +283,8 @@ def test_lock_request_runs_disable_and_flips_state(tmp_path):
   files.write_lock_request(tmp_path)
   oneshot.step(False, alive)
   assert calls and calls[0][2:] == ["--disable", "--parked"]
-  assert not files.pending(tmp_path) and files.read_result(tmp_path)["status"] == "ok"
-  assert files.unlock_completed(tmp_path) is False and files.read_state(tmp_path)["fw"] == MAPPED_FW
+  assert not files.pending(tmp_path) and _nn(files.read_result(tmp_path))["status"] == "ok"
+  assert files.unlock_completed(tmp_path) is False and _nn(files.read_state(tmp_path))["fw"] == MAPPED_FW
 
 
 def test_lock_failure_keeps_state(tmp_path):
@@ -287,7 +293,7 @@ def test_lock_failure_keeps_state(tmp_path):
   files.write_lock_request(tmp_path)
   oneshot.step(False, alive)
   assert files.unlock_completed(tmp_path) is True
-  assert files.read_result(tmp_path)["status"] == "failed" and "radar did not answer" in files.read_result(tmp_path)["headline"]
+  assert _nn(files.read_result(tmp_path))["status"] == "failed" and "radar did not answer" in _nn(files.read_result(tmp_path))["headline"]
 
 
 def test_lock_refused_when_onroad_or_not_unlocked(tmp_path):
@@ -295,7 +301,7 @@ def test_lock_refused_when_onroad_or_not_unlocked(tmp_path):
   oneshot, alive = _oneshot(tmp_path, lambda *a, **k: calls.append(a))
   files.write_lock_request(tmp_path)
   oneshot.step(False, alive)  # no state file: nothing to lock
-  assert not calls and files.read_result(tmp_path)["status"] == "refused"
+  assert not calls and _nn(files.read_result(tmp_path))["status"] == "refused"
   files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
   files.write_lock_request(tmp_path)
   oneshot.step(True, alive)  # onroad
@@ -365,4 +371,4 @@ def test_device_tap_on_locked_row_is_an_info_action_with_no_request():
   assert action == fs.FeatureUiAction("locked", row)
   assert fs.value_request(state, action) is None
   unlocked = fs.FeatureRow(row.key, row.label, "Off", choices=("Off", "On"), available=True, reason="x")
-  assert fs.FeatureInput.target(1900, top + fs.FEATURE_ROW_HEIGHT // 2, fs.FeatureSettingsState(rows=(unlocked,), title="Vehicle")).kind == "change"
+  assert _nn(fs.FeatureInput.target(1900, top + fs.FEATURE_ROW_HEIGHT // 2, fs.FeatureSettingsState(rows=(unlocked,), title="Vehicle"))).kind == "change"

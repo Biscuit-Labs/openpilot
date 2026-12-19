@@ -6,6 +6,12 @@ import pytest
 
 from openpilot.starpilot.car.honda import xcp_auto_setup, xcp_derived_layout as dl, xcp_radar_logger as lg
 
+
+def _nn(value):
+  """The value, asserted not None (narrows Optional results for the type checker)."""
+  assert value is not None
+  return value
+
 FW = "36802-ZZZ-A999"
 BASE = 0x40030100
 LAYOUT = {"array_b_base": BASE, "rec0": BASE + 16, "kin_offset": 16, "lat_offset": 22}
@@ -103,7 +109,7 @@ def test_write_candidate_only_for_status_ok(tmp_path):
   assert dl.write_candidate(FW, {**RECONSTRUCTED, "status": "low_confidence"}, PAGES, tmp_path) is None
   assert dl.write_candidate(FW, {**RECONSTRUCTED, "status": "no_ram_base_found"}, PAGES, tmp_path) is None
   assert not (tmp_path / dl.SUBDIR).exists()
-  doc = dl.write_candidate(FW, RECONSTRUCTED, PAGES, tmp_path)
+  doc = _nn(dl.write_candidate(FW, RECONSTRUCTED, PAGES, tmp_path))
   assert doc["status"] == "candidate" and doc["layout"] == LAYOUT
   assert doc["source_pages"] == [{"page_addr": 0x31000, "sha256": "ab" * 32}]
   on_disk = json.loads((tmp_path / dl.SUBDIR / f"{FW}.json").read_text())
@@ -118,9 +124,9 @@ def test_write_candidate_rejects_layout_outside_ram_window(tmp_path):
 def test_rerun_keeps_progress_but_retries_rejected_parked(tmp_path):
   dl.write_candidate(FW, RECONSTRUCTED, PAGES, tmp_path)
   dl.set_status(FW, dl.VERIFIED, tmp_path)
-  assert dl.write_candidate(FW, RECONSTRUCTED, PAGES, tmp_path)["status"] == "verified"
+  assert _nn(dl.write_candidate(FW, RECONSTRUCTED, PAGES, tmp_path))["status"] == "verified"
   dl.set_status(FW, dl.REJECTED_PARKED, tmp_path)
-  assert dl.write_candidate(FW, RECONSTRUCTED, PAGES, tmp_path)["status"] == "candidate"
+  assert _nn(dl.write_candidate(FW, RECONSTRUCTED, PAGES, tmp_path))["status"] == "candidate"
 
 
 def test_logger_loads_only_usable_statuses_and_only_without_table_entry(tmp_path, monkeypatch):
@@ -348,15 +354,15 @@ def test_feature_gate_candidate_off_verified_on_table_unaffected(tmp_path, monke
 
 
 def test_ui_text_shows_progress_and_rejection(tmp_path):
-  assert dl.ui_message(FW, tmp_path) is None
+  assert _nn(dl.ui_message(FW, tmp_path)) is None
   dl.write_candidate(FW, RECONSTRUCTED, PAGES, tmp_path)
-  assert dl.ui_message(FW, tmp_path).startswith("Verifying radar map: 0/10 min")
+  assert _nn(dl.ui_message(FW, tmp_path)).startswith("Verifying radar map: 0/10 min")
   v = dl.DriveVerifier(FW, tmp_path)
   _drive(v, 250)
   v.flush()
-  assert dl.ui_message(FW, tmp_path).startswith("Verifying radar map: 4/10 min")
+  assert _nn(dl.ui_message(FW, tmp_path)).startswith("Verifying radar map: 4/10 min")
   dl.set_status(FW, dl.REJECTED_DRIVE, tmp_path)
-  assert "couldn't be verified" in dl.ui_message(FW, tmp_path) and "survey" in dl.ui_message(FW, tmp_path)
+  assert "couldn't be verified" in _nn(dl.ui_message(FW, tmp_path)) and "survey" in _nn(dl.ui_message(FW, tmp_path))
   xcp_auto_setup.write_state(tmp_path, fw=FW, unlocked=True, survey="done")
-  assert xcp_auto_setup.locked_message(tmp_path) == dl.ui_message(FW, tmp_path)
+  assert xcp_auto_setup.locked_message(tmp_path) == _nn(dl.ui_message(FW, tmp_path))
   assert xcp_auto_setup.locked_message(tmp_path / "none") == xcp_auto_setup.LOCKED_MESSAGE

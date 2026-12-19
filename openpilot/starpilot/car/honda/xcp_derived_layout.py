@@ -90,7 +90,7 @@ def _layout_ok(layout) -> bool:
 
 def read_doc(radar_fw: str, directory: Path | None = None) -> dict | None:
   doc = xcp_auto_setup._read(layout_path(radar_fw, directory))
-  if doc is None or sanitize_fw(doc.get("fw")) != sanitize_fw(radar_fw) or not _layout_ok(doc.get("layout")):
+  if doc is None or sanitize_fw(str(doc.get("fw"))) != sanitize_fw(radar_fw) or not _layout_ok(doc.get("layout")):
     return None
   return doc
 

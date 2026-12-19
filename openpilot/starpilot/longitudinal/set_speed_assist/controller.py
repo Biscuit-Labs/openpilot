@@ -151,9 +151,9 @@ def lead_confirmed(sm, lead) -> bool:
   The object list is the windshield camera's (docs/BOSCH_A_OBJECT_LIST_IS_CAMERA.md), and `radar` is also True for a lead the XCP bridge
   carries over a list dropout (starpilot/car/honda/radar.py:1082); a vision-only lead is `radar=False` (radar.py:1286). The model is a
   second camera-side opinion, so a lead the camera list and the model disagree on is not confirmed.
-  # ATMv3 has no XCP-pairing flag yet, so radar=True is looser than the XCP check (about 88% of leads confirmed vs 42% with the XCP
-  # check on replay); porting the xcpLeadAccel publisher is a later change.
   """
+  # Testing confirms with the camera bank plus model agreement, stricter than the radar flag alone. The replay figures (about 88% of
+  # leads confirmed by radar=True alone vs 42% with bob-unify-car's XCP check) are for the radar flag alone, not this combined check.
   if not (lead.present and lead.radar):
     return False
   try:

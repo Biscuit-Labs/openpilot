@@ -307,6 +307,8 @@ def honda_eps_recovery_intent_current(self, sm, cp, cs, axis, stamp, now_ns, *, 
     not axis.desiredLateral and not axis.lateralActive and axis.sequence > previous[1])
   brake_continuation = bool(known_eps and cs.brakePressed and
     event_ns == self.temporary_eps_event_ns == getattr(self, 'honda_eps_brake_event_ns', 0))
+  # The fault-time axis is published withdrawn and unacknowledged; a brake held through the clear cannot acknowledge.
+  brake_withdrawn = bool(brake_continuation and not axis.desiredLateral and not axis.lateralActive)
   event_successor = bool(known_eps and previous is not None and
     self.temporary_eps_event_ns <= previous[6] <= axis.faultEventMonoTime and
     0 < axis.faultEventMonoTime <= stamp and now_ns - axis.faultEventMonoTime <= AXIS_MAX_AGE_NS)
@@ -330,7 +332,7 @@ def honda_eps_recovery_intent_current(self, sm, cp, cs, axis, stamp, now_ns, *, 
                             structs.CarState.GearShifter.low, structs.CarState.GearShifter.brake) or
       str(axis.faultReason) != 'none' or
       str(axis.mode) != ('lateralOnly' if (first_native_eps or active_recovery) and axis.lateralActive else 'off') or
-      not axis.nativeAcknowledged or
+      not (axis.nativeAcknowledged or brake_withdrawn) or
       (axis.lateralActive and not (first_native_eps or active_recovery)) or axis.longitudinalActive or axis.desiredLongitudinal or
       not source <= axis.sourceCarStateMonoTime <= stamp <= now_ns or
       axis.sourceCarStateMonoTime < previous[8] or stamp < previous[2] or

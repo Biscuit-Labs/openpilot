@@ -60,10 +60,10 @@ def test_supported_fw_sets_both_params_and_skips_survey(env, tmp_path, capsys):
   radar = _FakeRadar(fw=SUPPORTED_FW, fd07=FD07)
   res = _run(radar, ["--auto", "--parked", "--backup-dir", str(tmp_path)])
   assert radar.fd07[7] == 1 and radar.nvm_writes == 1
-  assert params.store == {"AlphaHondaXcpRadarAssist": True, "HondaXcpLeadPolicy": True}
+  assert params.store == {"AlphaHondaXcpRadarAssist": True}
   assert calls["survey"] == 0
   assert res["mode"] == "auto" and res["auto"]["supported"] is True
-  assert f"FW {SUPPORTED_FW} supported: XCP unlocked, XCP Radar Assist ON, XCP Lead Policy ON. Restart openpilot / reboot." in capsys.readouterr().out
+  assert f"FW {SUPPORTED_FW} supported: XCP unlocked, XCP Radar Assist ON. Restart openpilot / reboot." in capsys.readouterr().out
 
 
 def test_unsupported_fw_unlocks_surveys_and_leaves_params(env, tmp_path, capsys):

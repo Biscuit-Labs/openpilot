@@ -219,7 +219,7 @@ def test_script_explains_itself_unless_launched_by_galaxy(monkeypatch, capsys):
   assert capsys.readouterr().out == ""
 
 
-# ---- unlock gate (hides/blocks XCP Radar Assist + Lead Policy until the automatic unlock succeeded) ----------------
+# ---- unlock gate (hides/blocks XCP Radar Assist until the automatic unlock succeeded) ----------------
 
 def test_unlock_completed_gate(tmp_path):
   assert files.unlock_completed(tmp_path) is False  # missing
@@ -241,7 +241,7 @@ def test_runtime_gate_follows_state_file(tmp_path, monkeypatch):
       return str(tmp_path / "params" / key)
 
   (tmp_path / "params").mkdir()
-  (tmp_path / "params" / assist.LEAD_POLICY_KEY).write_bytes(b"1")
+  (tmp_path / "params" / assist.KEY).write_bytes(b"1")
   monkeypatch.setattr(files, "DIR", tmp_path / "state")
   assert assist.lead_policy_enabled(SavedParams()) is False  # stored "1" ignored without the unlock
   files.write_state(tmp_path / "state", fw="36802-NEW-0000", unlocked=True, survey="done")
@@ -331,17 +331,17 @@ def test_toggles_visible_but_locked_until_unlocked(tmp_path, monkeypatch):
   from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
   feature, mod = _feature(tmp_path, monkeypatch)
   rows = feature.toggle_rows()
-  assert [r.key for r in rows] == ["AlphaHondaXcpRadarAssist", "HondaXcpLeadPolicy"]
+  assert [r.key for r in rows] == ["AlphaHondaXcpRadarAssist"]  # one combined toggle
   assert all(r.value == files.LOCKED_VALUE and not r.choices and r.reason == files.LOCKED_MESSAGE for r in rows)
   assert [r.key for r in feature.rows()][:1] == [files.KEY]  # Vehicle page: setup row first, then the toggles
   assert not any(r.key == files.LOCK_KEY for r in feature.rows())
   req = FeatureSettingsRequest("AlphaHondaXcpRadarAssist", None, "On", confirmation=True, capability=("cap",), vehicle_fingerprint="fp")
   assert feature.apply(req) is False
-  assert feature.apply(FeatureSettingsRequest("HondaXcpLeadPolicy", None, "confirm", confirmation=True)) is False
+  assert feature.apply(FeatureSettingsRequest("HondaXcpLeadPolicy", None, "On", confirmation=True)) is False  # deprecated key
 
   files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
   rows = feature.toggle_rows()
-  assert all(r.value == "Off" and r.choices == ("Off", "On") for r in rows)
+  assert all(r.value == "On" and r.default_value == "On" and r.choices == ("Off", "On") for r in rows)  # default on once unlocked
   assert files.LOCK_KEY in [r.key for r in feature.rows()]
 
 
@@ -350,7 +350,7 @@ def test_galaxy_locked_toggle_question_is_the_unlock_message():
   from dataclasses import replace
   from openpilot.starpilot.galaxy import settings as galaxy
   from openpilot.starpilot.ui.feature_settings_state import FeatureRow, FeatureSettingsRequest
-  row = FeatureRow("HondaXcpLeadPolicy", "XCP Lead Policy", files.LOCKED_VALUE, available=True)
+  row = FeatureRow("AlphaHondaXcpRadarAssist", "XCP Radar Assist", files.LOCKED_VALUE, available=True)
   assert galaxy._xcp_locked(row) and not galaxy._xcp_locked(replace(row, value="Off"))
   assert galaxy._question(row, FeatureSettingsRequest(row.key, None, "confirm", confirmation=True)) == files.LOCKED_MESSAGE
 
@@ -358,7 +358,7 @@ def test_galaxy_locked_toggle_question_is_the_unlock_message():
 def test_device_tap_on_locked_row_is_an_info_action_with_no_request():
   from openpilot.starpilot.ui import feature_settings_state as fs
   assert fs.LOCKED_VALUE == files.LOCKED_VALUE
-  row = fs.FeatureRow("HondaXcpLeadPolicy", "XCP Lead Policy", files.LOCKED_VALUE, available=True, reason=files.LOCKED_MESSAGE)
+  row = fs.FeatureRow("AlphaHondaXcpRadarAssist", "XCP Radar Assist", files.LOCKED_VALUE, available=True, reason=files.LOCKED_MESSAGE)
   state = fs.FeatureSettingsState(rows=(row,), title="Vehicle")
   top = fs.feature_row_top(state)
   action = fs.FeatureInput.target(1900, top + fs.FEATURE_ROW_HEIGHT // 2, state)

@@ -89,14 +89,14 @@ def read_state(directory: Path = DIR) -> dict | None:
 def unlock_completed(directory: Path | None = None) -> bool:
   """True only when the state file exists, parses and says unlocked == True (the "Set up XCP automatically" run succeeded).
 
-  Gates XCP Radar Assist and XCP Lead Policy in the UI and at runtime. Fails closed on a missing/corrupt/oversize file.
+  Gates XCP Radar Assist in the UI and at runtime. Fails closed on a missing/corrupt/oversize file.
   """
   state = read_state(DIR if directory is None else directory)  # DIR resolved at call time so tests can point it elsewhere
   return state is not None and state.get("unlocked") is True
 
 
 def fw_verified_for_features(directory: Path | None = None) -> bool:
-  """Second gate for XCP Radar Assist and Lead Policy, always used together with unlock_completed().
+  """Second gate for XCP Radar Assist, always used together with unlock_completed().
 
   True when the state file's radar FW is in the logger's table, or its derived layout (xcp_derived_layout) is "verified".
   A candidate or rejected derived layout, or a state file without a FW, is False. With no state file there is nothing to
@@ -178,4 +178,4 @@ def lock_button_status(capable: bool, directory: Path | None = None) -> tuple[bo
     return None
   if pending(directory):
     return False, "Requested", "Waiting for the manager to start it. Keep the car parked with ignition on."
-  return True, "Ready", "Turns the radar's XCP access back off (stock setting) and hides XCP Radar Assist and Lead Policy."
+  return True, "Ready", "Turns the radar's XCP access back off (stock setting) and hides XCP Radar Assist."

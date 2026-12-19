@@ -571,8 +571,8 @@ def _projection(row: FeatureRow, default_level: SettingLevel = SettingLevel.SIMP
 
 
 def _xcp_locked(row: FeatureRow) -> bool:
-  """XCP Radar Assist / Lead Policy before the automatic unlock: shown as a Locked action whose confirm dialog explains why."""
-  return row.key in ("AlphaHondaXcpRadarAssist", "HondaXcpLeadPolicy") and row.value == LOCKED_VALUE
+  """XCP Radar Assist before the automatic unlock: shown as a Locked action whose confirm dialog explains why."""
+  return row.key == "AlphaHondaXcpRadarAssist" and row.value == LOCKED_VALUE
 
 
 def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
@@ -593,15 +593,12 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
             + "with ignition on and the engine off, with Drive Mode set to Offroad. openpilot pauses its car connection for about a "
             + "minute while it runs. Undo it later with --restore over SSH.")
   if key == XCP_AUTO_LOCK_KEY:
-    return ("Lock XCP back to stock? This writes one setting in your radar (after saving a backup) and hides XCP Radar Assist and "
-            + "XCP Lead Policy. The car must be parked with ignition on and Drive Mode set to Offroad. openpilot pauses its car connection "
+    return ("Lock XCP back to stock? This writes one setting in your radar (after saving a backup) and hides XCP Radar Assist. "
+            + "The car must be parked with ignition on and Drive Mode set to Offroad. openpilot pauses its car connection "
             + "while it runs, under a minute.")
   if key == "AlphaHondaXcpRadarAssist":
-    return (f"Turn {request.value} XCP Radar Assist (Beta)? On reads the radar's extra XCP data and blends it into radar tracks; "
-            + "Off = no XCP reads. Applies on the next drive.")
-  if key == "HondaXcpLeadPolicy":
-    return (f"Turn {request.value} XCP Lead Policy (Alpha)? Adds the Accord-tuned lead rules on top of XCP Radar Assist "
-            + "(needs it on). Applies on the next drive.")
+    return (f"Turn {request.value} XCP Radar Assist (Beta)? On reads the radar's extra XCP data, blends it into radar tracks and "
+            + "applies the Accord-tuned lead rules; Off = no XCP reads. Applies on the next drive.")
   if key in ("CustomCruise", "CustomCruiseLong"):
     if row.capability and row.capability[0] == "toyota":
       return f"Save {row.label.lower()} as {request.value}? Toyota cruise preferences refresh while this compatible drive is active."

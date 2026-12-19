@@ -2,7 +2,6 @@ from collections.abc import Callable
 
 from openpilot.starpilot.car.honda import xcp_auto_setup
 from openpilot.starpilot.car.honda.xcp_radar_assist import capability as assist_capability
-from openpilot.starpilot.car.honda.xcp_radar_assist import LEAD_POLICY_KEY, LEAD_POLICY_LABEL, LEAD_POLICY_REASON
 from openpilot.starpilot.car.honda.xcpd_toggle import KEY, LABEL, REASON, capability
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
@@ -22,17 +21,16 @@ class HondaXcpRadarFeature:
     binding = self.capability()
     if binding is None:
       return ()
-    # Vehicle page: the setup button first, the lock button once unlocked, then the two toggles (locked until unlocked).
+    # Vehicle page: the setup button first, the lock button once unlocked, then the one toggle (locked until unlocked).
     return (self._setup_row(binding), *self._lock_rows(binding), *self._toggle_rows(binding))
 
   def toggle_rows(self):
-    """Just the two toggles, for the page where they originally lived (Galaxy driving profiles)."""
+    """Just the toggle, for the page where they originally lived (Galaxy driving profiles)."""
     binding = self.capability()
     return () if binding is None else self._toggle_rows(binding)
 
   def _toggle_rows(self, binding):
-    return tuple(self._row(key, label, reason, binding) for key, label, reason in
-                 ((KEY, LABEL, REASON), (LEAD_POLICY_KEY, LEAD_POLICY_LABEL, LEAD_POLICY_REASON)))
+    return (self._row(KEY, LABEL, REASON, binding),)
 
   def _setup_status(self):
     cp = self.owner.vehicle_params()
@@ -107,15 +105,15 @@ class HondaXcpRadarFeature:
       return FeatureRow(key, label, xcp_auto_setup.LOCKED_VALUE, capability=binding, vehicle_fingerprint=self.owner.vehicle_fingerprint(),
                         available=self.owner.authority("preferences"), reason=xcp_auto_setup.locked_message(self.directory))
     raw, readable = read_saved(self.owner.params, key, 8)
-    valid = readable and raw in (None, b"0", b"1")
+    valid = readable and raw in (None, b"0", b"1")  # no saved file = the default, On
     return (
       FeatureRow(
         key,
         label,
-        ("On" if raw == b"1" else "Off") if valid else "Invalid saved choice",
+        ("Off" if raw == b"0" else "On") if valid else "Invalid saved choice",
         source=raw,
         choices=("Off", "On") if valid else (),
-        default_value="Off",
+        default_value="On",
         capability=binding,
         vehicle_fingerprint=self.owner.vehicle_fingerprint(),
         available=valid and self.owner.authority("preferences"),
@@ -126,7 +124,7 @@ class HondaXcpRadarFeature:
   def apply(self, request):
     if (
       not self._features_unlocked()
-      or request.key not in (KEY, LEAD_POLICY_KEY)
+      or request.key != KEY
       or request.value not in ("Off", "On")
       or request.expected not in (None, b"0", b"1")
       or request.dependencies
@@ -152,5 +150,5 @@ class HondaXcpRadarFeature:
       expected=request.expected,
       raw=b"1" if request.value == "On" else b"0",
       authorized=authorized,
-      temp_prefix=".honda-xcp-radar-" if request.key == KEY else ".honda-xcp-lead-",
+      temp_prefix=".honda-xcp-radar-",
     ).verified

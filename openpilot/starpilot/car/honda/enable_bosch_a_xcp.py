@@ -4,7 +4,7 @@
 Run directly on a Comma 3X / Comma 4 over SSH after stopping openpilot/pandad. Recommended (one command):
   tmux kill-server && sleep 2
   python3 enable_bosch_a_xcp.py --auto --parked
---auto unlocks XCP, then either turns XCP Radar Assist + XCP Lead Policy on (radar FW already mapped) or runs
+--auto unlocks XCP, then either turns XCP Radar Assist on (radar FW already mapped) or runs
 the flash survey and tells you which JSON to send to the devs (FW not mapped yet).
 
 Advanced / manual steps:
@@ -852,7 +852,7 @@ def _load_backup_file(path: Path) -> tuple[bytes, str]:
   return raw, str(data.get("radar_fw") or "")
 
 
-AUTO_TOGGLE_KEYS = ("AlphaHondaXcpRadarAssist", "HondaXcpLeadPolicy")
+AUTO_TOGGLE_KEYS = ("AlphaHondaXcpRadarAssist",)  # one combined toggle; HondaXcpLeadPolicy is deprecated and no longer written
 
 
 def _radar_fw_supported(radar_fw: str) -> bool:
@@ -910,7 +910,7 @@ def _write_auto_state(backup_dir: Path, radar_fw: str, survey: str) -> None:
 EXPLAINER = """\
 Honda Bosch-A XCP setup tool. What this does:
   --auto --parked   (recommended) saves a backup of the radar's setting DID 0xFD07, flips the single XCP-enable byte,
-                    then turns XCP Radar Assist + Lead Policy on if your radar firmware is already mapped, or captures a
+                    then turns XCP Radar Assist on if your radar firmware is already mapped, or captures a
                     flash survey for the devs if it is not.
   Needs: car parked, ignition ON (accessory mode or engine running), openpilot/pandad stopped (run `tmux kill-server && sleep 2` first).
   Easier: press "Set up XCP automatically" in Galaxy (Drive Mode = Offroad); it does all of this for you.
@@ -959,7 +959,7 @@ def _auto_derive_layout(survey_res: dict, *, radar_fw: str, xcp, backup_dir: Pat
     return
   _auto_enable_toggles(params)
   auto_info["toggles"] = list(AUTO_TOGGLE_KEYS)
-  print("Derived layout passed the parked check. It now runs read-only on your drives; XCP Radar Assist and Lead Policy "
+  print("Derived layout passed the parked check. It now runs read-only on your drives; XCP Radar Assist will "
         + "unlock after it is verified (about 10 minutes of lead tracking over 2 drives). Restart openpilot / reboot.")
 
 
@@ -977,7 +977,7 @@ def _auto_finish(result: dict, *, radar_fw: str, xcp, backup_dir: Path, args) ->
       return
     _auto_enable_toggles(params)
     auto_info["toggles"] = list(AUTO_TOGGLE_KEYS)
-    print(f"FW {radar_fw} supported: XCP unlocked, XCP Radar Assist ON, XCP Lead Policy ON. Restart openpilot / reboot.")
+    print(f"FW {radar_fw} supported: XCP unlocked, XCP Radar Assist ON. Restart openpilot / reboot.")
     return
 
   result["auto"] = {"supported": False}
@@ -1009,7 +1009,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   mode.add_argument("--disable", action="store_true", help="Backup DID 0xFD07 and set XCP enable byte = 0x00 (requires --parked)")
   mode.add_argument("--restore", type=Path, help="Restore exact DID 0xFD07 bytes from backup JSON (requires --parked)")
   mode.add_argument("--auto", action="store_true",
-                    help="RECOMMENDED (requires --parked): unlock XCP, then turn XCP Radar Assist + Lead Policy on if the FW is mapped, else survey")
+                    help="RECOMMENDED (requires --parked): unlock XCP, then turn XCP Radar Assist on if the FW is mapped, else survey")
   mode.add_argument("--survey-only", action="store_true", help="Run read-only XCP flash survey without touching DID 0xFD07")
 
   p.add_argument("--parked", action="store_true", help="Confirm vehicle is parked cleanly before any write")

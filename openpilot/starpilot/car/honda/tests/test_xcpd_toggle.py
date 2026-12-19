@@ -8,7 +8,6 @@ from opendbc.car import gen_empty_fingerprint
 from opendbc.car.honda.interface import CarInterface as HondaInterface
 from opendbc.car.honda.values import CAR as HondaCAR, HondaFlags
 from openpilot.common.params import Params
-from openpilot.starpilot.car.honda.xcp_radar_assist import LEAD_POLICY_KEY
 from openpilot.starpilot.car.honda.xcpd_toggle import DEPRECATED_DAEMON_KEY, KEY, LABEL, capability, enabled
 from openpilot.starpilot.galaxy.settings import AuthorityContext, SettingsGateway
 from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
@@ -46,10 +45,10 @@ def test_rows_and_apply(tmp_path):
   cp = _civic_cp()
   owner = _owner(params, cp)
   feature = HondaXcpDaemonFeature(owner, galaxy=lambda: True)
-  row, lead_row, setup_row = feature.rows()  # XCP Radar Assist, XCP Lead Policy, then the one-shot setup button
+  assert len(feature.rows()) == 2  # the one-shot setup button and the one combined toggle; no separate Lead Policy row
+  setup_row, row = feature.rows()
   assert setup_row.label == "Set up XCP automatically"
-  assert lead_row.key == LEAD_POLICY_KEY and lead_row.value == "Off" and lead_row.choices == ("Off", "On")
-  assert row.key == KEY and row.label == LABEL and row.value == "Off" and row.default_value == "Off"
+  assert row.key == KEY and row.label == LABEL and row.value == "On" and row.default_value == "On"
   assert row.choices == ("Off", "On") and row.available
 
   def request(value, **kw):
@@ -87,14 +86,14 @@ def test_galaxy_integration(tmp_path):
     for page_name in ("vehicle", "profiles"):
       page = gateway.page(page_name, "sess", b"gen")
       row = next(r for r in page["rows"] if r["label"] == LABEL)
-      assert row["value"] == "Off" and row["choices"] == ["Off", "On"] and row["available"] is True
+      assert row["value"] == "On" and row["choices"] == ["Off", "On"] and row["available"] is True
     page = gateway.page("vehicle", "sess", b"gen")
     idx = next(i for i, r in enumerate(page["rows"]) if r["label"] == LABEL)
     intent = gateway.preview(page["view"], idx, 1, "sess", b"gen")
-    assert intent["proposed"] == "On"
+    assert intent["proposed"] == "Off"  # default on, so the next step is Off
     assert "Applies on the next drive" in intent["question"]
     assert gateway.confirm(intent["intent"], "sess", b"gen")
-    assert params.get_bool(KEY) is True
+    assert params.get_bool(KEY) is False
   finally:
     gateway.close()
   non_galaxy = _owner(params, cp, galaxy=False)

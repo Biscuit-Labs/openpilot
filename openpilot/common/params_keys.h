@@ -52,9 +52,9 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"VoltOnePedalMode", {PERSISTENT, BOOL, "0"}},
     {"RadarRecoveryAlert", {PERSISTENT, BOOL, "0"}},
     {"HondaBoschARadar", {PERSISTENT, BOOL, "1"}},
-    {"AlphaHondaXcpRadarAssist", {PERSISTENT, BOOL, "0"}},  // Honda Bosch-A XCP radar assist
+    {"AlphaHondaXcpRadarAssist", {PERSISTENT, BOOL, "1"}},  // Honda Bosch-A XCP radar assist + lead policy; default on, inert until XCP unlock
     {"AlphaHondaXcpDaemon", {PERSISTENT, BOOL, "0"}},  // Honda Bosch-A XCP Array B radar logger daemon (xcpd)
-    {"HondaXcpLeadPolicy", {PERSISTENT, BOOL, "0"}},  // Honda Bosch-A XCP Lead Policy (Alpha), read file-level by radard at start
+    {"HondaXcpLeadPolicy", {PERSISTENT, BOOL, "0"}},  // DEPRECATED 2026-12-18: merged into AlphaHondaXcpRadarAssist; kept so old params files load, nothing reads it
     {"HondaCivicCluster", {PERSISTENT, BOOL, "0"}},
     {"HondaGasFactorParams", {PERSISTENT, FLOAT, "1.0"}},
     {"HondaWindFactorParams", {PERSISTENT, FLOAT, "1.0"}},

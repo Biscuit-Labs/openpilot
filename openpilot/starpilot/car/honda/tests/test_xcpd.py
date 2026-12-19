@@ -346,7 +346,7 @@ def test_card_gating_and_params_key_and_process_config(monkeypatch):
 
   with OpenpilotPrefix(), patch.dict(os.environ, {"SIMULATION": "1"}):
     params = Params()
-    assert params.get_bool("AlphaHondaXcpRadarAssist") is False
+    assert params.get_bool("AlphaHondaXcpRadarAssist") is True  # default on (the unlock state file still gates it)
 
     # Construct real Honda Bosch-A CarParams & CarInterface without Panda hardware
     params.put_bool("OpenpilotEnabledToggle", True, block=True)
@@ -355,7 +355,9 @@ def test_card_gating_and_params_key_and_process_config(monkeypatch):
 
     # Manager gating checks
     assert xcpd_enabled(False, params, cp) is False
-    assert xcpd_enabled(True, params, cp) is False
+    params.put_bool("AlphaHondaXcpRadarAssist", False, block=True)
+    assert xcpd_enabled(True, params, cp) is False  # explicitly off
+    assert xcpd_enabled(False, params, cp) is False  # new drive: reset the latch
     params.put_bool("AlphaHondaXcpRadarAssist", True, block=True)
     assert params.get_bool("AlphaHondaXcpRadarAssist") is True
     assert xcpd_enabled(False, params, cp) is False

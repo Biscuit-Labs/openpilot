@@ -323,7 +323,7 @@ def test_feature_gate_candidate_off_verified_on_table_unaffected(tmp_path, monke
     def get_param_path(self, key=""):
       return str(tmp_path / "params" / key)
   (tmp_path / "params").mkdir()
-  (tmp_path / "params" / assist.LEAD_POLICY_KEY).write_bytes(b"1")
+  (tmp_path / "params" / assist.KEY).write_bytes(b"1")
   state = tmp_path / "state"
   state.mkdir()
   xcp_auto_setup.write_state(state, fw=FW, unlocked=True, survey="done")

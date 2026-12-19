@@ -7,10 +7,14 @@ KEY = "AlphaHondaXcpRadarAssist"
 LABEL = "XCP Radar Assist (Bosch-A) (Beta)"
 REASON = (
   "XCP is a diagnostic protocol the Bosch radar unit speaks. Through it we read the radar's own " +
-  "tracking data at 20 Hz: Doppler-measured speed and acceleration of the car ahead. Normally " +
+  "tracking of the car ahead at 20 Hz: its range, closing speed and acceleration. Normally " +
   "openpilot only sees the object list the camera publishes. " +
-  "On: reads XCP in its own process and blends the radar's own speed and acceleration into " +
-  "verified radar tracks. Off: no XCP reads at all. Applies on the next drive."
+  "On: reads XCP in its own process and blends the radar's own range and speed into verified radar tracks. " +
+  "It also applies the lead rules tuned on a 10th-gen Accord. The radar's speed is used only while it is fresh " +
+  "and from a range that matches the camera. A short hold covers a pairing that drops. A dropped in-lane lead " +
+  "is kept for up to 2 s. A lead the model also sees is picked up early. A camera speed that both the model " +
+  "and the radar contradict is voted down. Off: no XCP reads at all. " +
+  "On by default, but it does nothing until XCP is unlocked. Applies on the next drive."
 )
 
 
@@ -46,37 +50,32 @@ def capability(cp, params=None) -> tuple | None:
     return None
 
 
-def enabled(params, cp) -> bool:
-  """Fail-closed runtime gate: True only on a supported non-release vehicle with an exact saved b'1'."""
-  if params is None or capability(cp, params) is None:
-    return False
-  try:
-    raw, readable = read_saved(params, KEY, 8)
-  except (OSError, TypeError, ValueError):
-    return False
-  # Callers (radard, the logger) read this once per session start, so the state-file read here is not in a hot loop.
-  return bool(readable and raw == b"1" and unlock_completed() and fw_verified_for_features())
-
-
-
-# Lead policy (radar.py XCP_LEAD_POLICY: the R1-R6 speed rules, lead tweaks, Bosch hold, early confirm, lead vote). Alpha, on
-# top of the assist above, with its own setting. Read file-level (read_saved, like the other StarPilot rows) so the key needs
-# no native rebuild; it is not in params_keys.h yet. Missing or unreadable = off. radard reads it once at start-up.
-LEAD_POLICY_KEY = "HondaXcpLeadPolicy"
-LEAD_POLICY_LABEL = "XCP Lead Policy (Alpha)"
-LEAD_POLICY_REASON = (
-  "Needs XCP Radar Assist on. Adds the lead rules tuned on a 10th-gen Accord: the radar's speed for a paired lead only while fresh " +
-  "and from a range that matches the camera's, a short hold when the pairing drops, keeping a dropped in-lane lead up to 2 s, an early " +
-  "lead when the model sees it too, and a vote against a camera speed both the model and the radar contradict. Applies on the next drive."
-)
-
-
-def lead_policy_enabled(params) -> bool:
-  """True only when the saved lead-policy setting is exactly b'1'."""
+def _toggle_on(params) -> bool:
+  """Fail-closed: the saved toggle is on (default ON: no saved file = on, exact b'1' = on, anything else = off) AND the
+  XCP auto-unlock completed AND the radar FW is verified. Default on never enables anything on a car that has not unlocked."""
   if params is None:
     return False
   try:
-    raw, readable = read_saved(params, LEAD_POLICY_KEY, 8)
+    raw, readable = read_saved(params, KEY, 8)
   except (OSError, TypeError, ValueError, AttributeError):
     return False
-  return bool(readable and raw == b"1" and unlock_completed() and fw_verified_for_features())
+  # Callers (radard, the logger) read this once per session start, so the state-file read here is not in a hot loop.
+  return bool(readable and raw in (None, b"1") and unlock_completed() and fw_verified_for_features())
+
+
+def enabled(params, cp) -> bool:
+  """Fail-closed runtime gate: a supported non-release vehicle, toggle on (default on) and XCP unlocked and verified."""
+  if params is None or capability(cp, params) is None:
+    return False
+  return _toggle_on(params)
+
+
+# Deprecated 2026-12-18: the former separate "XCP Lead Policy" setting. Its behaviour (radar.py XCP_LEAD_POLICY: the R1-R6 speed
+# rules, lead tweaks, Bosch hold, early confirm, lead vote) now follows the one combined toggle above. The key stays registered
+# in params_keys.h so old params files do not break, but nothing reads or writes it any more.
+LEAD_POLICY_KEY = "HondaXcpLeadPolicy"
+
+
+def lead_policy_enabled(params, cp=None) -> bool:
+  """Lead-policy behaviour follows the combined XCP Radar Assist toggle (same gates as enabled()). Pass cp for the car check."""
+  return enabled(params, cp) if cp is not None else _toggle_on(params)

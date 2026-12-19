@@ -143,7 +143,7 @@ for (const [status, tone] of [["ok", "ok"], ["warning", "warning"], ["failed", "
   idle.app.unmount()
 }
 
-{ // CSS: long lines wrap inside the box, and the warning tone has a colour
+{ // CSS: long lines wrap inside the box, and the warning tone has a color
   const { readFileSync } = await import("node:fs")
   const css = readFileSync(new URL("../web/css/settings.css", import.meta.url), "utf8")
   const terminal = css.match(/\.gx-terminal \{[^}]*\}/s)[0]

@@ -765,9 +765,8 @@ def test_only_the_active_action_row_gets_progress_log_and_headline(tmp_path, mon
   assert setup.progress is None
 
 
+@pytest.mark.skipif(find_spec("raylib_nb") is None, reason="galaxy.settings imports the device UI stack")
 def test_projection_serialises_log_and_headline_when_the_ui_stack_is_available(tmp_path, monkeypatch):
-  if find_spec("raylib_nb") is None:
-    pytest.skip("galaxy.settings imports the device UI stack")
   from openpilot.starpilot.galaxy.settings import _projection
   feature, _ = _feature(tmp_path, monkeypatch)
   files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")

@@ -161,7 +161,7 @@ def _active_result(directory: Path, action: Actions, result: dict | None = None)
 
 def running_progress(directory: Path = DIR, now=_now, action: Actions = None, result: dict | None = None) -> tuple[int, int, str] | None:
   """(step, steps, label) of the run in progress, or None when nothing runs, it has not reported a step yet, or it is
-  another action's run (action given: "setup" or "lock"; None keeps the old any-action behaviour)."""
+  another action's run (action given: "setup" or "lock"; None keeps the old any-action behavior)."""
   result = read_result(directory) if result is None else result
   if not running(directory, now, result) or not result:
     return None

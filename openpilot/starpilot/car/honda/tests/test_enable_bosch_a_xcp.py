@@ -601,3 +601,20 @@ def test_enable_on_already_unlocked_radar_writes_preexisting_not_factory(tmp_pat
   assert res["backup_is_factory"] is False
   assert Path(res["factory_backup_path"]).name.endswith("_fd07_preexisting_unlocked.json")
   assert not list(tmp_path.glob("*factory_original*"))
+
+
+def test_disable_prints_marker_only_when_xcp_still_answers(tmp_path, monkeypatch, capsys):
+  unlocked = bytearray.fromhex("010d271821" + "00" * 43)
+  unlocked[7] = 1
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=bytes(unlocked), tuple_len=4)
+  _run(radar, ["--disable", "--parked", "--backup-dir", str(tmp_path)])
+  assert tool.XCP_STILL_ANSWERS not in capsys.readouterr().out  # clean disable: no marker
+
+  unlocked_again = bytearray(radar.fd07)
+  unlocked_again[7] = 1
+  radar2 = _FakeRadar(fw="36802-TBA-A150", fd07=bytes(unlocked_again), tuple_len=4)
+  monkeypatch.setattr(radar2, "_handle_xcp_frame",
+                      lambda pkt: radar2._enqueue(tool.XCP_RX, b"\xff\x05\x01\x08\x00\x08\x01\x01") if pkt[0] == 0xFF else None)
+  res = _run(radar2, ["--disable", "--parked", "--backup-dir", str(tmp_path)])
+  assert radar2.fd07[7] == 0 and res["xcp_post_connect"] is not None
+  assert tool.XCP_STILL_ANSWERS in capsys.readouterr().out

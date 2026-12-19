@@ -46,6 +46,7 @@ SAFETY_ALLOUTPUT = 17
 FLASH_APP_LO = 0x00030000
 FLASH_APP_HI = 0x00180000
 BANNER_LEN = 64
+XCP_STILL_ANSWERS = "XCP_STILL_ANSWERS"  # printed after --disable/--restore if XCP still replies; same string as xcp_auto_setup.py
 PAGE_SIZE = 4096
 
 # Survey reads are a long back-to-back burst of ~586 7-byte SHORT_UPLOADs per 4 KB
@@ -1225,6 +1226,8 @@ def run(
       post_conn = xcp.connect(timeout=0.3)
       result["xcp_post_connect"] = post_conn.hex() if post_conn else None
       print(f"XCP post-disable CONNECT: {post_conn.hex() if post_conn else 'NO REPLY (disabled cleanly)'}")
+      if post_conn:
+        print(XCP_STILL_ANSWERS)  # the manager one-shot shows a "turn the car fully off and on" headline for this
       return result
 
     # 5. Verify live XCP session + read-only 64B banner SHORT_UPLOAD

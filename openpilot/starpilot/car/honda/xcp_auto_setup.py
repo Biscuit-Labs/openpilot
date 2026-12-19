@@ -22,6 +22,10 @@ KEY = "xcp_auto_setup"
 LABEL = "Set up XCP automatically"
 LOCK_KEY = "xcp_auto_lock"
 LOCK_LABEL = "Lock XCP (back to stock)"
+RUN_TIMEOUT_S = 180  # hard timeout of the child script (the manager one-shot uses this)
+RUNNING_STALE_S = RUN_TIMEOUT_S + 30  # a "running" result older than this is a crashed manager, not a live run
+XCP_STILL_ANSWERS = "XCP_STILL_ANSWERS"  # line enable_bosch_a_xcp.py prints when XCP still replies after a disable
+RUNNING_VALUE = "Running"
 
 
 def _now() -> float:
@@ -80,6 +84,15 @@ def read_result(directory: Path = DIR) -> dict | None:
 
 def write_result(directory: Path, doc: dict) -> None:
   _atomic_write(directory / RESULT_NAME, doc)
+
+
+def running(directory: Path = DIR, now=_now) -> bool:
+  """True while the last result says a run is in progress and it is younger than RUNNING_STALE_S."""
+  result = read_result(directory)
+  if not result or result.get("status") != "running":
+    return False
+  started = result.get("started_at")
+  return isinstance(started, (int, float)) and 0 <= now() - started < RUNNING_STALE_S
 
 
 def read_state(directory: Path = DIR) -> dict | None:
@@ -160,6 +173,8 @@ def button_status(radar_fw: str | None, capable: bool, directory: Path = DIR) ->
   last = ""
   if result:
     last = f" Last run: {result.get('status', 'unknown')}" + (f" - {result['headline']}" if result.get("headline") else "") + "."
+  if running(directory):
+    return False, RUNNING_VALUE, "Running. Keep the car parked with ignition on; this takes up to 3 minutes."
   if pending(directory):
     return False, "Requested", "Waiting for the manager to start it. Keep the car parked with ignition on."
   if not capable:
@@ -176,6 +191,8 @@ def lock_button_status(capable: bool, directory: Path | None = None) -> tuple[bo
   directory = DIR if directory is None else directory
   if not capable or not unlock_completed(directory):
     return None
+  if running(directory):
+    return False, RUNNING_VALUE, "Running. Keep the car parked with ignition on; this takes under a minute."
   if pending(directory):
     return False, "Requested", "Waiting for the manager to start it. Keep the car parked with ignition on."
   return True, "Ready", "Turns the radar's XCP access back off (stock setting) and locks XCP Radar Assist."

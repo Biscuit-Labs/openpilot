@@ -589,9 +589,9 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
   if _xcp_locked(row):
     return xcp_locked_message()
   if key == XCP_AUTO_SETUP_KEY:
-    return ("Set up XCP automatically? This writes one setting in your radar after saving a backup of it. The car must be parked "
-            + "in accessory mode or with the engine on, with Drive Mode set to Offroad. openpilot pauses its car connection for about a "
-            + "minute while it runs. Undo it later with Lock XCP (back to stock).")
+    return ("Set up XCP automatically? This writes one setting in your radar after saving a backup of it. It also turns XCP Radar Assist on. "
+            + "The car must be parked in accessory mode or with the engine on, with Drive Mode set to Offroad. "
+            + "openpilot pauses its car connection for about a minute while it runs. Undo it later with Lock XCP (back to stock).")
   if key == XCP_AUTO_LOCK_KEY:
     return ("Lock XCP back to stock? This writes one setting in your radar (after saving a backup) and locks XCP Radar Assist. "
             + "The car must be parked with ignition on and Drive Mode set to Offroad. openpilot pauses its car connection "

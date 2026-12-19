@@ -2,6 +2,8 @@
 import json
 import pytest
 import subprocess
+import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 from openpilot.starpilot.car.honda import xcp_auto_setup as files
@@ -372,3 +374,92 @@ def test_device_tap_on_locked_row_is_an_info_action_with_no_request():
   assert fs.value_request(state, action) is None
   unlocked = fs.FeatureRow(row.key, row.label, "Off", choices=("Off", "On"), available=True, reason="x")
   assert _nn(fs.FeatureInput.target(1900, top + fs.FEATURE_ROW_HEIGHT // 2, fs.FeatureSettingsState(rows=(unlocked,), title="Vehicle"))).kind == "change"
+
+
+# ---- running state, discarded presses, XCP still answering, retry wording -----------------------------------------
+
+def test_second_and_lock_requests_during_a_run_are_discarded(tmp_path):
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  files.write_request(tmp_path)
+  started, release, calls = threading.Event(), threading.Event(), []
+
+  def run(cmd, **kw):
+    calls.append(cmd)
+    started.set()
+    assert release.wait(10)
+    return SimpleNamespace(returncode=0, stdout="FW x supported: XCP unlocked\n", stderr="")
+
+  o = XcpAutoSetup(tmp_path, run=run, sleep=lambda s: None, threaded=True)
+  o.step(False, lambda: False)
+  assert started.wait(10)
+  assert _nn(files.read_result(tmp_path))["status"] == "running"
+  files.write_request(tmp_path)
+  files.write_lock_request(tmp_path)
+  o.step(False, lambda: False)
+  assert not files.pending(tmp_path)  # deleted, not left queued
+  release.set()
+  for _ in range(1000):
+    if not o._busy:
+      break
+    threading.Event().wait(0.01)
+  assert not o._busy and not o.held.is_set()
+  o.step(False, lambda: False)  # nothing queued behind the run
+  assert len(calls) == 1 and calls[0][-2:] == ["--auto", "--parked"]
+  assert _nn(files.read_result(tmp_path))["status"] == "ok"
+
+
+def test_buttons_disabled_while_running(tmp_path):
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  files.write_result(tmp_path, {"status": "running", "action": "setup", "started_at": files._now() - 5})
+  assert files.button_status("36802-NEW-0000", True, tmp_path)[:2] == (False, "Running")
+  assert _nn(files.lock_button_status(True, tmp_path))[:2] == (False, "Running")
+  seen = {}
+
+  def run(cmd, **kw):
+    seen["setup"] = files.button_status("36802-NEW-0000", True, tmp_path)
+    seen["lock"] = files.lock_button_status(True, tmp_path)
+    return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+
+  o, alive = _oneshot(tmp_path, run)
+  files.write_lock_request(tmp_path)
+  o.step(False, alive)  # real run: the row must say Running from inside the child
+  assert seen["setup"][:2] == (False, "Running") and seen["lock"][:2] == (False, "Running")
+  assert files.running(tmp_path) is False  # finished result replaced it
+
+
+def test_stale_running_result_does_not_block(tmp_path):
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  files.write_result(tmp_path, {"status": "running", "action": "setup", "started_at": files._now() - files.RUNNING_STALE_S - 5})
+  assert files.running(tmp_path) is False
+  assert files.button_status("36802-NEW-0000", True, tmp_path)[0] is True
+  assert _nn(files.lock_button_status(True, tmp_path))[:2] == (True, "Ready")
+  files.write_result(tmp_path, {"status": "running"})  # no timestamp: not trusted either
+  assert files.running(tmp_path) is False
+
+
+def test_oneshot_timeout_matches_staleness_limit():
+  assert files.RUNNING_STALE_S > XcpAutoSetup(Path("/nonexistent")).timeout
+
+
+def test_lock_with_xcp_still_answering_gets_turn_car_off_headline(tmp_path):
+  from openpilot.starpilot.car.honda import enable_bosch_a_xcp as script
+
+  assert script.XCP_STILL_ANSWERS == files.XCP_STILL_ANSWERS
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  out = f"Wrote DID 0xFD07[3] = 0x00 (ACK + readback verified)\nXCP post-disable CONNECT: ff0001080000\n{files.XCP_STILL_ANSWERS}\n"
+  o, alive = _oneshot(tmp_path, _done(out=out))
+  files.write_lock_request(tmp_path)
+  o.step(False, alive)
+  res = _nn(files.read_result(tmp_path))
+  assert res["status"] == "ok" and res["headline"] == "Locked, but the radar still answers XCP. Turn the car fully off and on."
+  assert files.unlock_completed(tmp_path) is False  # the FD07 write was verified
+
+
+def test_setup_failed_or_timeout_says_retry_is_safe(tmp_path):
+  for run in (_done(1, "", "ERROR: XCP CONNECT failed\n"), lambda cmd, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, 1))):
+    files.write_request(tmp_path)
+    o, alive = _oneshot(tmp_path, run)
+    o.step(False, alive)
+    res = _nn(files.read_result(tmp_path))
+    assert res["status"] in ("failed", "timeout")
+    assert "may already be changed" in res["headline"] and "Set up again is safe" in res["headline"] and "--disable" in res["headline"]

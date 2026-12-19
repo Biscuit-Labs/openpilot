@@ -36,6 +36,8 @@ from openpilot.starpilot.ui.feature_settings_state import (
   FeatureRow, FeatureSettingsRequest, SettingLevel, setting_levels, FEATURE_CONFIRM_ACTIONS, is_heading, is_long_confirm_action, row_change, row_default,
 )
 from openpilot.starpilot.saved_source import read_saved
+from openpilot.starpilot.car.honda.xcp_auto_setup import KEY as XCP_AUTO_SETUP_KEY, LOCK_KEY as XCP_AUTO_LOCK_KEY, LOCKED_VALUE
+from openpilot.starpilot.car.honda.xcp_auto_setup import locked_message as xcp_locked_message
 from openpilot.starpilot.galaxy.device_settings import CALIBRATION_RESET, DRIVER_MONITORING_RESET, KEY as VOACC_KEY, HOLD_KEY, DeviceSettingsOwner
 from openpilot.starpilot.speed_limits.vision_gate import diagnostic_choice_enabled
 from openpilot.starpilot.parked_evidence import ParkedEvidence, RESUME_SKEW_NS, fresh_offroad, host_parked
@@ -53,7 +55,7 @@ PAGES = frozenset(("hub", "developer", "localization", "starport_options", "vehi
                    "conditional", "conditional/cem", "night_star",
                    *(f"{name}/{category}" for name in ("traffic", "aggressive", "standard", "relaxed")
                      for category in ("acceleration", "braking", "following"))))
-CONFIRM_ACTIONS = (FEATURE_CONFIRM_ACTIONS - {SETUP_ACTION}) | {DRIVER_MONITORING_RESET, CALIBRATION_RESET}
+CONFIRM_ACTIONS = (FEATURE_CONFIRM_ACTIONS - {SETUP_ACTION}) | {DRIVER_MONITORING_RESET, CALIBRATION_RESET, XCP_AUTO_SETUP_KEY, XCP_AUTO_LOCK_KEY}
 MAX_VIEWS = 64
 MAX_INTENTS = 64
 TTL = 60.0
@@ -564,8 +566,16 @@ def _projection(row: FeatureRow, default_level: SettingLevel = SettingLevel.SIMP
           **({"learningEligible": row.learning_eligible} if row.learning_eligible is not None else {}),
           "heading": is_heading(row.key), "collapsed": bool(row.collapsed),
           **({"status": True} if row.status else {}),
+          **({"progress": {"step": row.progress[0], "steps": row.progress[1], "label": row.progress[2]}} if row.progress else {}),
+          **({"log": list(row.log)} if row.log else {}),
+          **({"headline": row.headline[1], "headlineStatus": row.headline[0]} if row.headline else {}),
           **({"links": [{"label": label, "url": url} for label, url in row.links if url.startswith("https://")]} if row.links else {}),
           **({"previewSound": row.key} if row.key in SOUND_SPECS else {})}
+
+
+def _xcp_locked(row: FeatureRow) -> bool:
+  """XCP Radar Assist before the automatic unlock: shown as a Locked action whose confirm dialog explains why."""
+  return row.key == "AlphaHondaXcpRadarAssist" and row.value == LOCKED_VALUE
 
 
 def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
@@ -579,12 +589,19 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
     return f"Set lane centering strength to {level:.2f}? 5 is normal."
   if key == "UseStarPilotLongitudinalPlanner":
     return f"Select {request.value} for {row.label.lower()}? The selected planner starts with the next driving process."
+  if _xcp_locked(row):
+    return xcp_locked_message()
+  if key == XCP_AUTO_SETUP_KEY:
+    return ("Set up XCP automatically? This writes one setting in your radar after saving a backup of it. It also turns XCP Radar Assist on. "
+            + "The car must be parked in accessory mode or with the engine on, with Drive Mode set to Offroad. "
+            + "openpilot pauses its car connection for about a minute while it runs. Undo it later with Lock XCP (back to stock).")
+  if key == XCP_AUTO_LOCK_KEY:
+    return ("Lock XCP back to stock? This writes one setting in your radar (after saving a backup) and locks XCP Radar Assist. "
+            + "The car must be parked with ignition on and Drive Mode set to Offroad. openpilot pauses its car connection "
+            + "while it runs, under a minute.")
   if key == "AlphaHondaXcpRadarAssist":
-    return (f"Turn {request.value} XCP Radar Assist (Beta)? On reads the radar's extra XCP data and blends it into radar tracks; "
-            + "Off = no XCP reads. Applies on the next drive.")
-  if key == "HondaXcpLeadPolicy":
-    return (f"Turn {request.value} XCP Lead Policy (Alpha)? Adds the Accord-tuned lead rules on top of XCP Radar Assist "
-            + "(needs it on). Applies on the next drive.")
+    return (f"Turn {request.value} XCP Radar Assist (Beta)? On reads the radar's extra XCP data, blends it into radar tracks and "
+            + "applies the Accord-tuned lead rules; Off = no XCP reads. Applies on the next drive.")
   if key in ("CustomCruise", "CustomCruiseLong"):
     if row.capability and row.capability[0] == "toyota":
       return f"Save {row.label.lower()} as {request.value}? Toyota cruise preferences refresh while this compatible drive is active."
@@ -1063,7 +1080,7 @@ class SettingsGateway:
     if draft is not None and not ((view.page == "vasm" and row.key == VASM_ANNOTATION) or
                                  (view.page == "pip" and row.key == PIP_EDITOR)):
       raise SettingsChanged("Unexpected camera region draft")
-    special = (row.key in CONFIRM_ACTIONS or is_long_confirm_action(row.key) or
+    special = (row.key in CONFIRM_ACTIONS or _xcp_locked(row) or is_long_confirm_action(row.key) or
                row.key in (PIP_RESET, PIP_EDITOR, SENTRY_RESET, VASM_RESET, VASM_ANNOTATION) or row.key.startswith(PIP_FORMAT_PREFIX))
     if reset_default:
       if direction != 0 or value is not None or draft is not None:

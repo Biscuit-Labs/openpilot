@@ -1235,6 +1235,9 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
           self._confirm_lane_change(request)
         else:
           self.feature_request(request)
+    elif action.kind == "locked" and action.row is not None and action.row in state.rows:
+      from openpilot.system.ui.widgets.confirm_dialog import alert_dialog
+      gui_app.push_widget(alert_dialog(action.row.reason))  # info only, no request, no param write
     elif action.kind == "reset" and action.row is not None and action.row in state.rows:
       self._confirm_feature_reset(action.row)
     self._snapshot_cache = None

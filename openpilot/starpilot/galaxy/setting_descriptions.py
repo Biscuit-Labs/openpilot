@@ -35,15 +35,22 @@ DESCRIPTIONS = {
   'lane_change:automatic_turn_initiation': 'Allows the model to anticipate a signaled intersection turn.',
   'AlphaLongitudinalEnabled': ('Let StarPilot control acceleration and braking instead of factory ACC. ' +
                               'Takes effect next drive. May disable factory Automatic Emergency Braking.'),
-  'HondaXcpLeadPolicy': ('Adds lead rules tuned on a 10th-gen Accord on top of XCP Radar Assist, which must be on: the radar speed ' +
-                         'only while fresh and from a range that matches the camera, a short hold when the pairing drops, keeping a dropped in-lane lead ' +
-                         'up to 2 s, an early lead the model also sees, and a vote against a contradicted camera speed.'),
+  'xcp_auto_setup': ("Unlocks your Bosch radar's XCP access (backs up the setting first) and turns on XCP Radar Assist, " +
+                     'which reads the radar\'s own tracking for steadier lead distance and speed. It unlocks here once it succeeds. ' +
+                     'Park with the ignition on and Drive Mode set to Offroad. Takes up to 3 minutes; openpilot pauses while it runs. ' +
+                     'If your radar firmware is not mapped yet it captures a survey file for the devs instead. Grey once done.'),
+  'xcp_auto_lock': ("Turns the radar's XCP access back off (stock setting) and locks XCP Radar Assist. " +
+                    'Park with the ignition on and Drive Mode set to Offroad; takes under a minute.'),
   'AlphaHondaXcpRadarAssist': (
     "XCP is a diagnostic protocol the Bosch radar unit speaks. Through it we read the radar's own " +
-    "tracking data at 20 Hz: Doppler-measured speed and acceleration of the car ahead. Normally " +
+    "tracking of the car ahead at 20 Hz: its range, closing speed and acceleration. Normally " +
     "openpilot only sees the object list the camera publishes. " +
-    "On: reads XCP in its own process and blends the radar's own speed and acceleration into " +
-    "verified radar tracks. Off: no XCP reads at all."),
+    "On: reads XCP in its own process and blends the radar's own range and speed into verified radar tracks. " +
+    "It also applies the lead rules tuned on a 10th-gen Accord. The radar's speed is used only while it is fresh " +
+    "and from a range that matches the camera. A short hold covers a pairing that drops. A dropped in-lane lead " +
+    "is kept for up to 2 s. A lead the model also sees is picked up early. A camera speed that both the model " +
+    "and the radar contradict is voted down. Off: no XCP reads at all. " +
+    "On by default, but it does nothing until XCP is unlocked."),
   'lane_change:enabled': 'Enables lane-change assistance after you signal. With Automatic Lane Changes off, give the wheel a nudge to begin.',
   'lane_change:pace': 'Sets how quickly steering moves into the adjacent lane. Higher values change lanes more quickly; lower values make steering gentler.',
   'lane_change:speed': ('Sets the lowest speed at which lane-change assistance can begin. ' +
@@ -311,7 +318,6 @@ WHEEL_ACTIONS = {
 # These are initialization explanations, not a second defaults table.
 INITIALIZATION = {
   'AlphaHondaXcpRadarAssist': 'Applies on the next drive: the reader and radard read this setting once when the car starts.',
-  'HondaXcpLeadPolicy': 'Applies on the next drive: radard reads this setting once when the car starts.',
   'VolkswagenMuteClusterTakeover': 'Applies after the next startup.',
   'StarPortAllowHevc': 'Applies from the next StarPort connection.',
   'StarPortKeyframeTest': 'Applies from the next StarPort connection.',

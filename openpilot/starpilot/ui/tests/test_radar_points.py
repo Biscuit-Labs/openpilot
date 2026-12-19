@@ -476,7 +476,7 @@ def test_radar_points_reads_xcp_radar_capnp_from_sm_extrapolates_fuses_and_expir
   expected_ui = XcpRadarLogger._ui_points(mono0, 15.0, targets)
   msg = XcpRadarLogger._build_xcp_radar_msg({
     "mono_ns": mono0, "v_ego": 15.0, "targets": targets, "op_tracks": [],
-    "consecutive_f4_timeouts": 0, "f4_timeouts": 0, "wayb_timeouts": 0,
+    "consecutive_f4_timeouts": 0, "f4_timeouts": 0,
     "handshake_timeouts": 0, "drain_discards": 0,
   })
 

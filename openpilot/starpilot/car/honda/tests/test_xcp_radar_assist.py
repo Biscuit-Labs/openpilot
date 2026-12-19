@@ -12,6 +12,7 @@ from opendbc.car.honda.interface import CarInterface as HondaInterface
 from opendbc.car.honda.values import CAR as HondaCAR, HondaFlags
 from openpilot.common.params import Params
 from openpilot.starpilot.car.honda.radar import BoschALeadPolicy
+from openpilot.starpilot.car.honda.tests.conftest import cp_with_radar_fw
 from openpilot.starpilot.car.honda.xcp_radar_assist import KEY, LABEL, capability, enabled
 from openpilot.starpilot.car.honda.xcp_radar_logger import XcpRadarLogger
 from openpilot.starpilot.galaxy.settings import AuthorityContext, SettingsGateway
@@ -29,14 +30,14 @@ class _DummyKalman:
 
 
 def _civic_cp(*, radar_unavailable: bool = False):
-  return HondaInterface.get_params(
+  return cp_with_radar_fw(HondaInterface.get_params(  # radar FW = the one in the conftest unlock state, which enabled() must match
     HondaCAR.HONDA_CIVIC_BOSCH,
     gen_empty_fingerprint(),
     [],
     True,
     False,
     radar_unavailable,
-  )
+  ))
 
 
 def _dummy_radar():
@@ -74,8 +75,12 @@ def _make_point(track_id: int = 22, d_rel: float = 28.0, y_rel: float = 0.2, v_r
 def test_alpha_toggle_gate_and_galaxy_integration(tmp_path):
   params = Params(str(tmp_path))
   cp = _civic_cp()
-  assert not enabled(params, cp)
+  assert enabled(params, cp)  # default on; the autouse conftest fixture provides the completed-unlock state that still gates it
   assert capability(cp, params) is not None
+  params.put_bool(KEY, False, block=True)
+  assert not enabled(params, cp)
+  params.put_bool(KEY, True, block=True)
+  assert enabled(params, cp)
 
   # Unsupported variants must remain hidden/disabled.
   radarless = _civic_cp(radar_unavailable=True)
@@ -92,7 +97,7 @@ def test_alpha_toggle_gate_and_galaxy_integration(tmp_path):
   )
   assert capability(other, params) is None
 
-  # Galaxy gateway surfaces Alpha row on both Vehicle Settings and Long Planner (profiles), default Off.
+  # Galaxy gateway surfaces Alpha row on both Vehicle Settings and Long Planner (profiles), default On.
   ctx_holder = SimpleNamespace(cp=cp, raw=cp.to_bytes(), parked=True, saved=False)
   ctx_src = Mock(sample=lambda: AuthorityContext(
     ctx_holder.parked, ctx_holder.cp, ctx_holder.raw, editing_saved_vehicle=ctx_holder.saved
@@ -102,7 +107,7 @@ def test_alpha_toggle_gate_and_galaxy_integration(tmp_path):
     for page_name in ("vehicle", "profiles"):
       page = gateway.page(page_name, "sess", b"gen")
       row = next(r for r in page["rows"] if r["label"] == LABEL)
-      assert row["value"] == "Off" and row["defaultValue"] == "Off"
+      assert row["value"] == "On" and row["defaultValue"] == "On"
       assert row["choices"] == ["Off", "On"]
       assert row["available"] is True
 
@@ -110,8 +115,14 @@ def test_alpha_toggle_gate_and_galaxy_integration(tmp_path):
     page = gateway.page("vehicle", "sess", b"gen")
     idx = next(i for i, r in enumerate(page["rows"]) if r["label"] == LABEL)
     intent = gateway.preview(page["view"], idx, 1, "sess", b"gen")
-    assert intent["proposed"] == "On"
+    assert intent["proposed"] == "Off"  # default on, so the next step is Off
     assert "reader" not in intent["question"].lower() and "XCP Radar Assist (Beta)" in intent["question"]
+    assert gateway.confirm(intent["intent"], "sess", b"gen")
+    assert enabled(params, cp) is False
+    page = gateway.page("vehicle", "sess", b"gen")
+    idx = next(i for i, r in enumerate(page["rows"]) if r["label"] == LABEL)
+    intent = gateway.preview(page["view"], idx, 1, "sess", b"gen")
+    assert intent["proposed"] == "On"
     assert gateway.confirm(intent["intent"], "sess", b"gen")
     assert enabled(params, cp) is True
 
@@ -852,7 +863,7 @@ def test_policy_reads_xcp_radar_capnp_from_sm_with_boot_clock_and_gates(tmp_path
         _slot_dict(12, v_rel=-6.25, op_id=None),
       ],
       "op_tracks": [],
-      "consecutive_f4_timeouts": 0, "f4_timeouts": 0, "wayb_timeouts": 0,
+      "consecutive_f4_timeouts": 0, "f4_timeouts": 0,
       "handshake_timeouts": 0, "drain_discards": 0,
     },
     boot_offset_ns=boot_offset,

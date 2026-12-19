@@ -1,5 +1,6 @@
 """Galaxy "Set up XCP automatically": request/result/state files, grey-out, and the manager one-shot."""
 import json
+import pytest
 import subprocess
 from types import SimpleNamespace
 

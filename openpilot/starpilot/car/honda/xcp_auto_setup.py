@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,6 +27,38 @@ RUN_TIMEOUT_S = 180  # hard timeout of the child script (the manager one-shot us
 RUNNING_STALE_S = RUN_TIMEOUT_S + 30  # a "running" result older than this is a crashed manager, not a live run
 XCP_STILL_ANSWERS = "XCP_STILL_ANSWERS"  # line enable_bosch_a_xcp.py prints when XCP still replies after a disable
 RUNNING_VALUE = "Running"
+PROGRESS_PREFIX = "XCP_PROGRESS"  # machine line enable_bosch_a_xcp.py prints at each step: "XCP_PROGRESS <n> <N> <label>"
+WRITE_STEP = 5  # first step that writes the radar (FD07); a failure before it changed nothing
+INTERRUPTED_VALUE = "Interrupted"
+INTERRUPTED_HEADLINE = ("Interrupted (the device restarted?). The radar setting may already be changed; press Set up again (safe) "
+                        + "or Lock XCP to go back to stock.")
+HEADLINE_MAX = 700  # failure headlines carry the instruction at the end: do not cut it
+WARNING_MARKERS = ("NOT turned on", "Locked, but the radar still answers XCP")  # ok runs that need attention: warning tone, not green
+
+# Plain words for the radar's negative responses (UDS NRC) and silence; the raw code stays in the log box.
+_LOCKOUT = "The radar is locked out after a failed key; turn the car fully off, wait 10 s, turn ignition on and try again."
+NRC_TEXT = {
+  0x35: "The radar rejected the security key.",
+  0x36: _LOCKOUT,
+  0x37: _LOCKOUT,
+  0x22: "The radar refused (conditions not correct): make sure the car is parked with ignition on.",
+  0x31: "The radar refused the request (out of range); this radar firmware may not be supported.",
+  0x33: "The radar denied security access; turn the car fully off and on, then try again.",
+  0x7F: "The radar does not accept this request in its current session; turn the car fully off and on, then try again.",
+  0x11: "The radar does not support this request.",
+  0x12: "The radar does not support this request.",
+}
+NO_ANSWER_TEXT = "The radar did not answer. Check the car is in accessory mode or engine on, then try again."
+_NRC = re.compile(r"(?i)unexpected response:\s*7f ?[0-9a-f]{2} ?([0-9a-f]{2})")
+_NO_ANSWER = re.compile(r"(?i)NO REPLY|time(?:d )?out|unexpected response:\s*$")
+
+
+def friendly_error(text: str) -> str | None:
+  """Plain-words version of a script error line (negative response code / no answer), or None when there is no known mapping."""
+  nrc = _NRC.search(text)
+  if nrc:
+    return NRC_TEXT.get(int(nrc.group(1), 16))
+  return NO_ANSWER_TEXT if _NO_ANSWER.search(text) else None
 
 
 def _now() -> float:
@@ -47,9 +80,12 @@ def _atomic_write(path: Path, doc: dict) -> None:
     raise
 
 
+MAX_FILE_BYTES = 512 * 1024  # sanity cap; a result with a full 200x200-char log tail is ~45 KB (up to ~270 KB if every char is escaped)
+
+
 def _read(path: Path) -> dict | None:
   try:
-    if path.stat().st_size > 65536:
+    if path.stat().st_size > MAX_FILE_BYTES:
       return None
     doc = json.loads(path.read_text("utf-8"))
   except (OSError, ValueError):
@@ -86,13 +122,101 @@ def write_result(directory: Path, doc: dict) -> None:
   _atomic_write(directory / RESULT_NAME, doc)
 
 
-def running(directory: Path = DIR, now=_now) -> bool:
-  """True while the last result says a run is in progress and it is younger than RUNNING_STALE_S."""
-  result = read_result(directory)
+def running(directory: Path = DIR, now=_now, result: dict | None = None) -> bool:
+  """True while the last result says a run is in progress and it is younger than RUNNING_STALE_S.
+
+  `result` (optional) is an already-read result so one settings refresh reads the file once.
+  """
+  result = read_result(directory) if result is None else result
   if not result or result.get("status") != "running":
     return False
   started = result.get("started_at")
   return isinstance(started, (int, float)) and 0 <= now() - started < RUNNING_STALE_S
+
+
+def parse_progress(line: str) -> tuple[int, int, str] | None:
+  """(step, steps, label) from an XCP_PROGRESS line, or None for any other (or malformed) line."""
+  parts = line.strip().split(None, 3)
+  if len(parts) != 4 or parts[0] != PROGRESS_PREFIX or not parts[1].isdigit() or not parts[2].isdigit():
+    return None
+  step, steps = int(parts[1]), int(parts[2])
+  return (step, steps, parts[3].strip()[:80]) if 1 <= step <= steps <= 99 else None
+
+
+Actions = str | tuple[str, ...] | None  # "setup" / "lock", or both when the Lock row is hidden and the Setup row shows its result
+
+
+def interrupted(directory: Path = DIR, now=_now, result: dict | None = None) -> bool:
+  """A "running" result that is no longer running(): the manager died or restarted mid-run."""
+  result = read_result(directory) if result is None else result
+  return bool(result) and result.get("status") == "running" and not running(directory, now, result)
+
+
+def _active_result(directory: Path, action: Actions, result: dict | None = None) -> dict | None:
+  """The last result, but only when it belongs to `action`. Results without an action belong to no row."""
+  result = read_result(directory) if result is None else result
+  actions = (action,) if isinstance(action, str) else action or ()
+  return result if result and result.get("action") in actions else None
+
+
+def running_progress(directory: Path = DIR, now=_now, action: Actions = None, result: dict | None = None) -> tuple[int, int, str] | None:
+  """(step, steps, label) of the run in progress, or None when nothing runs, it has not reported a step yet, or it is
+  another action's run (action given: "setup" or "lock"; None keeps the old any-action behaviour)."""
+  result = read_result(directory) if result is None else result
+  if not running(directory, now, result) or not result:
+    return None
+  if action is not None and _active_result(directory, action, result) is None:
+    return None
+  step, steps, label = result.get("step"), result.get("steps"), result.get("label")
+  if not (isinstance(step, int) and isinstance(steps, int) and isinstance(label, str) and 1 <= step <= steps):
+    return None
+  return step, steps, label
+
+
+LOG_MAX_LINES = 200  # same limits as the manager one-shot writes; re-applied on read so a hand-edited file cannot flood the page
+LOG_MAX_CHARS = 200
+
+
+def _log_line(line: str) -> str:
+  """Progress marker lines read as a step heading in the terminal box; everything else is shown as written."""
+  progress = parse_progress(line)
+  return (f"── Step {progress[0]}/{progress[1]} · {progress[2]} ──" if progress else line)[:LOG_MAX_CHARS]
+
+
+def log_tail(directory: Path = DIR, action: Actions = None, result: dict | None = None) -> tuple[str, ...]:
+  """Output of the last run of `action` (running or finished, newest last); () for the other action's row or no output."""
+  result = _active_result(directory, action, result)
+  log = result.get("log") if result else None
+  if not isinstance(log, list):
+    return ()
+  return tuple(_log_line(line) for line in log[-LOG_MAX_LINES:] if isinstance(line, str))
+
+
+def finished_headline(directory: Path = DIR, action: Actions = None, result: dict | None = None) -> tuple[str, str]:
+  """(tone/status, headline) of the last finished run of `action`, or ("", "") while running, for the other action, or with no headline.
+
+  A stale "running" result reads as a failed, interrupted run. An ok run that needs attention (radar toggles not turned on,
+  radar still answering XCP after a lock) gets status "warning".
+  """
+  result = read_result(directory) if result is None else result
+  result = _active_result(directory, action, result)
+  if not result:
+    return "", ""
+  if interrupted(directory, result=result):
+    return "failed", INTERRUPTED_HEADLINE
+  status, headline = result.get("status"), result.get("headline")
+  if running(directory, result=result) or status == "running" or not isinstance(status, str) or not isinstance(headline, str):
+    return "", ""
+  if status == "ok" and any(marker in headline for marker in WARNING_MARKERS):
+    status = "warning"
+  return status, headline[:HEADLINE_MAX]
+
+
+def _running_status(progress: tuple[int, int, str] | None, fallback: str) -> tuple[str, str]:
+  if progress is None:
+    return RUNNING_VALUE, fallback
+  step, steps, label = progress
+  return f"{RUNNING_VALUE} {step}/{steps}", f"{label}…"
 
 
 def read_state(directory: Path = DIR) -> dict | None:
@@ -167,14 +291,45 @@ def cp_radar_fw(cp) -> str | None:
   return logger._extract_fwd_radar_fw(cp)
 
 
-def button_status(radar_fw: str | None, capable: bool, directory: Path = DIR) -> tuple[bool, str, str]:
-  """(available, value, reason) for the Galaxy row. Grayed when pending, not capable, or already set up."""
-  result = read_result(directory)
-  last = ""
-  if result:
-    last = f" Last run: {result.get('status', 'unknown')}" + (f" - {result['headline']}" if result.get("headline") else "") + "."
-  if running(directory):
-    return False, RUNNING_VALUE, "Running. Keep the car parked with ignition on; this takes up to 3 minutes."
+def lock_offered(directory: Path | None = None, result: dict | None = None) -> bool:
+  """Whether the Lock row (and a lock request) is allowed.
+
+  True once unlock_completed(), and also after a setup that failed, timed out or was interrupted at step WRITE_STEP or later
+  (FD07 is written at step 5 but the state file only at the end, so the radar may be unlocked while the state says no; an unknown
+  step counts as late). Results written by the one-shot carry "lock_offered" so a refusal or an early failure of a later
+  press does not hide a row that was already offered. unlock_completed() itself is unchanged: it gates the runtime features.
+  """
+  directory = DIR if directory is None else directory
+  if unlock_completed(directory):
+    return True
+  result = read_result(directory) if result is None else result
+  if not result:
+    return False
+  if result.get("lock_offered") is True:
+    return True
+  status = "interrupted" if interrupted(directory, result=result) else result.get("status")
+  if result.get("action") != "setup" or status not in ("failed", "timeout", "interrupted"):
+    return False
+  step = result.get("step")
+  return not isinstance(step, int) or step >= WRITE_STEP
+
+
+def run_view(directory: Path, actions: Actions, result: dict | None) -> dict:
+  """progress / log / headline of the last run of `actions`, for the FeatureRow of that action (empty for the other action's row)."""
+  status, headline = finished_headline(directory, actions, result)
+  return {"progress": running_progress(directory, action=actions, result=result), "log": log_tail(directory, actions, result),
+          "headline": (status, headline) if headline else None}
+
+
+def button_status(radar_fw: str | None, capable: bool, directory: Path = DIR, result: dict | None = None) -> tuple[bool, str, str]:
+  """(available, value, reason) for the Galaxy row. Grayed when running/pending, not capable, or already set up.
+
+  The last run's outcome is not repeated here: Galaxy shows it as the row headline (run_view).
+  """
+  result = read_result(directory) if result is None else result
+  if running(directory, result=result):
+    return (False, *_running_status(running_progress(directory, action="setup", result=result),
+                                    "Running. Keep the car parked with ignition on; this takes up to 3 minutes."))
   if pending(directory):
     return False, "Requested", "Waiting for the manager to start it. Keep the car parked with ignition on."
   if not capable:
@@ -183,16 +338,21 @@ def button_status(radar_fw: str | None, capable: bool, directory: Path = DIR) ->
   if radar_fw and fw_is_mapped(radar_fw) and state.get("unlocked") is True and state.get("fw") == radar_fw:
     return False, "Done", f"Radar firmware {radar_fw} is already supported and XCP is unlocked."
   value = str(result.get("status", "Ready")).capitalize() if result else "Ready"
-  return True, value, "Unlocks XCP and turns on XCP Radar Assist, or captures a survey for a new radar firmware." + last
+  if result and result.get("action") != "lock" and interrupted(directory, result=result):
+    value = INTERRUPTED_VALUE
+  return True, value, "Unlocks XCP and turns on XCP Radar Assist, or captures a survey for a new radar firmware."
 
 
-def lock_button_status(capable: bool, directory: Path | None = None) -> tuple[bool, str, str] | None:
-  """(available, value, reason) for the Lock row, or None (row hidden) unless the automatic unlock completed."""
+def lock_button_status(capable: bool, directory: Path | None = None, result: dict | None = None) -> tuple[bool, str, str] | None:
+  """(available, value, reason) for the Lock row, or None (row hidden) unless lock_offered()."""
   directory = DIR if directory is None else directory
-  if not capable or not unlock_completed(directory):
+  result = read_result(directory) if result is None else result
+  if not capable or not lock_offered(directory, result):
     return None
-  if running(directory):
-    return False, RUNNING_VALUE, "Running. Keep the car parked with ignition on; this takes under a minute."
+  if running(directory, result=result):
+    return (False, *_running_status(running_progress(directory, action="lock", result=result),
+                                    "Running. Keep the car parked with ignition on; this takes under a minute."))
   if pending(directory):
     return False, "Requested", "Waiting for the manager to start it. Keep the car parked with ignition on."
-  return True, "Ready", "Turns the radar's XCP access back off (stock setting) and locks XCP Radar Assist."
+  value = INTERRUPTED_VALUE if result and result.get("action") == "lock" and interrupted(directory, result=result) else "Ready"
+  return True, value, "Turns the radar's XCP access back off (stock setting) and locks XCP Radar Assist."

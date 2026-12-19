@@ -97,6 +97,8 @@ export function sentryMonitorStatus(data, error = "") {
   return { label: "Disarmed", tone: "disarmed", detail: subtitle }
 }
 
+const LIVE_RUN_POLL_MS = 1000
+
 export class SettingsFeed {
   constructor({ publish, unauthorized = () => { }, fetcher = (...args) => fetch(...args),
     later = (fn, ms) => setTimeout(fn, ms), cancelTimer = (id) => clearTimeout(id) }) {
@@ -216,7 +218,12 @@ export class SettingsFeed {
       this.pollTimer = null
       if (this.active && this.generation === generation && !this.pending && !this.request && !this.saving)
         this.load(this.page, { keepData: true, quiet: true })
-    }, this.error ? 3000 : 1500)
+    }, this.error ? 3000 : this.hasLiveRun() ? LIVE_RUN_POLL_MS : 1500)
+  }
+
+  // A row showing a run in progress (progress bar or "Running…") re-polls fast so the step count stays live.
+  hasLiveRun() {
+    return (this.data?.rows || []).some(row => row?.progress || String(row?.value ?? "").startsWith("Running"))
   }
 
   async load(page = this.page, { keepData = page === this.page && this.data !== null, quiet = keepData } = {}) {

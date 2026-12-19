@@ -22,7 +22,9 @@ class HondaXcpRadarFeature:
     if binding is None:
       return ()
     # Vehicle page: the setup button first, the lock button once unlocked, then the one toggle (locked until unlocked).
-    return (self._setup_row(binding), *self._lock_rows(binding), *self._toggle_rows(binding))
+    result = xcp_auto_setup.read_result(self.directory)  # read once per refresh, shared by every helper below
+    lock_rows = self._lock_rows(binding, result)
+    return (self._setup_row(binding, result, lock_shown=bool(lock_rows)), *lock_rows, *self._toggle_rows(binding))
 
   def toggle_rows(self):
     """Just the toggle, for the page where they originally lived (Galaxy driving profiles)."""
@@ -32,17 +34,19 @@ class HondaXcpRadarFeature:
   def _toggle_rows(self, binding):
     return (self._row(KEY, LABEL, REASON, binding),)
 
-  def _setup_status(self):
+  def _setup_status(self, result=None):
     cp = self.owner.vehicle_params()
     try:
       fw = xcp_auto_setup.cp_radar_fw(cp)
     except (AttributeError, TypeError):
       fw = None
     capable = assist_capability(cp, self.owner.params) is not None
-    return xcp_auto_setup.button_status(fw, capable, self.directory)
+    return xcp_auto_setup.button_status(fw, capable, self.directory, result)
 
-  def _setup_row(self, binding):
-    available, value, reason = self._setup_status()
+  def _setup_row(self, binding, result=None, lock_shown=True):
+    available, value, reason = self._setup_status(result)
+    # A successful Lock hides the Lock row; the Setup row then keeps showing the last lock's headline and log.
+    actions = "setup" if lock_shown else ("setup", "lock")
     return FeatureRow(
       xcp_auto_setup.KEY,
       xcp_auto_setup.LABEL,
@@ -51,14 +55,15 @@ class HondaXcpRadarFeature:
       vehicle_fingerprint=self.owner.vehicle_fingerprint(),
       available=available and self.owner.authority("preferences"),
       reason=reason,
+      **xcp_auto_setup.run_view(self.directory, actions, result),
     )
 
-  def _lock_status(self):
+  def _lock_status(self, result=None):
     capable = assist_capability(self.owner.vehicle_params(), self.owner.params) is not None
-    return xcp_auto_setup.lock_button_status(capable, self.directory)
+    return xcp_auto_setup.lock_button_status(capable, self.directory, result)
 
-  def _lock_rows(self, binding):
-    status = self._lock_status()
+  def _lock_rows(self, binding, result=None):
+    status = self._lock_status(result)
     if status is None:
       return ()
     available, value, reason = status
@@ -70,6 +75,7 @@ class HondaXcpRadarFeature:
       vehicle_fingerprint=self.owner.vehicle_fingerprint(),
       available=available and self.owner.authority("preferences"),
       reason=reason,
+      **xcp_auto_setup.run_view(self.directory, "lock", result),
     ),)
 
   def apply_lock(self, request):

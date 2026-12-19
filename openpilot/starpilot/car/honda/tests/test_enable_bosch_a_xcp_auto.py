@@ -134,3 +134,36 @@ def test_incapable_car_unlocks_but_leaves_toggles(env, tmp_path, monkeypatch, ca
   assert radar.fd07[7] == 1 and params.puts == [] and calls["survey"] == 0
   assert res["auto"]["capable"] is False
   assert "NOT turned on: release branch" in capsys.readouterr().out
+
+
+def _progress_lines(out):
+  return [line.split(" ", 3)[1:] for line in out.splitlines() if line.startswith("XCP_PROGRESS ")]
+
+
+def test_auto_prints_progress_lines_in_order(env, tmp_path, capsys):
+  _run(_FakeRadar(fw=SUPPORTED_FW, fd07=FD07), ["--auto", "--parked", "--backup-dir", str(tmp_path)])
+  assert _progress_lines(capsys.readouterr().out) == [
+    ["1", "8", "Checking car is parked"], ["2", "8", "Reading radar firmware"], ["3", "8", "Security access"],
+    ["4", "8", "Saving backup"], ["5", "8", "Writing radar setting"], ["6", "8", "Verifying setting"],
+    ["7", "8", "Checking XCP answers"], ["8", "8", "Turning on XCP Radar Assist"]]
+
+
+def test_auto_unmapped_fw_finishes_with_survey_step(env, tmp_path, capsys):
+  _run(_FakeRadar(fw=UNSUPPORTED_FW, fd07=FD07), ["--auto", "--parked", "--backup-dir", str(tmp_path)])
+  steps = _progress_lines(capsys.readouterr().out)
+  assert [s[0] for s in steps] == [str(n) for n in range(1, 9)] and steps[-1] == ["8", "8", "Capturing radar survey"]
+
+
+def test_disable_prints_progress_lines_in_order(tmp_path, capsys):
+  unlocked = bytearray(FD07)
+  unlocked[7] = 1
+  _run(_FakeRadar(fw=SUPPORTED_FW, fd07=bytes(unlocked)), ["--disable", "--parked", "--backup-dir", str(tmp_path)])
+  assert _progress_lines(capsys.readouterr().out) == [
+    ["1", "7", "Checking car is parked"], ["2", "7", "Reading radar firmware"], ["3", "7", "Security access"],
+    ["4", "7", "Saving backup"], ["5", "7", "Writing stock setting"], ["6", "7", "Verifying setting"],
+    ["7", "7", "Checking XCP answers"]]
+
+
+def test_manual_modes_print_no_progress_lines(tmp_path, capsys):
+  _run(_FakeRadar(fw=SUPPORTED_FW, fd07=FD07), ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+  assert "XCP_PROGRESS" not in capsys.readouterr().out

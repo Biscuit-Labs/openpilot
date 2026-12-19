@@ -48,6 +48,10 @@ FLASH_APP_HI = 0x00180000
 BANNER_LEN = 64
 XCP_STILL_ANSWERS = "XCP_STILL_ANSWERS"  # printed after --disable/--restore if XCP still replies; same string as xcp_auto_setup.py
 PAGE_SIZE = 4096
+# Galaxy shows a progress bar from "XCP_PROGRESS <n> <N> <label>" lines. Only --auto (8 steps) and --disable (7 steps) print them.
+PROGRESS_PREFIX = "XCP_PROGRESS"  # same string as xcp_auto_setup.py
+AUTO_STEPS = 8
+DISABLE_STEPS = 7
 
 # Survey reads are a long back-to-back burst of ~586 7-byte SHORT_UPLOADs per 4 KB
 # page (~5,800 across all pages). The read-only survey path is more tolerant than the
@@ -80,6 +84,11 @@ SURVEY_CTOR_PAGES = (
   0x000A6000,
   0x000AF000,
 )
+
+
+def _progress(steps: int, n: int, label: str) -> None:
+  if steps:
+    print(f"{PROGRESS_PREFIX} {n} {steps} {label}", flush=True)
 
 
 def check_survey_page(page_addr: int) -> int:
@@ -967,6 +976,7 @@ def _auto_derive_layout(survey_res: dict, *, radar_fw: str, xcp, backup_dir: Pat
 def _auto_finish(result: dict, *, radar_fw: str, xcp, backup_dir: Path, args) -> None:
   """--auto decision after XCP is unlocked: toggles on for a mapped FW, else survey and hand the JSON to the devs."""
   supported = _radar_fw_supported(radar_fw)
+  _progress(AUTO_STEPS, 8, "Turning on XCP Radar Assist" if supported else "Capturing radar survey")
   _write_auto_state(backup_dir, radar_fw, "not_needed" if supported else "needed")
   if supported:
     params = _make_params()
@@ -1060,6 +1070,7 @@ def run(
   if args.survey and not (args.enable or args.survey_only):
     raise RuntimeError("--survey is only valid with --enable (or use --survey-only)")
 
+  steps = AUTO_STEPS if auto else DISABLE_STEPS if args.disable else 0
   restore_bytes: bytes | None = None
   restore_fw = ""
   if args.restore is not None:
@@ -1092,6 +1103,7 @@ def run(
 
   try:
     panda.set_safety_mode(silent_mode)
+    _progress(steps, 1, "Checking car is parked")
     result["standstill_check"] = check_ignition_and_passive_standstill(
       panda,
       bus=args.bus,
@@ -1129,6 +1141,7 @@ def run(
       return result
 
     # 1. Confirm radar identity via UDS 22 F1 81
+    _progress(steps, 2, "Reading radar firmware")
     ident = uds.expect(b"\x22\xf1\x81", 0x62)
     radar_fw = ident[3:].rstrip(b"\x00").decode("ascii", errors="replace").strip()
     result["radar_fw"] = radar_fw
@@ -1139,6 +1152,7 @@ def run(
       raise RuntimeError(f"Backup FW '{restore_fw}' does not match live radar '{radar_fw}'")
 
     # 2. Enter Engineering Session (10 60) + Unlock (27 61 / 27 62)
+    _progress(steps, 3, "Security access")
     uds.expect(b"\x10\x60", 0x50)
     session_changed = True
     seed_resp = uds.expect(b"\x27\x61", 0x67)
@@ -1188,6 +1202,7 @@ def run(
     if (args.enable or args.disable) and diffs and diffs != [enable_idx]:
       raise AssertionError(f"Unexpected multi-byte FD07 diff at indices {diffs}")
 
+    _progress(steps, 4, "Saving backup")
     ts_backup, factory_backup = _save_fd07_backups(
       backup_dir,
       radar_fw=radar_fw,
@@ -1199,13 +1214,18 @@ def run(
     result["backup_is_factory"] = factory_backup.name.endswith("_factory_original.json")
     print(f"Saved FD07 backup: {ts_backup} ({'factory' if result['backup_is_factory'] else 'pre-existing unlocked state'}: {factory_backup})")
 
+    write_label = "Writing stock setting" if args.disable else "Writing radar setting"
     if proposed == fd07:
+      _progress(steps, 5, write_label + " (already set)")
+      _progress(steps, 6, "Verifying setting")
       print(f"DID 0xFD07[{enable_idx}] already 0x{proposed[enable_idx]:02x}; skipping NVM write.")
       result["fd07_after_hex"] = fd07.hex()
     else:
+      _progress(steps, 5, write_label)
       ack = uds.expect(b"\x2e\xfd\x07" + proposed, 0x6E, timeout=2.0, pending_timeout=5.0)
       if ack[:3] != b"\x6e\xfd\x07":
         raise RuntimeError(f"Unexpected 2E FD 07 ACK: {ack.hex()}")
+      _progress(steps, 6, "Verifying setting")
       readback_resp = uds.expect(b"\x22\xfd\x07", 0x62)
       readback = readback_resp[3:]
       if readback != proposed:
@@ -1222,6 +1242,7 @@ def run(
       panda.can_recv()
       time.sleep(0.01)
 
+    _progress(steps, 7, "Checking XCP answers")
     if args.disable or (args.restore is not None and proposed[enable_idx] == 0):
       post_conn = xcp.connect(timeout=0.3)
       result["xcp_post_connect"] = post_conn.hex() if post_conn else None

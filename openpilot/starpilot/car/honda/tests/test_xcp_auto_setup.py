@@ -1,5 +1,7 @@
 """Galaxy "Set up XCP automatically": request/result/state files, grey-out, and the manager one-shot."""
+import io
 import json
+from importlib.util import find_spec
 import pytest
 import subprocess
 import threading
@@ -19,12 +21,30 @@ def _nn(value):
 MAPPED_FW = next(iter(logger._ARRAY_B_LAYOUT_BY_FW))
 
 
-def _oneshot(tmp_path, run, alive=lambda: False, **kw):
-  return XcpAutoSetup(tmp_path, run=run, sleep=lambda s: None, threaded=False, **kw), alive
+class _FakeProc:
+  """Stands in for subprocess.Popen: stdout/stderr are readable streams, wait() returns the exit code (or times out)."""
+
+  def __init__(self, cmd, rc=0, out="", err="", hang=False, release=None):
+    self.cmd, self.returncode, self.hang, self.release, self.killed = cmd, rc, hang, release, False
+    self.stdout, self.stderr = io.StringIO(out), io.StringIO(err)
+
+  def wait(self, timeout=None):
+    if self.hang and not self.killed:
+      raise subprocess.TimeoutExpired(self.cmd, timeout or 0.0)
+    if self.release is not None:
+      assert self.release.wait(10)
+    return self.returncode
+
+  def kill(self):
+    self.killed = True
+
+
+def _oneshot(tmp_path, popen, alive=lambda: False, **kw):
+  return XcpAutoSetup(tmp_path, popen=popen, sleep=lambda s: None, threaded=False, **kw), alive
 
 
 def _done(rc=0, out="FW x supported: XCP unlocked\n", err=""):
-  return lambda *a, **k: SimpleNamespace(returncode=rc, stdout=out, stderr=err)
+  return lambda cmd, **k: _FakeProc(cmd, rc, out, err)
 
 
 # ---- grey-out -------------------------------------------------------------------------------------------------
@@ -64,9 +84,10 @@ def test_greyed_when_request_pending(tmp_path):
 
 
 def test_last_result_is_shown(tmp_path):
-  files.write_result(tmp_path, {"status": "ok", "headline": "XCP unlocked"})
+  files.write_result(tmp_path, {"status": "ok", "action": "setup", "headline": "XCP unlocked"})
   _, value, reason = files.button_status(MAPPED_FW, True, tmp_path)
-  assert value == "Ok" and "XCP unlocked" in reason
+  assert value == "Ok" and "XCP unlocked" not in reason  # the outcome is the row headline, not repeated in the description (V4)
+  assert files.finished_headline(tmp_path, "setup") == ("ok", "XCP unlocked")
 
 
 # ---- Galaxy request write -------------------------------------------------------------------------------------
@@ -86,7 +107,7 @@ def test_feature_apply_setup_writes_request_only_on_confirm(tmp_path):
   feature = HondaXcpRadarFeature(owner, galaxy=lambda: True)
   feature.directory = tmp_path
   feature.capability = lambda: ("honda", "xcp")
-  feature._setup_status = lambda: (True, "Ready", "")
+  feature._setup_status = lambda result=None: (True, "Ready", "")
 
   def req(**kw):
     base = {"key": files.KEY, "value": "confirm", "dependencies": (), "related_source": None,
@@ -98,10 +119,10 @@ def test_feature_apply_setup_writes_request_only_on_confirm(tmp_path):
   assert not feature.apply_setup(req(vehicle_fingerprint="OTHER"))
   assert not feature.apply_setup(req(capability=("x", "y")))
   assert not files.pending(tmp_path)
-  feature._setup_status = lambda: (False, "Done", "already")
+  feature._setup_status = lambda result=None: (False, "Done", "already")
   assert not feature.apply_setup(req())
   assert not files.pending(tmp_path)
-  feature._setup_status = lambda: (True, "Ready", "")
+  feature._setup_status = lambda result=None: (True, "Ready", "")
   assert feature.apply_setup(req())
   assert files.pending(tmp_path)
 
@@ -119,15 +140,15 @@ def test_request_runs_script_holds_pandad_and_writes_result(tmp_path):
   files.write_request(tmp_path)
   seen = {}
 
-  def run(cmd, **kw):
-    seen["cmd"], seen["timeout"] = cmd, kw["timeout"]
+  def popen(cmd, **kw):
+    seen["cmd"] = cmd
     seen["held"] = o.held.is_set()
     seen["request_gone"] = not files.pending(tmp_path)
-    return SimpleNamespace(returncode=0, stdout="noise\nFW x supported: XCP unlocked\n", stderr="")
+    return _FakeProc(cmd, 0, "noise\nFW x supported: XCP unlocked\n")
 
-  o, alive = _oneshot(tmp_path, run)
+  o, alive = _oneshot(tmp_path, popen)
   o.step(False, alive)
-  assert seen["cmd"][-2:] == ["--auto", "--parked"] and seen["timeout"] == 180
+  assert seen["cmd"][-2:] == ["--auto", "--parked"] and o.timeout == 180
   assert seen["held"] and seen["request_gone"]  # pandad held and the request deleted BEFORE the child ran
   assert not o.held.is_set()  # released afterwards
   res = files.read_result(tmp_path) or {}
@@ -142,11 +163,11 @@ def test_waits_for_pandad_exit_before_running(tmp_path):
     state["alive"] -= 1
     return state["alive"] > 0
 
-  def run(cmd, **kw):
+  def popen(cmd, **kw):
     state["ran_while_alive"] = state["alive"] > 0
-    return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+    return _FakeProc(cmd, 0, "ok")
 
-  o, _ = _oneshot(tmp_path, run)
+  o, _ = _oneshot(tmp_path, popen)
   o.step(False, alive)
   assert state["ran_while_alive"] is False
 
@@ -172,12 +193,16 @@ def test_onroad_is_refused_and_request_deleted(tmp_path):
 def test_timeout_writes_result_and_releases(tmp_path):
   files.write_request(tmp_path)
 
-  def run(cmd, **kw):
-    raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+  procs = []
 
-  o, alive = _oneshot(tmp_path, run)
+  def popen(cmd, **kw):
+    procs.append(_FakeProc(cmd, hang=True))
+    return procs[0]
+
+  o, alive = _oneshot(tmp_path, popen, timeout=0.02)
   o.step(False, alive)
   assert (files.read_result(tmp_path) or {})["status"] == "timeout" and not o.held.is_set()
+  assert procs[0].killed  # the child is killed, not left running
 
 
 def test_child_failure_recorded(tmp_path):
@@ -191,10 +216,10 @@ def test_child_failure_recorded(tmp_path):
 def test_crash_cannot_loop_and_releases_hold(tmp_path):
   files.write_request(tmp_path)
 
-  def run(cmd, **kw):
+  def popen(cmd, **kw):
     raise RuntimeError("boom")
 
-  o, alive = _oneshot(tmp_path, run)
+  o, alive = _oneshot(tmp_path, popen)
   o.step(False, alive)
   assert not files.pending(tmp_path) and not o.held.is_set()
   assert (files.read_result(tmp_path) or {})["status"] == "failed"
@@ -281,7 +306,7 @@ def test_lock_button_hidden_until_unlocked(tmp_path):
 def test_lock_request_runs_disable_and_flips_state(tmp_path):
   files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
   calls = []
-  oneshot, alive = _oneshot(tmp_path, lambda cmd, **k: calls.append(cmd) or _done(out="XCP post-disable CONNECT: NO REPLY (disabled cleanly)\n")())
+  oneshot, alive = _oneshot(tmp_path, lambda cmd, **k: calls.append(cmd) or _done(out="XCP post-disable CONNECT: NO REPLY (disabled cleanly)\n")(cmd))
   files.write_lock_request(tmp_path)
   oneshot.step(False, alive)
   assert calls and calls[0][2:] == ["--disable", "--parked"]
@@ -383,13 +408,12 @@ def test_second_and_lock_requests_during_a_run_are_discarded(tmp_path):
   files.write_request(tmp_path)
   started, release, calls = threading.Event(), threading.Event(), []
 
-  def run(cmd, **kw):
+  def popen(cmd, **kw):
     calls.append(cmd)
     started.set()
-    assert release.wait(10)
-    return SimpleNamespace(returncode=0, stdout="FW x supported: XCP unlocked\n", stderr="")
+    return _FakeProc(cmd, 0, "FW x supported: XCP unlocked\n", release=release)
 
-  o = XcpAutoSetup(tmp_path, run=run, sleep=lambda s: None, threaded=True)
+  o = XcpAutoSetup(tmp_path, popen=popen, sleep=lambda s: None, threaded=True)
   o.step(False, lambda: False)
   assert started.wait(10)
   assert _nn(files.read_result(tmp_path))["status"] == "running"
@@ -415,12 +439,12 @@ def test_buttons_disabled_while_running(tmp_path):
   assert _nn(files.lock_button_status(True, tmp_path))[:2] == (False, "Running")
   seen = {}
 
-  def run(cmd, **kw):
+  def popen(cmd, **kw):
     seen["setup"] = files.button_status("36802-NEW-0000", True, tmp_path)
     seen["lock"] = files.lock_button_status(True, tmp_path)
-    return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+    return _FakeProc(cmd, 0, "ok")
 
-  o, alive = _oneshot(tmp_path, run)
+  o, alive = _oneshot(tmp_path, popen)
   files.write_lock_request(tmp_path)
   o.step(False, alive)  # real run: the row must say Running from inside the child
   assert seen["setup"][:2] == (False, "Running") and seen["lock"][:2] == (False, "Running")
@@ -431,8 +455,10 @@ def test_stale_running_result_does_not_block(tmp_path):
   files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
   files.write_result(tmp_path, {"status": "running", "action": "setup", "started_at": files._now() - files.RUNNING_STALE_S - 5})
   assert files.running(tmp_path) is False
-  assert files.button_status("36802-NEW-0000", True, tmp_path)[0] is True
-  assert _nn(files.lock_button_status(True, tmp_path))[:2] == (True, "Ready")
+  assert files.button_status("36802-NEW-0000", True, tmp_path)[:2] == (True, "Interrupted")
+  assert _nn(files.lock_button_status(True, tmp_path))[:2] == (True, "Ready")  # a stale SETUP run: the Lock row shows no value of it
+  files.write_result(tmp_path, {"status": "running", "action": "lock", "started_at": files._now() - files.RUNNING_STALE_S - 5})
+  assert _nn(files.lock_button_status(True, tmp_path))[:2] == (True, "Interrupted")
   files.write_result(tmp_path, {"status": "running"})  # no timestamp: not trusted either
   assert files.running(tmp_path) is False
 
@@ -456,10 +482,601 @@ def test_lock_with_xcp_still_answering_gets_turn_car_off_headline(tmp_path):
 
 
 def test_setup_failed_or_timeout_says_retry_is_safe(tmp_path):
-  for run in (_done(1, "", "ERROR: XCP CONNECT failed\n"), lambda cmd, **kw: (_ for _ in ()).throw(subprocess.TimeoutExpired(cmd, 1))):
+  for popen in (_done(1, "", "ERROR: XCP CONNECT failed\n"), lambda cmd, **kw: _FakeProc(cmd, hang=True)):
     files.write_request(tmp_path)
-    o, alive = _oneshot(tmp_path, run)
+    o, alive = _oneshot(tmp_path, popen, timeout=0.02)
     o.step(False, alive)
     res = _nn(files.read_result(tmp_path))
     assert res["status"] in ("failed", "timeout")
-    assert "may already be changed" in res["headline"] and "Set up again is safe" in res["headline"] and "--disable" in res["headline"]
+    assert "Nothing was changed" in res["headline"] and "press Set up again" in res["headline"]  # no step reported: nothing was written
+
+
+# ---- live progress -----------------------------------------------------------------------------------------------
+
+def test_parse_progress_line():
+  assert files.parse_progress("XCP_PROGRESS 3 8 Saving backup\n") == (3, 8, "Saving backup")
+  for bad in ("", "noise", "XCP_PROGRESS", "XCP_PROGRESS 3 8", "XCP_PROGRESS x 8 a", "XCP_PROGRESS 0 8 a", "XCP_PROGRESS 9 8 a",
+              "XCP_PROGRESS 1 100 a", "see XCP_PROGRESS 3 8 a"):
+    assert files.parse_progress(bad) is None
+
+
+def _watch_progress(tmp_path, lines, seen):
+  """stdout stream that records the result file and button text after each line was handled (readers run line by line)."""
+  def stream():
+    for line in lines:
+      yield line
+      seen.append((files.read_result(tmp_path), files.running_progress(tmp_path), files.button_status("36802-NEW-0000", True, tmp_path),
+                   files.lock_button_status(True, tmp_path)))
+  return stream()
+
+
+def test_progress_lines_update_the_running_result_and_button_text(tmp_path):
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  files.write_request(tmp_path)
+  seen: list = []
+  lines = ["noise\n", "XCP_PROGRESS 3 8 Security access\n", "more noise\n", "XCP_PROGRESS 4 8 Saving backup\n"]
+
+  def popen(cmd, **kw):
+    proc = _FakeProc(cmd, 0, "")
+    proc.stdout = _watch_progress(tmp_path, lines, seen)
+    return proc
+
+  o, alive = _oneshot(tmp_path, popen)
+  o.step(False, alive)
+  assert _nn(seen[0][0])["status"] == "running" and "step" not in _nn(seen[0][0]) and seen[0][1] is None  # no progress yet
+  assert seen[0][2][1] == "Running"
+  running = _nn(seen[1][0])
+  assert (running["status"], running["action"], running["step"], running["steps"], running["label"]) == ("running", "setup", 3, 8, "Security access")
+  assert running["started_at"] == _nn(seen[3][0])["started_at"]  # the original start time is kept
+  assert seen[1][1] == (3, 8, "Security access")
+  assert seen[1][2] == (False, "Running 3/8", "Security access…")
+  assert seen[3][3][1] == "Running"  # the Lock row shows no step count for another action's run
+  assert files.running_progress(tmp_path) is None
+  res = _nn(files.read_result(tmp_path))
+  assert res["status"] == "ok" and res["step"] == 4 and files.running_progress(tmp_path) is None  # the last step is kept, no longer "progress"
+  assert "XCP_PROGRESS 4 8 Saving backup" in res["lines"] and "noise" in res["lines"]  # all lines still collected
+
+
+def test_lock_progress_and_still_answers_detection_survive_streaming(tmp_path):
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  files.write_lock_request(tmp_path)
+  seen: list = []
+  out = ["XCP_PROGRESS 5 7 Writing stock setting\n", f"{files.XCP_STILL_ANSWERS}\n"]
+
+  def popen(cmd, **kw):
+    proc = _FakeProc(cmd, 0, "")
+    proc.stdout = _watch_progress(tmp_path, out, seen)
+    return proc
+
+  o, alive = _oneshot(tmp_path, popen)
+  o.step(False, alive)
+  assert _nn(seen[0][0])["action"] == "lock" and seen[0][3] == (False, "Running 5/7", "Writing stock setting…")
+  assert _nn(files.read_result(tmp_path))["headline"].startswith("Locked, but the radar still answers XCP")
+
+
+def test_malformed_progress_is_ignored_and_stale_running_has_no_progress(tmp_path):
+  files.write_request(tmp_path)
+  seen: list = []
+
+  def popen(cmd, **kw):
+    proc = _FakeProc(cmd, 0, "")
+    proc.stdout = _watch_progress(tmp_path, ["XCP_PROGRESS 9 8 bad\n", "XCP_PROGRESS a b c\n"], seen)
+    return proc
+
+  o, alive = _oneshot(tmp_path, popen)
+  o.step(False, alive)
+  assert all("step" not in _nn(s[0]) for s in seen)
+  files.write_result(tmp_path, {"status": "running", "started_at": files._now() - files.RUNNING_STALE_S - 5, "step": 3, "steps": 8, "label": "x"})
+  assert files.running_progress(tmp_path) is None
+
+
+def test_popen_gets_pipes_env_and_script_args(tmp_path):
+  files.write_request(tmp_path)
+  seen = {}
+
+  def popen(cmd, **kw):
+    seen.update(kw, cmd=cmd)
+    return _FakeProc(cmd, 0, "ok")
+
+  o, alive = _oneshot(tmp_path, popen)
+  o.step(False, alive)
+  assert seen["stdout"] == subprocess.PIPE and seen["stderr"] == subprocess.PIPE and seen["text"] is True
+  assert seen["errors"] == "replace"  # a stray non-UTF-8 byte must not kill the reader thread
+  assert seen["env"]["XCP_AUTO_FROM_GALAXY"] == "1" and seen["cmd"][-2:] == ["--auto", "--parked"]
+
+
+def test_feature_rows_carry_progress_only_while_running(tmp_path, monkeypatch):
+  feature, _ = _feature(tmp_path, monkeypatch)
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  setup, lock = feature.rows()[:2]
+  assert (setup.key, lock.key) == (files.KEY, files.LOCK_KEY) and setup.progress is None
+  files.write_result(tmp_path, {"status": "running", "action": "setup", "started_at": files._now() - 5,
+                                "step": 3, "steps": 8, "label": "Saving backup"})
+  setup, lock = feature.rows()[:2]
+  assert setup.value == "Running 3/8" and setup.reason == "Saving backup…" and not setup.available
+  assert setup.progress == (3, 8, "Saving backup")
+  assert lock.value == "Running" and lock.progress is None  # the other action's row shows no bar
+  if find_spec("raylib_nb") is not None:  # galaxy.settings imports the device UI stack
+    from openpilot.starpilot.galaxy.settings import _projection
+    assert _projection(setup)["progress"] == {"step": 3, "steps": 8, "label": "Saving backup"}
+  files.write_result(tmp_path, {"status": "ok", "headline": "done", "exit_code": 0, "lines": [], "finished_at": files._now()})
+  assert feature.rows()[0].progress is None
+
+
+# ---- live log (terminal box) and finished headline -----------------------------------------------------------------
+
+class _Clock:
+  def __init__(self):
+    self.t = 100.0
+
+  def __call__(self):
+    return self.t
+
+
+def _stream(tmp_path, lines, seen, clock=None, dt=0.0):
+  """stdout stream: after each line is handled, record the result file (and advance the fake monotonic clock by dt before the next)."""
+  def gen():
+    for line in lines:
+      if clock is not None:
+        clock.t += dt
+      yield line
+      seen.append(files.read_result(tmp_path))
+  return gen()
+
+
+def _run(tmp_path, lines, *, lock=False, clock=None, dt=0.0, rc=0, err="", seen=None):
+  (files.write_lock_request if lock else files.write_request)(tmp_path)
+  seen = [] if seen is None else seen
+
+  def popen(cmd, **kw):
+    proc = _FakeProc(cmd, rc, "", err)
+    proc.stdout = _stream(tmp_path, lines, seen, clock, dt)
+    return proc
+
+  kw = {"monotonic": clock} if clock is not None else {}
+  o, alive = _oneshot(tmp_path, popen, **kw)
+  o.step(False, alive)
+  return seen
+
+
+def test_log_tail_is_capped_at_200_lines_and_200_chars_each(tmp_path):
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  lines = [f"line {i} " + "x" * 400 + "\n" for i in range(250)]
+  _run(tmp_path, lines)
+  res = _nn(files.read_result(tmp_path))
+  assert res["status"] == "ok" and len(res["log"]) == 200
+  assert res["log"][0].startswith("line 50 ") and res["log"][-1].startswith("line 249 ")
+  assert all(len(entry) == 200 and not entry.endswith("\n") for entry in res["log"])
+  assert len(res["lines"]) <= 15  # the summary keeps its own, shorter, tail
+  assert files.log_tail(tmp_path, "setup") == tuple(res["log"])
+
+
+def test_log_writes_are_rate_limited_but_progress_and_final_always_write(tmp_path):
+  clock = _Clock()
+  lines = ["a\n", "b\n", "c\n", "d\n", "XCP_PROGRESS 2 8 Reading radar firmware\n", "e\n"]
+  seen = _run(tmp_path, lines, clock=clock, dt=0.1)  # 0.1 s between lines: a plain write only every 0.5 s
+  assert [_nn(r)["log"] for r in seen[:4]] == [[]] * 4  # a-d arrived within 0.5 s of the start: not written yet
+  progress = _nn(seen[4])  # the XCP_PROGRESS line writes immediately, log included
+  assert progress["step"] == 2 and progress["log"][-1] == "XCP_PROGRESS 2 8 Reading radar firmware"
+  assert _nn(seen[5])["log"] == progress["log"]  # "e" arrived 0.1 s later: still not written
+  final = _nn(files.read_result(tmp_path))
+  assert final["status"] == "ok" and final["log"][-1] == "e"  # the final result has everything
+
+
+def test_log_writes_again_once_half_a_second_passed(tmp_path):
+  clock = _Clock()
+  seen = _run(tmp_path, ["a\n", "b\n", "c\n"], clock=clock, dt=0.6)
+  assert [r["log"] for r in map(_nn, seen[:3])] == [["a"], ["a", "b"], ["a", "b", "c"]]
+
+
+def test_stderr_goes_to_the_log_too_so_a_failure_is_readable(tmp_path):
+  _run(tmp_path, ["XCP_PROGRESS 3 8 Security access\n"], rc=1, err="ERROR: UDS 27 62 timeout\n")
+  res = _nn(files.read_result(tmp_path))
+  assert res["status"] == "failed" and "ERROR: UDS 27 62 timeout" in res["log"] and res["log"][0].startswith("XCP_PROGRESS 3 8")
+
+
+@pytest.mark.parametrize("line,expected", [
+  ("seed: 1a2b3c4d", "seed: …"),
+  ("UDS seed = 0x1A2B3C4D received", "UDS seed = … received"),
+  ("security key 5f6e7d8c sent", "security key … sent"),
+  ("key=5f6e7d8c", "key=…"),
+  ("Unexpected 27 61 response: 67611a2b3c4d", "Unexpected 27 61 response: …"),
+  ("ERROR: UDS 27 62 unexpected response: 7f2735", "ERROR: UDS 27 62 unexpected response: 7f2735"),  # negative response: no secret
+  ("DID 0xFD07 (48B): 00ff00ff  [byte[7] = 0x00]", "DID 0xFD07 (48B): 00ff00ff  [byte[7] = 0x00]"),
+  ("GET_SEED response 1a2b3c4d", "GET_SEED response …"),
+  ("seed_hex=1a2b3c4d", "seed_hex=…"),
+  ("SEED_KEY 5f6e7d8c9a", "SEED_KEY …"),
+  ("UDS 2761 unexpected response: 67611a2b3c4d5e6f", "UDS 2761 unexpected response: …"),
+  ("UDS 27 61 unexpected response: 6761aabbccdd", "UDS 27 61 unexpected response: …"),
+  ("UDS 2762aabbccdd unexpected response: 7f2735", "UDS 2762 unexpected response: 7f2735"),  # the key bytes go, the negative response stays
+  ("FW 36802-TVA-A060 supported: XCP unlocked", "FW 36802-TVA-A060 supported: XCP unlocked"),
+  ("NRC invalidKey 0x35", "NRC invalidKey 0x35"),
+])
+def test_seed_and_key_hex_are_redacted(line, expected):
+  from openpilot.system.manager.xcp_auto_oneshot import redact
+  assert redact(line) == expected
+
+
+def test_redaction_applies_to_log_and_summary_lines(tmp_path):
+  _run(tmp_path, ["seed 1a2b3c4d\n", "key 5f6e7d8c\n"], err="Unexpected 27 61 response: 67611a2b3c4d\n")
+  res = _nn(files.read_result(tmp_path))
+  blob = json.dumps(res)
+  for secret in ("1a2b3c4d", "5f6e7d8c", "67611a2b3c4d"):
+    assert secret not in blob
+  assert {"seed …", "key …", "Unexpected 27 61 response: …"} <= set(res["log"])
+
+
+def test_timeout_keeps_the_log_and_final_results_carry_the_action(tmp_path):
+  files.write_request(tmp_path)
+
+  def popen(cmd, **kw):
+    proc = _FakeProc(cmd, 0, "", hang=True)
+    proc.stdout = io.StringIO("Saved FD07 backup\n")
+    return proc
+
+  o, alive = _oneshot(tmp_path, popen, timeout=0.02)
+  o.step(False, alive)
+  res = _nn(files.read_result(tmp_path))
+  assert res["status"] == "timeout" and res["action"] == "setup" and res["log"] == ["Saved FD07 backup"]
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  _run(tmp_path, ["bye\n"], lock=True)
+  assert _nn(files.read_result(tmp_path))["action"] == "lock"
+
+
+def test_new_run_starts_with_an_empty_log_and_refusals_have_none(tmp_path):
+  _run(tmp_path, ["old output\n"])
+  seen = _run(tmp_path, ["fresh\n"])
+  assert _nn(files.read_result(tmp_path))["log"] == ["fresh"]
+  files.write_request(tmp_path)
+  o, alive = _oneshot(tmp_path, _done())
+  o.step(True, alive)  # onroad: refused
+  res = _nn(files.read_result(tmp_path))
+  assert res["status"] == "refused" and res["log"] == [] and res["action"] == "setup" and seen
+
+
+def test_log_tail_and_headline_helpers_only_answer_for_the_result_action(tmp_path):
+  files.write_result(tmp_path, {"status": "failed", "headline": "ERROR: bad", "action": "setup", "log": ["a", "b", 3], "finished_at": files._now()})
+  assert files.log_tail(tmp_path, "setup") == ("a", "b") and files.log_tail(tmp_path, "lock") == () and files.log_tail(tmp_path) == ()
+  assert files.finished_headline(tmp_path, "setup") == ("failed", "ERROR: bad")
+  assert files.finished_headline(tmp_path, "lock") == ("", "")
+  files.write_result(tmp_path, {"status": "running", "headline": "", "action": "setup", "log": ["x"], "started_at": files._now()})
+  assert files.log_tail(tmp_path, "setup") == ("x",) and files.finished_headline(tmp_path, "setup") == ("", "")
+  files.write_result(tmp_path, {"status": "ok", "headline": "done", "log": ["a" * 500] * 300, "action": "lock"})
+  tail = files.log_tail(tmp_path, "lock")
+  assert len(tail) == 200 and all(len(line) == 200 for line in tail)
+
+
+def test_only_the_active_action_row_gets_progress_log_and_headline(tmp_path, monkeypatch):
+  feature, _ = _feature(tmp_path, monkeypatch)
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  files.write_result(tmp_path, {"status": "running", "action": "lock", "started_at": files._now() - 5, "step": 5, "steps": 7,
+                                "label": "Writing stock setting", "log": ["one", "two"]})
+  setup, lock = feature.rows()[:2]
+  assert (lock.progress, lock.log, lock.headline) == ((5, 7, "Writing stock setting"), ("one", "two"), None)
+  assert (setup.progress, setup.log, setup.headline) == (None, (), None) and setup.value == "Running" and lock.value == "Running 5/7"
+  files.write_result(tmp_path, {"status": "failed", "action": "lock", "headline": "ERROR: radar said no", "log": ["one", "ERROR: radar said no"],
+                                "finished_at": files._now()})
+  setup, lock = feature.rows()[:2]
+  assert (lock.progress, lock.log, lock.headline) == (None, ("one", "ERROR: radar said no"), ("failed", "ERROR: radar said no"))
+  assert (setup.log, setup.headline) == ((), None)
+  files.write_result(tmp_path, {"status": "ok", "action": "setup", "headline": "FW x supported", "log": ["z"], "finished_at": files._now()})
+  setup, lock = feature.rows()[:2]
+  assert (setup.log, setup.headline) == (("z",), ("ok", "FW x supported")) and (lock.log, lock.headline) == ((), None)
+  assert setup.progress is None
+
+
+def test_projection_serialises_log_and_headline_when_the_ui_stack_is_available(tmp_path, monkeypatch):
+  if find_spec("raylib_nb") is None:
+    pytest.skip("galaxy.settings imports the device UI stack")
+  from openpilot.starpilot.galaxy.settings import _projection
+  feature, _ = _feature(tmp_path, monkeypatch)
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  files.write_result(tmp_path, {"status": "failed", "action": "setup", "headline": "ERROR: x", "log": ["a"], "finished_at": files._now()})
+  setup, lock = feature.rows()[:2]
+  row = _projection(setup)
+  assert row["log"] == ["a"] and row["headline"] == "ERROR: x" and row["headlineStatus"] == "failed"
+  assert "log" not in _projection(lock) and "headline" not in _projection(lock)
+
+
+# ---- Lock stays reachable after a half unlock (M1) ------------------------------------------------------------------
+
+def _setup_result(tmp_path, status, **extra):
+  files.write_result(tmp_path, {"status": status, "action": "setup", "headline": "x", "finished_at": files._now(), **extra})
+
+
+@pytest.mark.parametrize("status,step,offered", [
+  ("failed", 7, True), ("failed", 5, True), ("failed", None, True), ("timeout", 6, True), ("failed", 4, False), ("timeout", 1, False),
+  ("ok", 8, False), ("refused", None, False),
+])
+def test_lock_offered_after_a_setup_that_may_have_written(tmp_path, status, step, offered):
+  _setup_result(tmp_path, status, **({} if step is None else {"step": step, "steps": 8}))
+  assert files.lock_offered(tmp_path) is offered
+  assert files.unlock_completed(tmp_path) is False  # the runtime gate is unchanged
+  assert (files.lock_button_status(True, tmp_path) is not None) is offered
+  assert files.lock_button_status(False, tmp_path) is None
+
+
+def test_lock_offered_after_an_interrupted_late_setup_but_not_after_a_lock_or_unlocked_state_check(tmp_path):
+  files.write_result(tmp_path, {"status": "running", "action": "setup", "started_at": files._now() - files.RUNNING_STALE_S - 5, "step": 6, "steps": 8})
+  assert files.lock_offered(tmp_path) is True
+  files.write_result(tmp_path, {"status": "failed", "action": "lock", "step": 6, "finished_at": files._now()})
+  assert files.lock_offered(tmp_path) is False
+  assert files.lock_offered(tmp_path / "missing") is False
+
+
+def test_half_unlock_can_be_locked_and_the_lock_row_survives_a_failed_or_refused_lock(tmp_path):
+  _setup_result(tmp_path, "failed", step=7, steps=8)
+  calls = []
+  o, alive = _oneshot(tmp_path, lambda cmd, **k: calls.append(cmd) or _FakeProc(cmd, 1, "XCP_PROGRESS 2 7 Reading radar firmware\n", "ERROR: boom\n"))
+  files.write_lock_request(tmp_path)
+  o.step(False, alive)  # no state file, but FD07 may be set: the lock runs
+  assert calls and calls[0][-2:] == ["--disable", "--parked"]
+  assert _nn(files.read_result(tmp_path))["status"] == "failed" and files.lock_offered(tmp_path) is True  # failed lock: still offered
+  files.write_lock_request(tmp_path)
+  o.step(False, alive, ignition=False)  # refused early: still offered
+  assert _nn(files.read_result(tmp_path))["status"] == "refused" and files.lock_button_status(True, tmp_path) is not None
+  o2, alive = _oneshot(tmp_path, _done(out="XCP post-disable CONNECT: NO REPLY (disabled cleanly)\n"))
+  files.write_lock_request(tmp_path)
+  o2.step(False, alive)
+  assert _nn(files.read_result(tmp_path))["status"] == "ok" and files.lock_offered(tmp_path) is False  # locked: row goes away
+  files.write_lock_request(tmp_path)
+  o2.step(False, alive)
+  assert "nothing to lock" in _nn(files.read_result(tmp_path))["headline"] and files.lock_offered(tmp_path) is False
+
+
+def test_early_setup_failure_after_half_unlock_keeps_lock_offered(tmp_path):
+  _setup_result(tmp_path, "timeout", step=6, steps=8)
+  files.write_request(tmp_path)
+  o, alive = _oneshot(tmp_path, _done(1, "XCP_PROGRESS 1 8 Checking car is parked\n", "ERROR: vehicle moving\n"))
+  o.step(False, alive)
+  assert _nn(files.read_result(tmp_path))["step"] == 1 and files.lock_offered(tmp_path) is True
+
+
+# ---- failure headlines: where, why in plain words, what to do (M2, S1, S2, N2, N3, V5) --------------------------------
+
+def _fail(tmp_path, stdout, stderr="", *, lock=False, rc=1):
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  (files.write_lock_request if lock else files.write_request)(tmp_path)
+  o, alive = _oneshot(tmp_path, _done(rc, stdout, stderr))
+  o.step(False, alive)
+  return _nn(files.read_result(tmp_path))
+
+
+def test_early_failure_says_nothing_was_changed_and_is_not_cut(tmp_path):
+  res = _fail(tmp_path, "XCP_PROGRESS 1 8 Checking car is parked\n", "ERROR: vehicle is moving\n")
+  assert res["headline"] == ("Failed at step 1/8 (Checking car is parked): ERROR: vehicle is moving " +
+                             "Nothing was changed. Fix the problem above (car parked, ignition on, Drive Mode Offroad) and press Set up again.")
+  assert "may already be changed" not in res["headline"] and res["step"] == 1 and res["steps"] == 8
+  res = _fail(tmp_path, "", "ERROR: no progress at all\n")  # no step line: also before the write
+  assert res["headline"].endswith("Nothing was changed. Fix the problem above (car parked, ignition on, Drive Mode Offroad) and press Set up again.")
+  res = _fail(tmp_path, "XCP_PROGRESS 4 7 Saving backup\n", "ERROR: disk full\n", lock=True)
+  assert res["headline"] == "Failed at step 4/7 (Saving backup): ERROR: disk full Nothing was changed. Fix the problem above and press Lock again."
+
+
+def test_late_failure_gets_the_retry_note_with_the_error_kept_to_300_chars(tmp_path):
+  assert files.WRITE_STEP == 5
+  res = _fail(tmp_path, "XCP_PROGRESS 5 8 Writing radar setting\n", "ERROR: " + "x" * 400 + "\n")
+  from openpilot.system.manager.xcp_auto_oneshot import RETRY_NOTE
+  assert RETRY_NOTE.startswith("The radar setting may already be changed. Press Set up again (safe: it skips the write if already set and keeps the " +
+                               "original backup), or press Lock XCP to go back to stock. If it keeps failing, turn the car fully off and on")
+  assert res["headline"].startswith("Failed at step 5/8 (Writing radar setting): ERROR: xxx") and res["headline"].endswith(RETRY_NOTE)
+  assert res["headline"].count("x") == 300 - len("ERROR: ")  # the error line itself is capped at 300 characters, the note is not cut
+  assert files.finished_headline(tmp_path, "setup")[1] == res["headline"]
+  res = _fail(tmp_path, "XCP_PROGRESS 6 7 Verifying setting\n", "ERROR: readback differs\n", lock=True)
+  assert res["headline"].endswith("The radar setting may already be changed. Press Lock again (safe).") and "Nothing was changed" not in res["headline"]
+
+
+def test_timeout_headline_says_where_it_stopped(tmp_path):
+  late, early = "XCP_PROGRESS 7 8 Checking XCP answers\n", "XCP_PROGRESS 2 8 Reading radar firmware\n"
+  for step_line, expect in ((late, "may already be changed"), (early, "Nothing was changed")):
+    files.write_request(tmp_path)
+
+    def popen(cmd, line=step_line, **kw):
+      proc = _FakeProc(cmd, 0, "", hang=True)
+      proc.stdout = io.StringIO(line)
+      return proc
+
+    o, alive = _oneshot(tmp_path, popen, timeout=0.02)
+    o.step(False, alive)
+    res = _nn(files.read_result(tmp_path))
+    assert res["status"] == "timeout" and res["headline"].startswith("Failed at step ") and "timeout after 0.02 s" in res["headline"]
+    assert expect in res["headline"]
+
+
+def test_refusal_wording_and_internal_errors(tmp_path):
+  files.write_request(tmp_path)
+  o, _ = _oneshot(tmp_path, _done(), pandad_wait=1.0)
+  o.step(False, lambda: True)
+  assert _nn(files.read_result(tmp_path))["headline"] == ("refused: pandad did not stop in time; nothing was changed. " +
+                                                          "Wait a minute and press again; if it repeats, reboot the device.")
+  files.write_request(tmp_path)
+  o, alive = _oneshot(tmp_path, _done())
+
+  def alive_then_onroad():  # pandad stops, then the car goes onroad before the child would start
+    o.started = True
+    return False
+
+  o.step(False, alive_then_onroad)
+  assert _nn(files.read_result(tmp_path))["headline"] == ("refused: the car went onroad before the setup started; nothing was changed. " +
+                                                          "Park it, set Drive Mode to Offroad, and press again.")
+
+  def boom(cmd, **kw):
+    raise RuntimeError("boom")
+
+  files.write_request(tmp_path)
+  o, alive = _oneshot(tmp_path, boom)
+  o.step(False, alive)
+  from openpilot.system.manager.xcp_auto_oneshot import RETRY_NOTE
+  assert _nn(files.read_result(tmp_path))["headline"] == "internal error: RuntimeError: boom " + RETRY_NOTE
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  files.write_lock_request(tmp_path)
+  o, alive = _oneshot(tmp_path, boom)
+  o.step(False, alive)
+  assert _nn(files.read_result(tmp_path))["headline"] == "internal error: RuntimeError: boom The radar may already be locked; press Lock again."
+
+
+LOCKOUT = "The radar is locked out after a failed key; turn the car fully off, wait 10 s, turn ignition on and try again."
+SESSION = "The radar does not accept this request in its current session; turn the car fully off and on, then try again."
+NO_ANSWER = "The radar did not answer. Check the car is in accessory mode or engine on, then try again."
+CONDITIONS = "The radar refused (conditions not correct): make sure the car is parked with ignition on."
+
+
+@pytest.mark.parametrize("error,expected", [
+  ("ERROR: UDS 27 62 unexpected response: 7f2735", "The radar rejected the security key."),
+  ("ERROR: UDS 2762 unexpected response: 7f2736", LOCKOUT),
+  ("ERROR: UDS 2762 unexpected response: 7f2737", LOCKOUT),
+  ("ERROR: UDS 10 60 unexpected response: 7f1022", CONDITIONS),
+  ("ERROR: UDS 22fd07 unexpected response: 7f2231", "The radar refused the request (out of range); this radar firmware may not be supported."),
+  ("ERROR: UDS 2761 unexpected response: 7f2733", "The radar denied security access; turn the car fully off and on, then try again."),
+  ("ERROR: UDS 2e fd07 unexpected response: 7f2e7f", SESSION),
+  ("ERROR: UDS 2761 unexpected response: 7f2711", "The radar does not support this request."),
+  ("ERROR: UDS 2761 unexpected response: 7f2712", "The radar does not support this request."),
+  ("ERROR: XCP CONNECT still failed after enabling FD07[7]: NO REPLY", NO_ANSWER),
+  ("ERROR: UDS 22f181 unexpected response: ", NO_ANSWER),
+  ("ERROR: radar timeout", NO_ANSWER),
+])
+def test_friendly_errors(error, expected):
+  assert files.friendly_error(error) == expected
+
+
+def test_unmapped_errors_stay_raw_and_the_plain_text_replaces_the_raw_code_in_the_headline_only(tmp_path):
+  assert files.friendly_error("ERROR: Unexpected multi-byte FD07 diff") is None
+  assert files.friendly_error("ERROR: UDS 27 62 unexpected response: 7f2799") is None  # unknown NRC
+  res = _fail(tmp_path, "XCP_PROGRESS 3 8 Security access\n", "ERROR: UDS 27 62 unexpected response: 7f2735\n")
+  assert res["headline"].startswith("Failed at step 3/8 (Security access): The radar rejected the security key. Nothing was changed.")
+  assert "7f2735" not in res["headline"] and "ERROR: UDS 27 62 unexpected response: 7f2735" in res["log"]  # the raw code stays in the log
+
+
+# ---- interrupted run (M3) --------------------------------------------------------------------------------------------
+
+def test_stale_running_result_reads_as_interrupted_with_buttons_enabled(tmp_path, monkeypatch):
+  feature, _ = _feature(tmp_path, monkeypatch)
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  stale = {"status": "running", "action": "setup", "started_at": files._now() - files.RUNNING_STALE_S - 5, "step": 6, "steps": 8,
+           "label": "Verifying setting", "log": ["── a", "b"]}
+  files.write_result(tmp_path, stale)
+  assert files.interrupted(tmp_path) and files.running_progress(tmp_path) is None
+  setup, lock = feature.rows()[:2]
+  assert (setup.value, setup.available, setup.progress) == ("Interrupted", True, None)
+  assert setup.headline == ("failed", files.INTERRUPTED_HEADLINE) and setup.log == ("── a", "b") and lock.headline is None
+  assert files.INTERRUPTED_HEADLINE == ("Interrupted (the device restarted?). The radar setting may already be changed; press Set up again (safe) " +
+                                        "or Lock XCP to go back to stock.")
+  assert lock.available and lock.value == "Ready"
+  files.write_result(tmp_path, {**stale, "started_at": files._now() - 5})  # a live run is not interrupted
+  assert not files.interrupted(tmp_path) and files.finished_headline(tmp_path, "setup") == ("", "")
+
+
+def test_oneshot_can_start_again_after_an_interrupted_run(tmp_path):
+  files.write_result(tmp_path, {"status": "running", "action": "setup", "started_at": files._now() - 999, "step": 6, "steps": 8, "label": "x"})
+  files.write_request(tmp_path)
+  o, alive = _oneshot(tmp_path, _done())
+  o.step(False, alive)
+  assert _nn(files.read_result(tmp_path))["status"] == "ok" and not files.interrupted(tmp_path)
+
+
+# ---- tones, log markers, Setup row shows a finished lock, one read per refresh ---------------------------------------
+
+def test_attention_oks_get_the_warning_tone(tmp_path):
+  for headline in ("FW x is supported and XCP is unlocked, but the toggles were NOT turned on: car not capable.",
+                   "Locked, but the radar still answers XCP. Turn the car fully off and on."):
+    files.write_result(tmp_path, {"status": "ok", "action": "lock", "headline": headline, "finished_at": files._now()})
+    assert files.finished_headline(tmp_path, "lock") == ("warning", headline)
+  files.write_result(tmp_path, {"status": "ok", "action": "lock", "headline": "disabled cleanly", "finished_at": files._now()})
+  assert files.finished_headline(tmp_path, "lock")[0] == "ok"
+
+
+def test_progress_markers_read_as_step_headings_in_the_log_tail(tmp_path):
+  files.write_result(tmp_path, {"status": "failed", "action": "setup", "finished_at": files._now(),
+                                "log": ["XCP_PROGRESS 3 8 Security access", "ERROR: x", "XCP_PROGRESS 9 8 bad", "see XCP_PROGRESS 1 8 y"]})
+  assert files.log_tail(tmp_path, "setup") == ("── Step 3/8 · Security access ──", "ERROR: x", "XCP_PROGRESS 9 8 bad", "see XCP_PROGRESS 1 8 y")
+
+
+def test_setup_row_keeps_the_last_lock_result_when_the_lock_row_is_hidden(tmp_path, monkeypatch):
+  feature, _ = _feature(tmp_path, monkeypatch)
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=False, survey="not_needed")
+  files.write_result(tmp_path, {"status": "ok", "action": "lock", "headline": "XCP post-disable: disabled cleanly",
+                                "log": ["XCP_PROGRESS 7 7 Checking XCP answers", "done"], "lock_offered": False, "finished_at": files._now()})
+  rows = feature.rows()
+  assert rows[0].key == files.KEY and all(row.key != files.LOCK_KEY for row in rows)
+  assert rows[0].headline == ("ok", "XCP post-disable: disabled cleanly") and rows[0].log == ("── Step 7/7 · Checking XCP answers ──", "done")
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")  # Lock row shown: it owns the lock result
+  setup, lock = feature.rows()[:2]
+  assert setup.headline is None and setup.log == () and lock.headline == ("ok", "XCP post-disable: disabled cleanly")
+
+
+def test_rows_read_the_result_file_once(tmp_path, monkeypatch):
+  feature, _ = _feature(tmp_path, monkeypatch)
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  files.write_result(tmp_path, {"status": "failed", "action": "lock", "headline": "h", "log": ["a"], "finished_at": files._now()})
+  reads = []
+  real = files.read_result
+  monkeypatch.setattr(files, "read_result", lambda directory=files.DIR: reads.append(directory) or real(directory))
+  assert len(feature.rows()) == 3
+  assert len(reads) == 1
+
+
+# ---- reader/worker races and the silent stretch (S4, S6) -----------------------------------------------------------------
+
+def test_late_reader_output_never_overwrites_the_final_result(tmp_path):
+  files.write_request(tmp_path)
+  o, alive = _oneshot(tmp_path, _done())
+  o.step(False, alive)
+  final = files.read_result(tmp_path)
+  o._ingest("straggler\n", [])
+  o._progress(3, 8, "late")
+  o._write_running()
+  assert files.read_result(tmp_path) == final
+  idle, _ = _oneshot(tmp_path, _done())
+  idle._write_running()  # never started: nothing to write either
+  assert files.read_result(tmp_path) == final
+
+
+def test_log_is_flushed_while_the_script_is_silent(tmp_path):
+  clock = _Clock()
+  files.write_request(tmp_path)
+  seen: list = []
+  consumed = threading.Event()
+
+  def stdout():
+    yield "XCP_PROGRESS 2 8 Reading radar firmware\n"
+    yield "survey page 1\n"  # within 0.5 s of the progress write: held back
+    consumed.set()
+
+  class SilentProc(_FakeProc):
+    def __init__(self, cmd):
+      super().__init__(cmd)
+      self.stdout, self.calls = stdout(), 0
+
+    def wait(self, timeout=None):
+      assert consumed.wait(5)
+      assert timeout is not None and timeout <= 0.5
+      self.calls += 1
+      seen.append((clock.t, list((files.read_result(tmp_path) or {}).get("log", []))))
+      if self.calls <= 3:
+        clock.t += 0.6  # a silent stretch: the script prints nothing, the wait times out
+        raise subprocess.TimeoutExpired(self.cmd, timeout)
+      return 0
+
+  o, alive = _oneshot(tmp_path, lambda cmd, **kw: SilentProc(cmd), monotonic=clock)
+  o.step(False, alive)
+  assert seen[0][1] == ["XCP_PROGRESS 2 8 Reading radar firmware"]  # the held-back line is not on disk yet
+  assert seen[1][1] == ["XCP_PROGRESS 2 8 Reading radar firmware", "survey page 1"]  # flushed by the wait loop, no new output needed
+  assert _nn(files.read_result(tmp_path))["status"] == "ok"
+
+
+def test_wait_loop_respects_the_overall_timeout(tmp_path):
+  clock = _Clock()
+  waits = []
+
+  class Hung(_FakeProc):
+    def wait(self, timeout=None):
+      waits.append(timeout)
+      if self.killed:
+        return 0
+      clock.t += timeout or 0.0
+      raise subprocess.TimeoutExpired(self.cmd, timeout or 0.0)
+
+  files.write_request(tmp_path)
+  o, alive = _oneshot(tmp_path, lambda cmd, **kw: Hung(cmd), monotonic=clock, timeout=1.2)
+  o.step(False, alive)
+  assert waits[:3] == [0.5, 0.5, pytest.approx(0.2)] and _nn(files.read_result(tmp_path))["status"] == "timeout"

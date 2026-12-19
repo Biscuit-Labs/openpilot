@@ -136,6 +136,9 @@ class FeatureRow:
   coordinate_locked: bool | None = None
   learning_eligible: bool | None = None
   level: SettingLevel | None = None  # None inherits the containing category.
+  progress: tuple[int, int, str] | None = None  # (step, steps, label) of a run in progress; Galaxy draws a progress bar
+  log: tuple[str, ...] = ()  # output tail of the run in progress / last run (terminal box under the bar); only on the XCP setup/lock rows
+  headline: tuple[str, str] | None = None  # (status, headline) of the last finished XCP run; Galaxy shows it on the row
 
 
 @dataclass(frozen=True)

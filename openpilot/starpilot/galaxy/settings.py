@@ -566,6 +566,9 @@ def _projection(row: FeatureRow, default_level: SettingLevel = SettingLevel.SIMP
           **({"learningEligible": row.learning_eligible} if row.learning_eligible is not None else {}),
           "heading": is_heading(row.key), "collapsed": bool(row.collapsed),
           **({"status": True} if row.status else {}),
+          **({"progress": {"step": row.progress[0], "steps": row.progress[1], "label": row.progress[2]}} if row.progress else {}),
+          **({"log": list(row.log)} if row.log else {}),
+          **({"headline": row.headline[1], "headlineStatus": row.headline[0]} if row.headline else {}),
           **({"links": [{"label": label, "url": url} for label, url in row.links if url.startswith("https://")]} if row.links else {}),
           **({"previewSound": row.key} if row.key in SOUND_SPECS else {})}
 

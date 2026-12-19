@@ -2552,7 +2552,7 @@ struct XcpRadar {
   opTracks @5 :List(OpTrack);         # radarTracks points used for matching, empty if stale (op_tracks)
   consecutiveF4Timeouts @6 :UInt32;   # count, current run of F4 read timeouts (consecutive_f4_timeouts)
   f4Timeouts @7 :UInt32;              # count, total F4 read timeouts (f4_timeouts)
-  waybTimeouts @8 :UInt32;            # count, total WAYB read timeouts (wayb_timeouts)
+  waybTimeouts @8 :UInt32;            # deprecated: the Way B probe was removed 2026-12-18; no longer written, always 0
   handshakeTimeouts @9 :UInt32;       # count, total handshake timeouts (handshake_timeouts)
   drainDiscards @10 :UInt32;          # count, frames discarded while draining the CAN socket (drain_discards)
 

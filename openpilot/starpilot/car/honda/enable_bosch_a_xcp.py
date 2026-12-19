@@ -136,11 +136,6 @@ _PAT_LI_5456 = bytes.fromhex("70820550")
 _PAT_LI_5464 = bytes.fromhex("70820558")
 _PAT_LI_384 = bytes.fromhex("70800180")
 
-# Default Way B probe bases matching openpilot's xcp_radar_logger.py
-WAYB_DEFAULT_T1_BASE = 0x40032AEC
-WAYB_DEFAULT_OUT18_BASE = 0x4003681C
-WAYB_DEFAULT_P_BASE = 0x400397FC
-
 
 def key31(seed: bytes) -> bytes:
   """Compute Honda Bosch-A UDS 27 61/62 engineering-session key."""
@@ -668,7 +663,6 @@ def format_layout_snippet(radar_fw: str, rec: dict) -> str:
   return "\n".join([
     f'  "{radar_fw}": _ArrayBLayout(',
     f"    {base}, {rec0}, {kin}, {lat},",
-    f"    0x{WAYB_DEFAULT_T1_BASE:08X}, 0x{WAYB_DEFAULT_OUT18_BASE:08X}, 0x{WAYB_DEFAULT_P_BASE:08X},",
     "  ),",
   ])
 

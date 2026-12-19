@@ -852,7 +852,7 @@ def test_policy_reads_xcp_radar_capnp_from_sm_with_boot_clock_and_gates(tmp_path
         _slot_dict(12, v_rel=-6.25, op_id=None),
       ],
       "op_tracks": [],
-      "consecutive_f4_timeouts": 0, "f4_timeouts": 0, "wayb_timeouts": 0,
+      "consecutive_f4_timeouts": 0, "f4_timeouts": 0,
       "handshake_timeouts": 0, "drain_discards": 0,
     },
     boot_offset_ns=boot_offset,

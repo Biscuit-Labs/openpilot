@@ -1454,9 +1454,8 @@ class FeatureSettingsOwner:
       rows.append(self._bool_row(NUDGE_KEY, "Add Extra Boost", self.authority("preferences"),
                                 reason="Turning this on turns off Set Speed Assist; the two never run together."))
       rows.append(self._bool_row(SET_SPEED_ASSIST_KEY, "Set Speed Assist", self.authority("preferences"),
-                                reason="In Experimental mode, pulls toward your set speed and following distance when the driving " +
-                                       "model holds back. The model still makes every slowdown. Turns off Accel Boost while on. " +
-                                       "Turning this on turns off Add Extra Boost; the two never run together."))
+                                reason="Drive toward your set speed and following distance whenever the driving model holds back. " +
+                                       "The model still makes every slowdown."))
       engage_at_set_speed = self._bool_row(ENGAGE_AT_SET_SPEED_KEY, "Engage at set speed in Experimental", self.authority("preferences"),
                                            reason="With the upstream planner in Experimental mode, engaging sets the engage speed " +
                                                   "below (30-66 mph) or the current speed if faster. Off keeps the current speed. " +

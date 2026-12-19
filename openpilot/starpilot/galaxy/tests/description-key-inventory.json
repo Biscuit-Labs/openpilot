@@ -483,5 +483,6 @@
   "wheel:VeryLongDistanceButtonControl",
   "wheel:VeryLongModeButtonControl",
   "wheel:VeryLongStarButtonControl",
+  "xcp_auto_lock",
   "xcp_auto_setup"
 ]

@@ -178,4 +178,4 @@ def lock_button_status(capable: bool, directory: Path | None = None) -> tuple[bo
     return None
   if pending(directory):
     return False, "Requested", "Waiting for the manager to start it. Keep the car parked with ignition on."
-  return True, "Ready", "Turns the radar's XCP access back off (stock setting) and hides XCP Radar Assist."
+  return True, "Ready", "Turns the radar's XCP access back off (stock setting) and locks XCP Radar Assist."

@@ -18,7 +18,7 @@ from openpilot.starpilot.car.honda import xcp_auto_setup as files
 SCRIPT = Path(__file__).resolve().parents[2] / "starpilot" / "car" / "honda" / "enable_bosch_a_xcp.py"
 TIMEOUT_S = 180
 PANDAD_EXIT_WAIT_S = 20.0
-KEYWORDS = ("supported", "NEXT STEP", "ERROR", "not mapped", "NOT turned on")
+KEYWORDS = ("disabled cleanly", "supported", "NEXT STEP", "ERROR", "not mapped", "NOT turned on")
 
 
 def _summary(out: str, err: str) -> tuple[list[str], str]:
@@ -35,6 +35,7 @@ class XcpAutoSetup:
     self.timeout, self.pandad_wait, self.script, self.threaded = timeout, pandad_wait, script, threaded
     self.held = threading.Event()  # pandad must not run while set
     self.started = False
+    self.lock = False
     self._busy = False
 
   def _result(self, status: str, headline: str, exit_code=None, lines=None) -> None:
@@ -49,10 +50,16 @@ class XcpAutoSetup:
     self.started = started
     if self._busy or not files.pending(self.dir):
       return
-    try:
-      (self.dir / files.REQUEST_NAME).unlink()  # first, so a crash can never loop
+    lock = (self.dir / files.LOCK_REQUEST_NAME).exists()
+    try:  # first, so a crash can never loop
+      for name in (files.REQUEST_NAME, files.LOCK_REQUEST_NAME):
+        (self.dir / name).unlink(missing_ok=True)
     except OSError:
       return
+    if lock and not files.unlock_completed(self.dir):
+      self._result("refused", "refused: XCP is not set up, so there is nothing to lock.")
+      return
+    self.lock = lock
     if not ignition:
       self._result("refused", "refused: ignition is off. Turn the ignition (accessory mode) on with the car parked, then try again.")
       return
@@ -82,12 +89,16 @@ class XcpAutoSetup:
         return
       env = dict(os.environ, XCP_AUTO_FROM_GALAXY="1")
       try:
-        proc = self.run([sys.executable, str(self.script), "--auto", "--parked"], capture_output=True, text=True,
+        mode = "--disable" if self.lock else "--auto"
+        proc = self.run([sys.executable, str(self.script), mode, "--parked"], capture_output=True, text=True,
                         timeout=self.timeout, env=env)
       except subprocess.TimeoutExpired:
         self._result("timeout", f"timeout after {self.timeout} s. Check the radar state, or run --restore over SSH.")
         return
       lines, headline = _summary(proc.stdout or "", proc.stderr or "")
+      if self.lock and proc.returncode == 0:
+        old = files.read_state(self.dir) or {}
+        files.write_state(self.dir, fw=str(old.get("fw", "")), unlocked=False, survey=str(old.get("survey", "not_needed")))
       self._result("ok" if proc.returncode == 0 else "failed", headline, proc.returncode, lines)
       cloudlog.warning(f"xcp auto setup: finished rc={proc.returncode}: {headline}")
     except Exception as exc:

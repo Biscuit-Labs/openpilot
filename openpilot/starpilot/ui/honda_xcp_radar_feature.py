@@ -27,7 +27,7 @@ class HondaXcpRadarFeature:
     setup = (self._setup_row(binding),)
     if not xcp_auto_setup.unlock_completed(self.directory):
       return setup
-    return (*setup, *(self._row(key, label, reason, binding) for key, label, reason in
+    return (*setup, *self._lock_rows(binding), *(self._row(key, label, reason, binding) for key, label, reason in
                       ((KEY, LABEL, REASON), (LEAD_POLICY_KEY, LEAD_POLICY_LABEL, LEAD_POLICY_REASON))))
 
   def _setup_status(self):
@@ -50,6 +50,37 @@ class HondaXcpRadarFeature:
       available=available and self.owner.authority("preferences"),
       reason=reason,
     )
+
+  def _lock_status(self):
+    capable = assist_capability(self.owner.vehicle_params(), self.owner.params) is not None
+    return xcp_auto_setup.lock_button_status(capable, self.directory)
+
+  def _lock_rows(self, binding):
+    status = self._lock_status()
+    if status is None:
+      return ()
+    available, value, reason = status
+    return (FeatureRow(
+      xcp_auto_setup.LOCK_KEY,
+      xcp_auto_setup.LOCK_LABEL,
+      value,
+      capability=binding,
+      vehicle_fingerprint=self.owner.vehicle_fingerprint(),
+      available=available and self.owner.authority("preferences"),
+      reason=reason,
+    ),)
+
+  def apply_lock(self, request):
+    """Confirmed press: only writes the lock request file. The manager runs --disable, and only while offroad."""
+    if request.key != xcp_auto_setup.LOCK_KEY or request.value != "confirm" or request.dependencies or request.related_source is not None:
+      return False
+    if not (self.owner.authority("preferences") and request.capability == self.capability() and
+            bool(request.vehicle_fingerprint) and request.vehicle_fingerprint == self.owner.vehicle_fingerprint()):
+      return False
+    status = self._lock_status()
+    if status is None or not status[0]:
+      return False
+    return xcp_auto_setup.write_lock_request(self.directory)
 
   def apply_setup(self, request):
     """Confirmed press: only writes the request file. The manager runs it, and only while offroad."""

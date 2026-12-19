@@ -42,6 +42,8 @@ DESCRIPTIONS = {
                      'which read the radar\'s own tracking for steadier lead distance and speed. Both appear here once it succeeds. ' +
                      'Park with the ignition on and Drive Mode set to Offroad. Takes up to 3 minutes; openpilot pauses while it runs. ' +
                      'If your radar firmware is not mapped yet it captures a survey file for the devs instead. Grey once done.'),
+  'xcp_auto_lock': ("Turns the radar's XCP access back off (stock setting) and hides XCP Radar Assist and Lead Policy. " +
+                    'Park with the ignition on and Drive Mode set to Offroad; takes under a minute.'),
   'AlphaHondaXcpRadarAssist': (
     "XCP is a diagnostic protocol the Bosch radar unit speaks. Through it we read the radar's own " +
     "tracking data at 20 Hz: Doppler-measured speed and acceleration of the car ahead. Normally " +

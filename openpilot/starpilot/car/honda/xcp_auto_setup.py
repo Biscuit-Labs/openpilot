@@ -15,10 +15,13 @@ from types import SimpleNamespace
 
 DIR = Path("/data/xcp_fd07_backups")
 REQUEST_NAME = "auto_setup_request.json"
+LOCK_REQUEST_NAME = "auto_lock_request.json"
 RESULT_NAME = "auto_setup_result.json"
 STATE_NAME = "xcp_auto_state.json"
 KEY = "xcp_auto_setup"
 LABEL = "Set up XCP automatically"
+LOCK_KEY = "xcp_auto_lock"
+LOCK_LABEL = "Lock XCP (back to stock)"
 
 
 def _now() -> float:
@@ -58,8 +61,17 @@ def write_request(directory: Path = DIR, now=_now) -> bool:
   return True
 
 
+def write_lock_request(directory: Path = DIR, now=_now) -> bool:
+  try:
+    _atomic_write(directory / LOCK_REQUEST_NAME, {"requested_at": now()})
+  except OSError:
+    return False
+  return True
+
+
 def pending(directory: Path = DIR) -> bool:
-  return (directory / REQUEST_NAME).exists()
+  """True while a setup or lock request is waiting for the manager."""
+  return (directory / REQUEST_NAME).exists() or (directory / LOCK_REQUEST_NAME).exists()
 
 
 def read_result(directory: Path = DIR) -> dict | None:
@@ -124,3 +136,13 @@ def button_status(radar_fw: str | None, capable: bool, directory: Path = DIR) ->
     return False, "Done", f"Radar firmware {radar_fw} is already supported and XCP is unlocked."
   value = str(result.get("status", "Ready")).capitalize() if result else "Ready"
   return True, value, "Unlocks XCP and turns on XCP Radar Assist, or captures a survey for a new radar firmware." + last
+
+
+def lock_button_status(capable: bool, directory: Path | None = None) -> tuple[bool, str, str] | None:
+  """(available, value, reason) for the Lock row, or None (row hidden) unless the automatic unlock completed."""
+  directory = DIR if directory is None else directory
+  if not capable or not unlock_completed(directory):
+    return None
+  if pending(directory):
+    return False, "Requested", "Waiting for the manager to start it. Keep the car parked with ignition on."
+  return True, "Ready", "Turns the radar's XCP access back off (stock setting) and hides XCP Radar Assist and Lead Policy."

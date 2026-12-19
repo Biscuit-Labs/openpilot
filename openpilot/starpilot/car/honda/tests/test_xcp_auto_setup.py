@@ -253,3 +253,47 @@ def test_oneshot_refuses_stale_request_without_ignition(tmp_path):
   files.write_request(tmp_path)
   oneshot.step(False, alive, ignition=False)
   assert not calls and not files.pending(tmp_path) and files.read_result(tmp_path)["status"] == "refused"
+
+
+# ---- Lock XCP (back to stock) -----------------------------------------------------------------------------------
+
+def test_lock_button_hidden_until_unlocked(tmp_path):
+  assert files.lock_button_status(True, tmp_path) is None
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  assert files.lock_button_status(False, tmp_path) is None  # not capable
+  ok, value, _ = files.lock_button_status(True, tmp_path)
+  assert ok and value == "Ready"
+  files.write_lock_request(tmp_path)
+  assert files.lock_button_status(True, tmp_path)[0] is False and files.pending(tmp_path)
+
+
+def test_lock_request_runs_disable_and_flips_state(tmp_path):
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  calls = []
+  oneshot, alive = _oneshot(tmp_path, lambda cmd, **k: calls.append(cmd) or _done(out="XCP post-disable CONNECT: NO REPLY (disabled cleanly)\n")())
+  files.write_lock_request(tmp_path)
+  oneshot.step(False, alive)
+  assert calls and calls[0][2:] == ["--disable", "--parked"]
+  assert not files.pending(tmp_path) and files.read_result(tmp_path)["status"] == "ok"
+  assert files.unlock_completed(tmp_path) is False and files.read_state(tmp_path)["fw"] == MAPPED_FW
+
+
+def test_lock_failure_keeps_state(tmp_path):
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  oneshot, alive = _oneshot(tmp_path, _done(rc=1, out="ERROR: radar did not answer\n"))
+  files.write_lock_request(tmp_path)
+  oneshot.step(False, alive)
+  assert files.unlock_completed(tmp_path) is True
+  assert files.read_result(tmp_path)["status"] == "failed" and "radar did not answer" in files.read_result(tmp_path)["headline"]
+
+
+def test_lock_refused_when_onroad_or_not_unlocked(tmp_path):
+  calls = []
+  oneshot, alive = _oneshot(tmp_path, lambda *a, **k: calls.append(a))
+  files.write_lock_request(tmp_path)
+  oneshot.step(False, alive)  # no state file: nothing to lock
+  assert not calls and files.read_result(tmp_path)["status"] == "refused"
+  files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
+  files.write_lock_request(tmp_path)
+  oneshot.step(True, alive)  # onroad
+  assert not calls and files.unlock_completed(tmp_path) is True

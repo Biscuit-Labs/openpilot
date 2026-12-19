@@ -51,6 +51,43 @@ def _done(rc=0, out="FW x supported: XCP unlocked\n", err=""):
   return lambda cmd, **k: _FakeProc(cmd, rc, out, err)
 
 
+# ---- ignition-session id (xcpd's drive id) ----------------------------------------------------------------------
+
+def test_drive_session_written_only_on_offroad_to_onroad_transition(tmp_path):
+  o, alive = _oneshot(tmp_path, _done())
+  o.step(False, alive)
+  assert files.drive_session_id(tmp_path) is None  # offroad: nothing yet
+  o.step(True, alive)
+  first = files.drive_session_id(tmp_path)
+  assert first is not None
+  for _ in range(5):
+    o.step(True, alive)
+  assert files.drive_session_id(tmp_path) == first  # onroad: unchanged
+  o.step(False, alive)
+  assert files.drive_session_id(tmp_path) == first  # going offroad keeps it until the next ignition
+  o.step(True, alive)
+  second = files.drive_session_id(tmp_path)
+  assert second is not None and second != first
+
+
+def test_drive_session_kept_when_manager_starts_onroad(tmp_path):
+  o, alive = _oneshot(tmp_path, _done())
+  o.step(True, alive)  # no file yet: made
+  sid = files.drive_session_id(tmp_path)
+  assert sid is not None
+  o2, alive2 = _oneshot(tmp_path, _done())  # manager restarted mid-drive: same session
+  o2.step(True, alive2)
+  assert files.drive_session_id(tmp_path) == sid
+
+
+def test_drive_session_id_fails_to_none(tmp_path):
+  assert files.drive_session_id(tmp_path) is None
+  (tmp_path / files.SESSION_NAME).write_text("not json")
+  assert files.drive_session_id(tmp_path) is None
+  (tmp_path / files.SESSION_NAME).write_text('{"id": "../x"}')
+  assert files.drive_session_id(tmp_path) is None
+
+
 # ---- grey-out -------------------------------------------------------------------------------------------------
 
 def test_available_when_capable_and_not_done(tmp_path):

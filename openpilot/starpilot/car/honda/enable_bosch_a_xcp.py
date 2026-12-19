@@ -40,6 +40,7 @@ XCP_RX = 0x1EC00179
 
 MIN_STANDSTILL_SPEED_SAMPLES = 3  # valid speed frames, all ~0, needed in the passive window before the parked check passes
 ENGINE_DATA_ID = 0x158  # Honda ENGINE_DATA: XMISSION_SPEED is big-endian uint16[0:2] * 0.01 km/h
+ENGINE_DATA_LEN = 8  # honda DBC: BO_ 344 ENGINE_DATA: 8, COUNTER 61|2 and CHECKSUM 59|4 in byte 7
 
 SAFETY_SILENT = 0
 SAFETY_ALLOUTPUT = 17
@@ -248,6 +249,17 @@ def check_pandad_stopped() -> None:
     )
 
 
+def _engine_data_counter(data: bytes) -> int | None:
+  """COUNTER of a well-formed ENGINE_DATA frame (DBC length and Honda checksum), else None."""
+  if len(data) != ENGINE_DATA_LEN:
+    return None
+  _ensure_comma_sys_path()
+  honda_checksum = importlib.import_module("opendbc.car.honda.hondacan").honda_checksum
+  if honda_checksum(ENGINE_DATA_ID, None, bytearray(data)) != data[-1] & 0xF:
+    return None
+  return (data[-1] >> 4) & 0x3
+
+
 def check_ignition_and_passive_standstill(
   panda,
   *,
@@ -270,6 +282,7 @@ def check_ignition_and_passive_standstill(
   max_speed_kph = 0.0
   rx_count = 0
   speed_samples = 0
+  last_counter = None
   deadline = time.monotonic() + listen_s
   while time.monotonic() < deadline:
     for msg in panda.can_recv():
@@ -277,7 +290,12 @@ def check_ignition_and_passive_standstill(
       if rx_bus != bus:
         continue
       rx_count += 1
-      if addr == ENGINE_DATA_ID and len(data) >= 2:
+      counter = _engine_data_counter(data) if addr == ENGINE_DATA_ID else None
+      if counter is not None:
+        in_sequence = last_counter is None or counter == (last_counter + 1) & 0x3
+        last_counter = counter
+        if not in_sequence:
+          continue  # counter skipped or repeated: not a trustworthy sample
         # 0xFEFF/0xFFFF can be invalid sentinel on some states; treat >300 km/h as invalid only if == 0xFFFF
         raw = int.from_bytes(data[0:2], "big")
         if raw != 0xFFFF:

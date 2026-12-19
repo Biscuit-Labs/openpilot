@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from opendbc.car.honda.hondacan import honda_checksum
 import openpilot.starpilot.car.honda.enable_bosch_a_xcp as tool
 
 
@@ -68,7 +69,7 @@ class _FakeRadar:
     self.tuple_len = tuple_len
     # default: a stopped car streaming valid 0 km/h ENGINE_DATA frames on every run; a given list is delivered once (so [] = silent bus)
     self._passive_stream = passive_frames is None
-    self.passive_frames = [(0x158, 0, bytes(8), tool.DEFAULT_BUS)] * 5 if passive_frames is None else list(passive_frames)
+    self.passive_frames = [_speed_frame(0, counter=i) for i in range(4)] if passive_frames is None else list(passive_frames)
     self._passive_drained = False
     self.ignition_line = ignition_line
     self.fail_write_midway = fail_write_midway
@@ -338,28 +339,57 @@ def test_tla_47byte_fd07_uses_index_6(tmp_path):
   assert radar.fd07[6] == 1 and radar.fd07[7] == 0
 
 
-def _speed_frame(raw: int, bus: int | None = None) -> tuple:
-  return (0x158, 0, raw.to_bytes(2, "big") + bytes(6), tool.DEFAULT_BUS if bus is None else bus)
+def _speed_frame(raw: int, bus: int | None = None, counter: int = 0, *, checksum: bool = True, length: int = 8) -> tuple:
+  # ENGINE_DATA 0x158 (DBC: 8 bytes, COUNTER 61|2, CHECKSUM 59|4 in byte 7)
+  dat = bytearray(raw.to_bytes(2, "big") + bytes(6))
+  dat[7] = (counter & 3) << 4
+  if checksum:
+    dat[7] |= honda_checksum(0x158, None, dat)
+  return (0x158, 0, bytes(dat[:length]), tool.DEFAULT_BUS if bus is None else bus)
+
+
+def _speed_frames(raw: int, n: int, bus: int | None = None) -> list[tuple]:
+  return [_speed_frame(raw, bus, counter=i) for i in range(n)]
+
+
+def test_parked_check_ignores_malformed_speed_frames(tmp_path):
+  fd07 = bytes(48)
+  n = tool.MIN_STANDSTILL_SPEED_SAMPLES
+  bad_counter = [_speed_frame(0, counter=0)] * n  # counter never advances
+  for frames in ([_speed_frame(0, counter=i, length=2) for i in range(n)],
+                 [_speed_frame(0, counter=i, checksum=False) for i in range(n)],
+                 bad_counter):
+    radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=frames)
+    with pytest.raises(RuntimeError, match="Could not read vehicle speed"):
+      _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+    assert tool.SAFETY_ALLOUTPUT not in radar.safety_history and radar.nvm_writes == 0
+  # malformed frames are neither counted nor treated as moving; a corrupt high speed does not trip the moving check
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=[_speed_frame(5000, checksum=False, counter=1), *_speed_frames(0, n)])
+  assert _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])["standstill_check"]["speed_samples"] == n
+  # a valid moving frame refuses
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=_speed_frames(1234, n))
+  with pytest.raises(RuntimeError, match="Vehicle moving"):
+    _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
 
 
 def test_parked_check_needs_valid_speed_samples(tmp_path):
   fd07 = bytes(48)
   other_bus = tool.DEFAULT_BUS + 1
   # no samples at all, only the 0xFFFF "invalid" sentinel, speed on another bus, or too few samples: all refuse before any write
-  for frames in ([], [_speed_frame(0xFFFF)] * 5, [_speed_frame(0, other_bus)] * 5, [_speed_frame(0)] * (tool.MIN_STANDSTILL_SPEED_SAMPLES - 1)):
+  for frames in ([], _speed_frames(0xFFFF, 5), _speed_frames(0, 5, other_bus), _speed_frames(0, tool.MIN_STANDSTILL_SPEED_SAMPLES - 1)):
     radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=frames)
     with pytest.raises(RuntimeError, match="Could not read vehicle speed.*ignition is on"):
       _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
     assert tool.SAFETY_ALLOUTPUT not in radar.safety_history and radar.nvm_writes == 0
   # enough valid ~0 samples pass and are reported
-  radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=[_speed_frame(0)] * tool.MIN_STANDSTILL_SPEED_SAMPLES)
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=_speed_frames(0, tool.MIN_STANDSTILL_SPEED_SAMPLES))
   res = _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
   assert res["standstill_check"]["speed_samples"] == tool.MIN_STANDSTILL_SPEED_SAMPLES
 
 
 def test_safety_gates_and_failure_cleanup(tmp_path):
   fd07 = bytes(48)
-  moving_frame = (0x158, 0, (1234).to_bytes(2, "big") + bytes(6), tool.DEFAULT_BUS)
+  moving_frame = _speed_frame(1234)
   radar_moving = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=[moving_frame])
   with pytest.raises(RuntimeError, match="Vehicle moving"):
     _run(radar_moving, ["--enable", "--parked", "--backup-dir", str(tmp_path)])

@@ -13,6 +13,7 @@ from opendbc.car.structs import car
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.pandad import can_list_to_can_capnp
+from openpilot.starpilot.car.honda import xcp_auto_setup
 import openpilot.starpilot.car.honda.xcp_radar_logger as xcp_mod
 from openpilot.starpilot.car.honda.xcp_radar_logger import NUM_SLOTS, REC0, STRIDE, XCP_BUS, XCP_CTO, XCP_DTO, XcpRadarLogger
 from openpilot.starpilot.car.honda.tests.conftest import cp_with_radar_fw
@@ -260,6 +261,66 @@ def test_xcpd_does_nothing_when_connected_radar_fw_differs_from_unlock_state():
     sender=msg_mod.sender,
   )
   assert msg_mod.sender.sent == [] and msg_mod.pm_creations == []
+
+
+def _run_xcpd_with_fake_verifier(monkeypatch, params, on_radar_state=None):
+  """One short xcpd run with the derived layout in "candidate" status; returns the fake DriveVerifier it created."""
+  import openpilot.starpilot.car.honda.xcpd as xcpd_mod
+  made = []
+
+  class _Verifier:
+    active = True
+
+    def __init__(self, radar_fw, directory=None, now=None, drive_id=None):
+      self.drive_id = drive_id
+      made.append(self)
+
+    def observe(self, *_a):
+      pass
+
+    def on_lead(self, *_a):
+      pass
+
+    def flush(self):
+      pass
+
+  monkeypatch.setattr(xcpd_mod.xcp_derived_layout, "status", lambda _fw: xcpd_mod.xcp_derived_layout.CANDIDATE)
+  monkeypatch.setattr(xcpd_mod.xcp_derived_layout, "DriveVerifier", _Verifier)
+  stop = threading.Event()
+  msg_mod = _ScriptedMessaging(bytearray(NUM_SLOTS * STRIDE), stop, [1_000_000_000], max_cycles=12)
+  msg_mod.car_state_queue.append(SimpleNamespace(carState=SimpleNamespace(vEgo=0.0)))
+  if on_radar_state is not None:
+    recv = msg_mod.recv_one_or_none
+    msg_mod.recv_one_or_none = lambda sock: on_radar_state() if sock.topic == "radarState" else recv(sock)
+  run_xcpd(params=params, messaging_mod=msg_mod, stop_event=stop, clock_ns=lambda: msg_mod.clock[0], sender_lock_path=None,
+           shm_path=None, assist_shm_path=None, poll_sleep_s=0.002, sender=msg_mod.sender)
+  assert len(made) == 1
+  return made[0]
+
+
+def test_drive_id_is_the_ignition_session_not_the_route(monkeypatch, xcp_unlocked_state):
+  # Codex: restarting loggerd (new CurrentRoute) and xcpd in one drive must not make a second drive id.
+  xcp_auto_setup.new_drive_session(xcp_unlocked_state)
+  sid = xcp_auto_setup.drive_session_id(xcp_unlocked_state)
+  assert sid is not None
+  ids = [_run_xcpd_with_fake_verifier(monkeypatch, _FakeParams({"AlphaHondaXcpRadarAssist": True, "CarParams": _bosch_a_cp_bytes(),
+                                                                "CurrentRoute": route})).drive_id
+         for route in ("2026-01-01--00-00-00--0", "2026-01-01--00-05-00--0")]
+  assert ids == [sid, sid]
+
+
+def test_drive_session_picked_up_late(monkeypatch, xcp_unlocked_state):
+  assert xcp_auto_setup.drive_session_id(xcp_unlocked_state) is None  # no session yet when xcpd starts
+  state = {"n": 0}
+
+  def on_radar_state():
+    state["n"] += 1
+    if state["n"] == 2:
+      xcp_auto_setup.new_drive_session(xcp_unlocked_state)
+
+  v = _run_xcpd_with_fake_verifier(monkeypatch, _FakeParams({"AlphaHondaXcpRadarAssist": True, "CarParams": _bosch_a_cp_bytes()}),
+                                   on_radar_state)
+  assert v.drive_id is not None and v.drive_id == xcp_auto_setup.drive_session_id(xcp_unlocked_state)
 
 
 def test_drive_verifier_lead_skips_invalid_events_and_uses_log_mono_time():

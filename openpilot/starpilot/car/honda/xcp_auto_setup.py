@@ -10,6 +10,7 @@ import json
 import os
 import re
 import tempfile
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ REQUEST_NAME = "auto_setup_request.json"
 LOCK_REQUEST_NAME = "auto_lock_request.json"
 RESULT_NAME = "auto_setup_result.json"
 STATE_NAME = "xcp_auto_state.json"
+SESSION_NAME = "drive_session"  # ignition-session id the manager writes when the device goes onroad (xcpd's drive id)
 KEY = "xcp_auto_setup"
 LABEL = "Set up XCP automatically"
 LOCK_KEY = "xcp_auto_lock"
@@ -91,6 +93,23 @@ def _read(path: Path) -> dict | None:
   except (OSError, ValueError):
     return None
   return doc if isinstance(doc, dict) else None
+
+
+def new_drive_session(directory: Path = DIR) -> bool:
+  """Start a new ignition session (a fresh uuid4 hex). The manager calls this when started goes False -> True."""
+  try:
+    _atomic_write(directory / SESSION_NAME, {"id": uuid.uuid4().hex})
+  except OSError:
+    return False
+  return True
+
+
+def drive_session_id(directory: Path | None = None) -> str | None:
+  """Id of the current ignition session, or None when missing or unreadable. Unlike loggerd's route it survives a loggerd or xcpd
+  restart; only a new offroad -> onroad transition changes it."""
+  doc = _read((DIR if directory is None else directory) / SESSION_NAME)
+  sid = doc.get("id") if doc else None
+  return sid if isinstance(sid, str) and re.fullmatch(r"[0-9a-f]{32}", sid) else None
 
 
 def write_request(directory: Path = DIR, now=_now) -> bool:

@@ -149,7 +149,7 @@ def _armed_lead_policy(monkeypatch):
   monkeypatch.setattr(_radar, "XCP_LEAD_POLICY", True)
 
 
-def test_assist_flag_file_gate(tmp_path):
+def test_assist_flag_file_gate(tmp_path, monkeypatch):
   # capability: supported Civic Bosch; hidden for unsupported vehicles (unchanged upstream gate).
   cp = _civic_cp()
   assert capability(cp) is not None
@@ -158,6 +158,7 @@ def test_assist_flag_file_gate(tmp_path):
                           passive=False, dashcamOnly=False)
   assert capability(other) is None
   # the lead policy follows the combined XCP Radar Assist toggle (file-level like the other StarPilot rows); default on
+  from openpilot.starpilot.car.honda import xcp_radar_assist as assist_mod
   from openpilot.starpilot.car.honda.xcp_radar_assist import KEY, LEAD_POLICY_KEY, lead_policy_enabled
 
   class SavedParams:
@@ -169,6 +170,11 @@ def test_assist_flag_file_gate(tmp_path):
   cp = cp_with_radar_fw(_civic_cp())
   assert lead_policy_enabled(None) is False
   assert lead_policy_enabled(params) is False  # no CarParams = no connected radar FW to match: off
+  reads = []
+  with monkeypatch.context() as m:
+    m.setattr(assist_mod, "read_saved", lambda *a, **k: reads.append(a) or (None, True))
+    m.setattr(assist_mod, "runtime_unlocked", lambda *a, **k: reads.append(a) or True)
+    assert lead_policy_enabled(params) is False and reads == []  # no CarParams: off before any state read
   assert lead_policy_enabled(params, cp) is True  # nothing saved = the default, on (conftest provides the unlock)
   (tmp_path / KEY).write_bytes(b"1")
   assert lead_policy_enabled(params, cp) is True

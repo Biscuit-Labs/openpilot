@@ -64,6 +64,7 @@ class XcpAutoSetup:
     self.timeout, self.pandad_wait, self.script, self.threaded = timeout, pandad_wait, script, threaded
     self.held = threading.Event()  # pandad must not run while set
     self.started = False
+    self._was_started: bool | None = None  # None until the first step
     self.lock = False
     self._busy = False
     self._done = False  # the final result was written: late reader output must not overwrite it
@@ -89,9 +90,17 @@ class XcpAutoSetup:
       except OSError:
         cloudlog.exception("xcp auto setup: could not write result")
 
+  def _track_session(self, started: bool) -> None:
+    """A new ignition session id when started goes False -> True (xcpd's drive id; loggerd/xcpd restarts keep it). At manager
+    start with started already True the existing id is kept, and one is made only when none exists."""
+    was, self._was_started = self._was_started, started
+    if started and (was is False or (was is None and files.drive_session_id(self.dir) is None)) and not files.new_drive_session(self.dir):
+      cloudlog.warning("xcp auto setup: could not write the drive session id")
+
   def step(self, started: bool, pandad_alive, ignition: bool = True) -> None:
     """Call once per manager loop, before ensure_running."""
     self.started = started
+    self._track_session(started)
     if self._busy:
       if files.pending(self.dir):  # a press during a run is discarded, not queued behind it
         cloudlog.warning("xcp auto setup: request ignored, a run is in progress")

@@ -271,6 +271,21 @@ def test_restarted_xcpd_in_same_drive_is_not_a_second_drive(tmp_path):
   assert v4.drives == 2
 
 
+def test_loggerd_and_xcpd_restart_in_one_session_is_one_drive(tmp_path):
+  # Codex: two route ids, 300 s of agreement each, but one ignition session id: must not promote.
+  sid = "a" * 32
+  v = _candidate(tmp_path, drive_id=sid)
+  _drive(v, 300)
+  v.flush()
+  v2 = dl.DriveVerifier(FW, tmp_path, drive_id=sid)
+  _drive(v2, 300)
+  v2.flush()
+  assert v2.drives == 1 and dl.status(FW, tmp_path) == "candidate"
+  v3 = dl.DriveVerifier(FW, tmp_path, drive_id="b" * 32)  # a new ignition cycle counts
+  _drive(v3, 100)
+  assert v3.drives == 2 and dl.status(FW, tmp_path) == "verified"
+
+
 def test_one_long_drive_is_not_enough(tmp_path):
   v = _candidate(tmp_path, drive_id="route-1")
   _drive(v, 900)

@@ -79,4 +79,6 @@ LEAD_POLICY_KEY = "HondaXcpLeadPolicy"
 
 def lead_policy_enabled(params, cp=None) -> bool:
   """Lead-policy behavior follows the combined XCP Radar Assist toggle (same gates as enabled()). Pass cp for the car check."""
-  return enabled(params, cp) if cp is not None else _toggle_on(params, None)
+  if cp is None:  # no connected radar FW to match: off, before any saved-toggle or state-file read
+    return False
+  return enabled(params, cp)

@@ -12,7 +12,7 @@ import openpilot.cereal.messaging as default_messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.car.honda import xcp_derived_layout
-from openpilot.starpilot.car.honda.xcp_auto_setup import cp_radar_fw, runtime_unlocked, unlock_completed
+from openpilot.starpilot.car.honda.xcp_auto_setup import cp_radar_fw, drive_session_id, runtime_unlocked, unlock_completed
 from openpilot.starpilot.car.honda.xcp_fw_survey import XcpFwSurvey
 from openpilot.starpilot.car.honda.xcp_radar_logger import (
   _DEFAULT_SENDER_LOCK_PATH,
@@ -31,17 +31,6 @@ def _drain_latest(sock, recv_fn):
       break
     latest = msg
   return latest
-
-
-def _drive_id(params) -> str | None:
-  """Stable id of this drive: CurrentRoute (set by loggerd at onroad start, same across xcpd restarts), None when unreadable."""
-  try:
-    raw = params.get("CurrentRoute")
-  except Exception:
-    return None
-  if isinstance(raw, (bytes, bytearray)):
-    raw = bytes(raw).decode("utf-8", errors="ignore")
-  return (raw.strip() or None) if isinstance(raw, str) else None
 
 
 def _feed_lead(verifier, rs_msg) -> None:
@@ -162,7 +151,7 @@ def run_xcpd(
     radar_state_sock = None
     radar_fw = cp_radar_fw(CP)
     if radar_fw is not None and xcp_derived_layout.status(radar_fw) == xcp_derived_layout.CANDIDATE:
-      drive_verifier = xcp_derived_layout.DriveVerifier(radar_fw, drive_id=_drive_id(params))
+      drive_verifier = xcp_derived_layout.DriveVerifier(radar_fw, drive_id=drive_session_id())
       if drive_verifier.active:
         verifier = drive_verifier
         radar_state_sock = messaging_mod.sub_sock("radarState", conflate=True)
@@ -186,8 +175,8 @@ def run_xcpd(
           logger.observe_radar_tracks(rd_msg.radarTracks, now_ns)
 
         if verifier is not None:
-          if verifier.drive_id is None:  # loggerd may publish CurrentRoute after xcpd started
-            verifier.drive_id = _drive_id(params)
+          if verifier.drive_id is None:  # the manager writes the session id when going onroad; pick it up if xcpd started first
+            verifier.drive_id = drive_session_id()
           rs_msg = _drain_latest(radar_state_sock, messaging_mod.recv_one_or_none)
           if rs_msg is not None:
             _feed_lead(verifier, rs_msg)

@@ -13,6 +13,7 @@ import numpy as np
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from openpilot.common.realtime import DT_MDL as DT
+from openpilot.starpilot.car.honda.radar_camera_witness import RADAR_TO_CAMERA
 from openpilot.starpilot.longitudinal.set_speed_assist import approach
 from openpilot.starpilot.longitudinal.set_speed_assist import controller as c
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import (Inhibit, SetSpeedAssistController, lead_confirmed, lead_launch,
@@ -286,17 +287,21 @@ class TestController(unittest.TestCase):
     self.assertEqual(ctl.inhibit, Inhibit.invalid)
 
 
-# --- lead launch: a confirmed lead (radar bank) driving off, below walking pace
+# --- lead launch: a confirmed lead (radar bank and the model agree) driving off, below walking pace
 V_LOW = 3.  # m/s, under MIN_SPEED
 TRACK = 7
 LAUNCHING = {'vLead': V_LOW + 1.5, 'aLeadK': 0., 'modelProb': 0.9, 'radar': True, 'radarTrackId': TRACK}  # leadOne fields
 LEAD = (V_LOW + 9., 1.5)  # dRel (6 m beyond 1 s of travel), vRel
 
 
-def launch_sm(v=V_LOW, lead=LEAD, fields=None, **kwargs):
+def launch_sm(v=V_LOW, lead=LEAD, fields=None, model_lead='agrees', **kwargs):
+  if model_lead == 'agrees' and lead is not None:
+    model_lead = (0.9, lead[0] + RADAR_TO_CAMERA)  # the model lead at the radar-bank lead's range
+  elif model_lead == 'agrees':
+    model_lead = None
   if lead is None:
-    return build_sm(v, **kwargs)
-  return build_sm(v, lead=lead, lead_fields={**LAUNCHING, 'vLead': v + lead[1], **(fields or {})}, **kwargs)
+    return build_sm(v, model_lead=model_lead, **kwargs)
+  return build_sm(v, lead=lead, lead_fields={**LAUNCHING, 'vLead': v + lead[1], **(fields or {})}, model_lead=model_lead, **kwargs)
 
 
 def lead_of(sm):
@@ -342,12 +347,28 @@ class TestLeadConfirmed(unittest.TestCase):
   def confirmed(self, sm):
     return lead_confirmed(sm, lead_of(sm))
 
-  def test_a_radar_bank_lead_confirms(self):
+  def test_radar_bank_lead_with_the_model_agreeing_confirms(self):
     self.assertTrue(self.confirmed(launch_sm()))
 
-  def test_everything_else_does_not(self):
+  def test_not_a_radar_bank_lead_does_not(self):
     self.assertFalse(self.confirmed(launch_sm(fields={'radar': False})))  # a vision-only lead
     self.assertFalse(self.confirmed(build_sm(V_LOW)))  # no lead at all
+
+  def test_vision_disagrees(self):
+    d = LEAD[0] + RADAR_TO_CAMERA
+    tol = max(c.CONFIRM_DIST_TOL_M, c.CONFIRM_DIST_TOL_FRAC * LEAD[0])
+    self.assertFalse(self.confirmed(launch_sm(model_lead=None)))  # the service has no leadsV3[0]
+    self.assertFalse(self.confirmed(launch_sm(model_lead=(c.CONFIRM_MODEL_PROB - 0.01, d))))  # model not sure
+    self.assertTrue(self.confirmed(launch_sm(model_lead=(c.CONFIRM_MODEL_PROB, d + tol - 0.01))))  # inside the tolerance
+    self.assertFalse(self.confirmed(launch_sm(model_lead=(0.9, d + tol + 0.01))))  # a different, farther car
+    self.assertFalse(self.confirmed(launch_sm(model_lead=(0.9, d - tol - 0.01))))  # a different, nearer car
+    self.assertFalse(self.confirmed(launch_sm(model_lead=(0.9, float('nan')))))
+
+  def test_the_tolerance_grows_with_range(self):
+    far = (60., 1.5)  # 10% = 6 m
+    d = far[0] + RADAR_TO_CAMERA
+    self.assertTrue(self.confirmed(launch_sm(lead=far, model_lead=(0.9, d + 5.9))))
+    self.assertFalse(self.confirmed(launch_sm(lead=far, model_lead=(0.9, d + 6.1))))
 
 
 class TestLaunchInTheController(unittest.TestCase):
@@ -368,9 +389,9 @@ class TestLaunchInTheController(unittest.TestCase):
     self.assertEqual((ctl.launch, ctl.gain, ctl.lift), (0., 0., 0.))
 
   def test_no_launch_for_a_lead_that_is_not_confirmed(self):
-    for fields in ({'radar': False}, {'modelProb': 0.}):
-      with self.subTest(fields=fields):
-        ctl, _ = self.launching(n=60, sm={'fields': fields})
+    for kw in ({'fields': {'radar': False}}, {'fields': {'modelProb': 0.}}, {'model_lead': (0.9, LEAD[0] + RADAR_TO_CAMERA + 20.)}, {'model_lead': None}):
+      with self.subTest(kw=kw):
+        ctl, _ = self.launching(n=60, sm=kw)
         self.assertEqual((ctl.launch, ctl.gain, ctl.lift), (0., 0., 0.))
 
   def test_launch_is_for_the_honda_gate_only(self):

@@ -38,11 +38,11 @@ def plan_ramp(v_ego: float, drop: float) -> np.ndarray:
 
 
 def build_sm(v_ego: float, plan_v=None, yaw_rate=0., lane_change=False, lead=None, lead_fields=None,
-             should_stop=False, left_blinker=False, right_blinker=False, lead_two=None) -> dict:
+             should_stop=False, left_blinker=False, right_blinker=False, lead_two=None, model_lead=None) -> dict:
   """Readers for the services the controller reads. plan_v and yaw_rate take a scalar or a
   33-point trajectory on the model's T_IDXS. lead: (dRel, vRel) of a present leadOne.
   lead_fields: more leadOne fields (vLead, aLeadK, modelProb, radar, radarTrackId, ...).
-  lead_two: fields of a present leadTwo."""
+  lead_two: fields of a present leadTwo. model_lead: (prob, x) of modelV2.leadsV3[0]."""
   cs = messaging.new_message('carState')
   cs.carState.vEgo = v_ego
   cs.carState.leftBlinker = left_blinker
@@ -53,6 +53,10 @@ def build_sm(v_ego: float, plan_v=None, yaw_rate=0., lane_change=False, lead=Non
   md.modelV2.velocity.x = vel.tolist()
   md.modelV2.orientationRate.z = np.broadcast_to(np.asarray(yaw_rate, dtype=float), T_IDXS.shape).tolist()
   md.modelV2.action.shouldStop = should_stop
+  if model_lead is not None:
+    md.modelV2.init('leadsV3', 3)
+    md.modelV2.leadsV3[0].prob = float(model_lead[0])
+    md.modelV2.leadsV3[0].x = [float(model_lead[1])]
   md.modelV2.meta.laneChangeState = log.LaneChangeState.laneChangeStarting if lane_change else log.LaneChangeState.off
 
   rs = messaging.new_message('radarState')

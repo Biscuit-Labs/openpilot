@@ -114,7 +114,7 @@ DESCRIPTIONS = {
   'SetSpeedAssist': ('Drive toward your set speed and following distance whenever the driving model holds back. ' +
                      'The model still makes every slowdown.'),
   'StockFollowMpcWins': ("On the stock planner, while steadily following a radar-confirmed lead, use the planner's follow distance for " +
-                         "your personality instead of letting the driving model hang back. Off: stock behaviour."),
+                         "your personality instead of letting the driving model hang back. Off: stock behavior."),
   'ExperimentalEngageAtSetSpeed': ('With the upstream planner in Experimental mode, engaging sets the engage speed below ' +
                                    '(30-66 mph) or the current speed if faster. Off keeps the current speed, as in Chill. ' +
                                    'Applies with Set Speed Assist on too.'),

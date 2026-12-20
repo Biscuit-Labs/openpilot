@@ -99,7 +99,7 @@ def test_param_key_and_saved_on(tmp_path):
   assert not saved_on(None) and not saved_on(object())  # no store / no such API
 
 
-def test_closed_when_off_unset_unreadable_or_unknown(tmp_path):
+def test_closed_when_off_unset_unreadable_or_unknown(tmp_path, monkeypatch):
   sm = make_sm()
   assert step(gate(tmp_path), sm) is not None  # the same frame is open when on
   assert step(gate(tmp_path, b"0"), sm) is None
@@ -115,12 +115,8 @@ def test_closed_when_off_unset_unreadable_or_unknown(tmp_path):
 
   def no_params():
     raise OSError("no params")
-  fg_default = fg._default_params
-  fg._default_params = no_params
-  try:
-    assert step(FollowGate(None, dt=DT), sm) is None
-  finally:
-    fg._default_params = fg_default
+  monkeypatch.setattr(fg, "_default_params", no_params)
+  assert step(FollowGate(None, dt=DT), sm) is None
 
 
 def test_setting_is_read_at_most_once_a_second_and_applies_live(tmp_path):

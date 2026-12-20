@@ -1460,7 +1460,7 @@ class FeatureSettingsOwner:
                                        "The model still makes every slowdown."))
       rows.append(self._bool_row(FOLLOW_MPC_WINS_KEY, "Follow Distance From Planner", self.authority("preferences"),
                                 reason="On the stock planner, while steadily following a radar-confirmed lead, use the planner's follow " +
-                                       "distance for your personality instead of letting the driving model hang back. Off: stock behaviour."))
+                                       "distance for your personality instead of letting the driving model hang back. Off: stock behavior."))
       engage_at_set_speed = self._bool_row(ENGAGE_AT_SET_SPEED_KEY, "Engage at set speed in Experimental", self.authority("preferences"),
                                            reason="With the upstream planner in Experimental mode, engaging sets the engage speed " +
                                                   "below (30-66 mph) or the current speed if faster. Off keeps the current speed. " +

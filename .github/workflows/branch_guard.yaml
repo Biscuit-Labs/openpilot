@@ -1,11 +1,11 @@
 name: branch guard
 
-# The Honda-PTM branch flow (docs/BRANCH_WORKFLOW.md). The rulesets require this job on every long-lived branch.
+# The Honda-ATM branch flow (docs/BRANCH_WORKFLOW.md). The rulesets require this job on every long-lived branch.
 on:
   pull_request:
     types: [opened, reopened, synchronize, edited, ready_for_review]
   push:
-    branches: [Honda-PTM-Clean]
+    branches: [Honda-ATM-Clean]
   workflow_dispatch:
 
 permissions:
@@ -33,6 +33,6 @@ jobs:
         HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         REPO: ${{ github.repository }}
       run: python3 tools/ci/branch_guard.py "$BASE" "$HEAD" "$HEAD_REPO" "$REPO" "$HEAD_SHA"
-    - name: Check Honda-PTM-Clean is Honda-PTM-Stable plus exactly the clean changes
-      if: (github.event_name == 'pull_request' && github.base_ref == 'Honda-PTM-Clean') || github.ref == 'refs/heads/Honda-PTM-Clean'
-      run: python3 tools/night_star_port/check_clean_branch.py origin/Honda-PTM-Stable HEAD
+    - name: Check Honda-ATM-Clean is Honda-ATM-Stable plus exactly the clean changes
+      if: (github.event_name == 'pull_request' && github.base_ref == 'Honda-ATM-Clean') || github.ref == 'refs/heads/Honda-ATM-Clean'
+      run: python3 tools/night_star_port/check_clean_branch.py origin/Honda-ATM-Stable HEAD

@@ -12,6 +12,15 @@ def in_branch(*members):
 
 
 class TestBranchGuard(unittest.TestCase):
+  def test_release_channels(self):
+    self.assertEqual((TESTING, STAGE, STABLE, CLEAN),
+                     ('Honda-ATM-Angle-Testing', 'Honda-ATM-Staging', 'Honda-ATM-Stable', 'Honda-ATM-Clean'))
+    for suffix in ('Testing', 'Stage', 'Stable', 'Clean', 'Testing-starport-sync'):
+      legacy = 'Honda-PTM-' + suffix
+      for target in (TESTING, STAGE, STABLE, CLEAN):
+        self.assertTrue(violations(legacy, target, REPO, REPO))
+        self.assertTrue(violations(target, legacy, REPO, REPO))
+
   def test_promotions_go_one_step_at_a_time(self):
     self.assertEqual(violations(STAGE, TESTING, REPO, REPO), [])
     self.assertEqual(violations(STABLE, STAGE, REPO, REPO), [])

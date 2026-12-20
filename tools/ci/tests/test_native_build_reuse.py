@@ -47,7 +47,7 @@ class NativeBuildReuseTests(unittest.TestCase):
 
   def test_a_job_skipped_for_lint_cannot_let_a_pull_request_merge(self):
     # A skipped required check counts as passed, so static analysis itself must be required wherever these are.
-    for ruleset in ('honda-ptm-testing.json', 'honda-ptm-branches.json'):
+    for ruleset in ('honda-atm-testing.json', 'honda-atm-branches.json'):
       with self.subTest(ruleset=ruleset):
         rules = json.loads((ROOT / '.github/rulesets' / ruleset).read_text())['rules']
         required = [check['context'] for rule in rules if rule['type'] == 'required_status_checks'

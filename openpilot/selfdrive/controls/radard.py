@@ -293,6 +293,7 @@ def model_path(model) -> tuple[np.ndarray, np.ndarray] | None:
 class RadarD:
   def __init__(self, delay: float = 0.0, *, adjacent_enabled: bool = False, radar_available: bool = False,
                clock_pair_fn=None, honda_bosch_a_radar: bool = False, use_voacc: bool = False,
+               honda_bosch_a_xcp_assist: bool = False,
                path_aware_low_speed: bool = False, ford_raw_radar: bool = False, tesla_preap_radar: bool = False):
     self.use_voacc = use_voacc
     self.path_aware_low_speed = path_aware_low_speed
@@ -308,8 +309,8 @@ class RadarD:
       self.tesla_preap = PreAPRadarPolicy()
     if honda_bosch_a_radar:
       from openpilot.starpilot.car.honda.radar import BoschALeadPolicy
-      self.honda_bosch_a = BoschALeadPolicy()
-    from opendbc.car.honda.bosch_a_radar import BOSCH_A_FREQ_HZ
+      self.honda_bosch_a = BoschALeadPolicy(xcp_assist=honda_bosch_a_xcp_assist)
+    from opendbc.car.honda.bosch_a_radar import BOSCH_A_FREQ_HZ  # the measured sweep rate (14.35 Hz), not a round 15
     self.kalman_params = KalmanParams(1.0 / BOSCH_A_FREQ_HZ if self.honda_bosch_a is not None else DT_MDL)
     self.lead_prob_filters = [FirstOrderFilter(0.0, 0.2, DT_MDL) for _ in range(2)]
 
@@ -544,13 +545,24 @@ def main() -> None:
 
   from opendbc.car.honda.bosch_a_radar import bosch_a_radar_platform
   honda_bosch_a = CP.brand == "honda" and bosch_a_radar_platform(CP.carFingerprint) and not CP.radarUnavailable
+  from openpilot.starpilot.car.honda.xcp_radar_assist import enabled as xcp_assist_enabled
+  honda_bosch_a_xcp = honda_bosch_a and xcp_assist_enabled(params, CP)
+  if honda_bosch_a_xcp:
+    # Lead policy (radar.py XCP_LEAD_POLICY) follows the same combined toggle, read once at start-up
+    from openpilot.starpilot.car.honda import radar as honda_radar
+    from openpilot.starpilot.car.honda.xcp_radar_assist import lead_policy_enabled
+    honda_radar.arm_lead_policy(lead_policy_enabled(params, CP))
+    cloudlog.warning(f"radard xcp lead policy: {'on' if honda_radar.XCP_LEAD_POLICY else 'off'}")
 
   # *** setup messaging
   # Honda Bosch-A: card's starpilotCarState carries the radar points' F0 STATUS (radar_point_status); not a validity input
   status_carrier = ['starpilotCarState'] if honda_bosch_a else []
+  optional_services = list(status_carrier)
+  if honda_bosch_a_xcp:
+    optional_services.append('xcpRadar')
+  sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'] + optional_services, poll='modelV2',
+                           ignore_alive=optional_services, ignore_avg_freq=optional_services, ignore_valid=optional_services)
   from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active, planner_cp
-  sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'] + status_carrier, poll='modelV2',
-                           ignore_alive=status_carrier, ignore_avg_freq=status_carrier, ignore_valid=status_carrier)
   conditional_cp = planner_cp(CP) if icbm_planner_active(CP, params) else CP
   adjacent_enabled = feature_enabled(params, conditional_cp, 'conditional', os.environ) and 'REPLAY' not in os.environ
   pm = messaging.PubMaster(['radarState', 'starpilotRadarState'] if adjacent_enabled else ['radarState'])
@@ -558,6 +570,7 @@ def main() -> None:
   from openpilot.starpilot.car.tesla.preap_radard import is_preap_radar
   RD = RadarD(CP.radarDelay, adjacent_enabled=adjacent_enabled, radar_available=not CP.radarUnavailable,
               honda_bosch_a_radar=honda_bosch_a, use_voacc=voacc_selected(params, CP),
+              honda_bosch_a_xcp_assist=honda_bosch_a_xcp,
               path_aware_low_speed=corolla_eligible(CP), ford_raw_radar=CP.brand == "ford" and raw_radar_enabled(CP),
               tesla_preap_radar=is_preap_radar(CP))
   set_core_affinity([3, 5])

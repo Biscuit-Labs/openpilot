@@ -37,6 +37,7 @@ from openpilot.starpilot.longitudinal.set_speed_assist.controller import PARAM a
 from openpilot.selfdrive.car.cruise import (ENGAGE_AT_SET_SPEED_KEY, ENGAGE_SPEED_DEFAULT_MPH, ENGAGE_SPEED_KEY, ENGAGE_SPEED_MAX_MPH,
                                             ENGAGE_SPEED_MIN_MPH)
 from openpilot.starpilot.longitudinal.planner_selection import KEY as PLANNER_SELECTION_KEY, save_selection
+from openpilot.starpilot.longitudinal.sp_planner_only import SP_ONLY_KEYS, sp_planner_notes, starpilot_planner_selected
 
 from openpilot.starpilot.longitudinal.profile_document import (
   ACCELERATION_SPEEDS_MPH, CURVE_BOUNDS,
@@ -99,6 +100,9 @@ from openpilot.starpilot.ui.preap_radar_feature import PreAPRadarFeature, KEYS a
 from openpilot.starpilot.ui.gm_tune_feature import GmTuneFeature, GmTruckFeature, GmEvPresetFeature
 from openpilot.starpilot.car.gm.tune_preferences import KEY as GM_TUNE_KEY
 from openpilot.starpilot.car.gm.radar_recovery import KEY as RADAR_RECOVERY_KEY
+from openpilot.starpilot.car.honda.xcp_radar_assist import KEY as XCP_RADAR_ASSIST_KEY
+from openpilot.starpilot.car.honda.xcp_auto_setup import KEY as XCP_AUTO_SETUP_KEY, LOCK_KEY as XCP_AUTO_LOCK_KEY
+from openpilot.starpilot.ui.honda_xcp_radar_feature import HondaXcpRadarFeature
 from openpilot.starpilot.ui.volt_radar_feature import VoltRadarFeature
 from openpilot.starpilot.ui.panda_wake_feature import PandaWakeFeature
 from openpilot.starpilot.panda_wake import KEYS as PANDA_WAKE_KEYS
@@ -111,6 +115,14 @@ from openpilot.starpilot.curve_speed.preferences import (
 )
 from openpilot.starpilot.curve_speed.actions import ACTION_KEYS as CURVE_ACTION_KEYS, apply_learning, learning_snapshot
 from openpilot.starpilot.controllers.toyota_cruise import capability as toyota_cruise_capability
+
+
+# The large menu links the manual tune page from its hub. Nothing on the device linked it before; Galaxy lists it itself.
+def large_hub(state: FeatureSettingsState) -> FeatureSettingsState:
+  if state.page != FeaturePage.HUB:
+    return state
+  return replace(state, rows=state.rows + (
+    FeatureRow("", "Manual Steering Tune", "Manual torque overrides; pauses Auto Learn", page=FeaturePage.TUNING, available=True),))
 
 
 EXCLUSIVE_PREFERENCES = {NUDGE_KEY: SET_SPEED_ASSIST_KEY, SET_SPEED_ASSIST_KEY: NUDGE_KEY}
@@ -185,6 +197,7 @@ class FeatureSettingsOwner:
     self.gm_truck = GmTruckFeature(self)
     self.gm_ev_preset = GmEvPresetFeature(self)
     self.volt_radar = VoltRadarFeature(self, galaxy=galaxy)
+    self.honda_xcp_radar = HondaXcpRadarFeature(self, galaxy=galaxy)
     self.panda_wake = PandaWakeFeature(self, galaxy=galaxy)
     self.traffic_profiles = TrafficFeature(self)
     self.lane_changes = LaneChangeFeature(
@@ -1158,6 +1171,7 @@ class FeatureSettingsOwner:
           self._gm_stop_capability("GMAutoHold") is not None or self.tesla_screen.capability() is not None or self.tesla_coop.capability() is not None or
           self.gm_tune.capability() is not None or self.gm_truck.capability() is not None or
           self.gm_ev_preset.capability() is not None or self.volt_radar.capability() is not None or
+          self.honda_xcp_radar.capability() is not None or
           self.panda_wake.capability() is not None or FordRearFogFeature(self).capability() is not None or
           self._honda_bcan_turn_signals_capability() is not None or
           self._honda_clear_dash_faults_capability() is not None or
@@ -1460,6 +1474,7 @@ class FeatureSettingsOwner:
                                        "Factory cruise still uses the car’s minimum speed."))
       if self._galaxy():
         rows.append(self._bool_row("DisengageOnAccelerator", "Disengage on Accelerator Pedal", self.authority("preferences")))
+        rows.extend(self.honda_xcp_radar.toggle_rows())
       document, raw, valid = self._document()
       for category, field, label, choices in (
         ('acceleration', 'selectedAccelerationProfile', 'Selected Acceleration Profile',
@@ -1621,6 +1636,7 @@ class FeatureSettingsOwner:
         if page == FeaturePage.LANE_CHANGE else
         "Adjust these preferences for your vehicle."
     )
+    rows = sp_planner_notes(rows, lambda: starpilot_planner_selected(self.params))
     return FeatureSettingsState(page, title, subtitle, tuple(self._with_default(row) for row in rows), parked, level=level)
 
   def apply(self, request: FeatureSettingsRequest, *, reset_default: bool = False) -> bool:
@@ -1636,6 +1652,8 @@ class FeatureSettingsOwner:
 
   def _apply(self, request: FeatureSettingsRequest, *, reset_default: bool = False) -> bool:
     key = request.key
+    if key in SP_ONLY_KEYS and not starpilot_planner_selected(self.params):
+      return False
     if key in ("LaneCentering", "Blendful"):
       return blendful_settings.apply_toggle(self, request)
     if key == "AlwaysOnLateral" and request.value == "On":
@@ -1699,6 +1717,12 @@ class FeatureSettingsOwner:
       return self.panda_wake.apply(request)
     if key == RADAR_RECOVERY_KEY:
       return self.volt_radar.apply(request)
+    if key == XCP_RADAR_ASSIST_KEY:
+      return self.honda_xcp_radar.apply(request)
+    if key == XCP_AUTO_SETUP_KEY:
+      return self.honda_xcp_radar.apply_setup(request)
+    if key == XCP_AUTO_LOCK_KEY:
+      return self.honda_xcp_radar.apply_lock(request)
     if key == "EVTuning":
       return self.gm_ev_preset.apply(request)
     if key == "TruckTuning":

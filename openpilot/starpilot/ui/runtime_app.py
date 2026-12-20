@@ -36,7 +36,7 @@ from openpilot.starpilot.drive_state.evidence import PhysicalSource
 from openpilot.starpilot.drive_state.control import DriveStateControl, LABELS
 from openpilot.starpilot.storage import starpilot_storage_root
 from openpilot.starpilot.ui.feature_settings_owner import (AGGRESSIVE_COOLING_DESCRIPTION, AGGRESSIVE_COOLING_KEY, FeatureSettingsOwner,
-                                                           cooling_available)
+  cooling_available, large_hub)
 from openpilot.starpilot.ui.conditional_feature import confirmation_question as conditional_question
 from openpilot.starpilot.ui.appearance_owner import AppearanceOwner
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
@@ -801,9 +801,11 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
                                        lateral_context=self._feature_authority("lane"), metric=bool(ui_state.is_metric),
                                        configure_while_driving=self._settings_preference_authority() or
                                        (favorite and self._favorite_authority()))
-    if self.profile == Profile.LARGE and state.page == FeaturePage.VEHICLE:
-      state = replace(state, rows=self._vehicle_selector().rows() + state.rows,
-                      subtitle="Vehicle selection applies at the next startup.")
+    if self.profile == Profile.LARGE:
+      state = large_hub(state)
+      if state.page == FeaturePage.VEHICLE:
+        state = replace(state, rows=self._vehicle_selector().rows() + state.rows,
+                        subtitle="Vehicle selection applies at the next startup.")
     if getattr(self, "_aol_save", None) is not None:
       state = replace(state, rows=tuple(replace(row, available=False, reason="Saving AOL preference…")
                                         if row.key == "AlwaysOnLateral" else row for row in state.rows))
@@ -1233,6 +1235,9 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
           self._confirm_lane_change(request)
         else:
           self.feature_request(request)
+    elif action.kind == "locked" and action.row is not None and action.row in state.rows:
+      from openpilot.system.ui.widgets.confirm_dialog import alert_dialog
+      gui_app.push_widget(alert_dialog(action.row.reason))  # info only, no request, no param write
     elif action.kind == "reset" and action.row is not None and action.row in state.rows:
       self._confirm_feature_reset(action.row)
     self._snapshot_cache = None

@@ -213,7 +213,7 @@ def test_other_cars_never_reset_saved_factors(tmp_path):
 def test_crv_gas_floor_and_start():
   from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, CivicGasLearner, HARD_LO
   assert CIVIC_CALIB.gas_hard_lo == HARD_LO == 0.6 and CIVIC_CALIB.start_gasfactor == 1.0
-  assert CRV_CALIB.gas_hard_lo == 0.3 and CRV_CALIB.start_gasfactor == 0.3
+  assert CRV_CALIB.gas_hard_lo == 0.3 and CRV_CALIB.start_gasfactor == 0.6
   crv = CivicGasLearner(0.3, 1.0, calib=CRV_CALIB)
   assert crv.raw_gasfactor == 0.3
   crv.load(0.1, 0.1)
@@ -231,7 +231,7 @@ def test_odyssey_gets_the_learner_with_its_own_calibration():
 
 
 def test_crv_and_civic_calibs_and_learner_class_unchanged():
-  assert gl.CRV_CALIB == gl.GasLearnerCalib(0.021, 1.0, 150.0, True, gas_hard_lo=0.3, start_gasfactor=0.3)
+  assert gl.CRV_CALIB == gl.GasLearnerCalib(0.021, 1.0, 150.0, True, gas_hard_lo=0.3, start_gasfactor=0.6)
   assert gl.CIVIC_CALIB == gl.GasLearnerCalib(0.013, 1.1, 150.0, False)
   for car, calib in ((CAR.HONDA_CRV_5G, gl.CRV_CALIB), (CAR.HONDA_CIVIC_BOSCH, gl.CIVIC_CALIB)):
     c = owner(car)

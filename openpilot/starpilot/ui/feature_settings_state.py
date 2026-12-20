@@ -10,6 +10,7 @@ FEATURE_HEADER_HEIGHT = 88
 FEATURE_BACK_WIDTH = 208
 FEATURE_ROW_TOP = 112
 FEATURE_ROW_HEIGHT = 154
+LOCKED_VALUE = "Locked"  # a visible row that cannot change yet; tapping it explains why (row.reason)
 FEATURE_VISIBLE_ROWS = 5
 FEATURE_CONTROL_LEFT = 1748
 FEATURE_CONTROL_RIGHT = 2118
@@ -135,6 +136,9 @@ class FeatureRow:
   coordinate_locked: bool | None = None
   learning_eligible: bool | None = None
   level: SettingLevel | None = None  # None inherits the containing category.
+  progress: tuple[int, int, str] | None = None  # (step, steps, label) of a run in progress; Galaxy draws a progress bar
+  log: tuple[str, ...] = ()  # output tail of the run in progress / last run (terminal box under the bar); only on the XCP setup/lock rows
+  headline: tuple[str, str] | None = None  # (status, headline) of the last finished XCP run; Galaxy shows it on the row
 
 
 @dataclass(frozen=True)
@@ -566,6 +570,8 @@ class FeatureInput:
         return None
       if row.page and row.available:
         return FeatureUiAction("open", row)
+      if row.value == LOCKED_VALUE and row.reason and not row.choices and x >= FEATURE_CONTROL_LEFT - 24:
+        return FeatureUiAction("locked", row)
       if FEATURE_CONTROL_LEFT <= x <= FEATURE_CONTROL_RIGHT:
         if not row.available:
           return None

@@ -2469,12 +2469,20 @@ class SelfdriveD:
     from openpilot.starpilot.car.toyota.aol import qualified as toyota_aol_qualified
     toyota_longitudinal = bool(self.CP.brand == 'toyota' and self.CP.openpilotLongitudinalControl and
                               toyota_aol_qualified(self.CP, marked_only=True))
+    # Honda openpilot-long grants LONG only while controls_allowed, LAT on its own token: LAT granted with the
+    # requested LONG denied proves controls_allowed went false (brake frame reached the panda ahead of Card's CAN
+    # batch, route 0000007e--68d5940c55 segment 1, 67.88 s, word 2083). Steering does not cause that drop, so it
+    # must not block the withdrawal (route 0000010b--3262412ce5, 2743.629 s).
+    from openpilot.starpilot.car.honda.aol import native_accepts_cp as honda_native_accepts_cp
+    honda_long = bool(self.CP.brand == 'honda' and self.CP.openpilotLongitudinalControl and native is not None and
+      honda_native_accepts_cp(self.CP, native.safetyModel, native.safetyParam))
     # Pre-AP pedal cruise is a full engagement with no independent AOL latch, like ordinary Ford cruise.
     from openpilot.starpilot.car.tesla.aol import early_native_long_withdrawal_supported as preap_long_withdrawal
     preap_pedal = preap_long_withdrawal(self.CP)
     steering_override_allowed = (ordinary_ford or toyota_longitudinal or self.CP.brand == 'hyundai' or
                                  volkswagen_long_qualified(self.CP, marked_only=True) or
-                                 self.CP.openpilotLongitudinalControl and volkswagen_pq_qualified(self.CP, marked_only=True))
+                                 self.CP.openpilotLongitudinalControl and volkswagen_pq_qualified(self.CP, marked_only=True) or
+                                 honda_long)
     # Paused Ford steering has no LAT grant to retain. The same ordinary
     # mismatch owner can observe denied LONG with both outputs inactive.
     ford_long_only = bool(ordinary_ford and not previous.lateral_active and
@@ -2484,13 +2492,6 @@ class SelfdriveD:
     prior = getattr(self, 'aol_published_input_native', None)
     anchor = getattr(self, 'aol_ordinary_source_anchor', None)
     companion = getattr(self, 'aol_intent_companion', None)
-    # Honda openpilot-long policies grant LONG only while controls_allowed and LAT on their own token. A native
-    # read with LAT granted and the requested LONG denied therefore proves controls_allowed went false, even when
-    # pandad's earlier health read still says true: the brake frame reached the panda between the two reads, ahead
-    # of Card's CAN batch (route 0000007e--68d5940c55 segment 1, 67.88 s, word 2083).
-    from openpilot.starpilot.car.honda.aol import native_accepts_cp as honda_native_accepts_cp
-    honda_long = bool(self.CP.brand == 'honda' and self.CP.openpilotLongitudinalControl and native is not None and
-      honda_native_accepts_cp(self.CP, native.safetyModel, native.safetyParam))
     # With the master setting off and LKAS arming the latch, ordinary cruise holds no latch to require.
     honda_unlatched = bool(honda_long and getattr(getattr(self, 'aol_settings', None), 'lkas_arm_only', False))
     if (not self.enabled or not self.active or not self.CP.openpilotLongitudinalControl or

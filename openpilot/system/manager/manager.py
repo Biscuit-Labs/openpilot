@@ -19,6 +19,7 @@ from openpilot.system.manager.helpers import unblock_stdout, save_bootlog
 from openpilot.system.manager.nvme_fallback import NvmeFallback
 from openpilot.system.manager.process import ensure_running
 from openpilot.system.manager.process_config import managed_processes
+from openpilot.system.manager.xcp_auto_oneshot import ONESHOT as XCP_AUTO_SETUP
 from openpilot.system.athena.registration import register_at_startup, UNREGISTERED_DONGLE_ID
 from openpilot.common.swaglog import cloudlog, add_file_handler
 from openpilot.common.version import get_build_metadata
@@ -217,6 +218,8 @@ def manager_thread(nvme_fallback: NvmeFallback | None = None) -> bool:
     ignition_prev = ignition
 
     managed_processes['modeld'].observe(sm, started)
+    # Galaxy's "Set up XCP automatically": holds pandad off (pandad_allowed) while the one-shot runs, offroad only
+    XCP_AUTO_SETUP.step(started, lambda: managed_processes['pandad'].proc is not None and managed_processes['pandad'].proc.is_alive(), ignition)
     if nvme_fallback is not None:
       nvme_fallback.update(managed_processes, cloudlog)
     ensure_running(managed_processes.values(), started, params=params, CP=sm['carParams'], not_run=ignore)

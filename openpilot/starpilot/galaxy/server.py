@@ -107,7 +107,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                 remote_pairing=None, parked=None, camera_snapshot=None, clock=time.monotonic, starport_setup=None,
                 starport_client=None, navigation=None, offline_maps=None, drive_state=None, cloud_provider=None, cloud_offroad=None, projection_layout=None,
                 local_access=None, tmux_live=None, starport_logs=None, starport_log_sender=None, log_relay_stager=None, hotspot=None, toyota_tools=None,
-                replay_client=None, replay_root=None,
+                eps_flash=None, replay_client=None, replay_root=None,
                 spotify_setup=None, companion=None, phone_location=None, reverse_proxy=None, local_hostnames=None, sound_preview=None,
                 live_camera=None, replay_channel=None):
   from openpilot.starpilot.galaxy.local_hostnames import LocalHostnames
@@ -286,6 +286,7 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
   flm_backup_gateway = None
   vehicle_gateway = vehicle_selection
   toyota_source = toyota_tools
+  eps_flash_source = eps_flash
   model_source = models
   model_manager_source = model_manager
   plot_source = plots
@@ -601,6 +602,16 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         toyota_source = ToyotaTools(params, context_source(params))
         server.toyota_tools_source = toyota_source
       return toyota_source
+
+  def eps_flash_owner():
+    nonlocal eps_flash_source
+    with settings_lock:
+      if eps_flash_source is None:
+        from openpilot.common.params import Params
+        from openpilot.starpilot.galaxy.eps_flash import EpsFlash
+        eps_flash_source = EpsFlash(context_source(Params()))
+        server.eps_flash_source = eps_flash_source
+      return eps_flash_source
 
   def vehicle_choices():
     nonlocal vehicle_gateway
@@ -1354,6 +1365,20 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(503, {'error': 'Toyota settings are unavailable'})
         else:
           self.json(200, result) if self.settings_session() == identity else self.json(401, {'error': 'Sign in to Galaxy'})
+      elif path == '/api/eps-flash':
+        if not self.require_session():
+          return
+        identity = self.settings_session()
+        if identity is None:
+          self.json(401, {'error': 'Sign in to Galaxy'})
+          return
+        try:
+          result = eps_flash_owner().page()
+        except (OSError, RuntimeError, ValueError):
+          self.json(503, {'error': 'The EPS flasher is unavailable'})
+        else:
+          result['local'] = bool(self.direct_local())
+          self.json(200, result) if self.settings_session() == identity else self.json(401, {'error': 'Sign in to Galaxy'})
       elif path == '/api/vehicle-selection':
         if not self.require_session():
           return
@@ -1772,6 +1797,44 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
       if path.startswith(LOCAL_ONLY_ROUTES) and not self.direct_local():
         self.json(403, {'error': 'Route video and files require a local Galaxy connection', 'code': 'local_only'})
         return
+      if path.startswith('/api/eps-flash/') and not self.direct_local():
+        # Someone has to be at the car to switch it to accessory; a destructive EPS write never crosses the tunnel.
+        self.json(403, {'error': 'Flashing needs a local Galaxy connection (be at the car, on its network)', 'code': 'local_only'})
+        return
+      if path == '/api/eps-flash/upload':
+        if not self.require_session():
+          return
+        identity = self.settings_session()
+        if identity is None:
+          self.json(401, {'error': 'Sign in to Galaxy'})
+          return
+        if self.headers.get('Transfer-Encoding') is not None or \
+           self.headers.get('Content-Type', '').lower() != 'application/octet-stream':
+          self.json(415, {'error': 'Binary .rwd upload required'})
+          return
+        try:
+          size = int(self.headers.get('Content-Length', ''))
+        except ValueError:
+          size = -1
+        from openpilot.starpilot.galaxy.eps_flash import MAX_UPLOAD_BYTES, EpsFlashRefused
+        if not 0 < size <= MAX_UPLOAD_BYTES:
+          self.json(413, {'error': 'EPS .rwd files are under 4 MB'})
+          return
+        old_timeout = self.connection.gettimeout()
+        try:
+          self.connection.settimeout(30.0)
+          result = eps_flash_owner().upload(self.headers.get('X-File-Name', ''), self.rfile, size)
+        except ValueError as error:
+          self.json(400, {'error': str(error)})
+        except EpsFlashRefused as error:
+          self.json(409, {'error': str(error)})
+        except (OSError, TimeoutError):
+          self.json(503, {'error': 'Upload failed'})
+        else:
+          self.json(200, result) if self.settings_session() == identity else self.json(401, {'error': 'Sign in to Galaxy'})
+        finally:
+          self.connection.settimeout(old_timeout)
+        return
       if path == '/api/starport/upload':
         if not self.require_session():
           return
@@ -1880,12 +1943,13 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
                       '/api/crash-reports/delete',
                       '/api/navigation/search', '/api/navigation/action', '/api/navigation/phone-trip', '/api/navigation/offline',
                       '/api/drive-state/action',
-                      '/api/toyota-tools/action', '/api/vehicle-selection/preview', '/api/vehicle-selection/confirm'):
+                      '/api/toyota-tools/action', '/api/vehicle-selection/preview', '/api/vehicle-selection/confirm',
+                      '/api/eps-flash/start', '/api/eps-flash/command'):
         self.json(405, {'error': 'Method unavailable'})
         return
       if (path.startswith(('/api/companion/', '/api/replay/', '/api/recordings/', '/api/connect/', '/api/cameras/', '/api/settings/', '/api/maps/',
                            '/api/bluetooth/', '/api/logs/',
-                           '/api/starport/', '/api/spotify/', '/api/controllers/', '/api/vehicle-selection/', '/api/toyota-tools/',
+                           '/api/starport/', '/api/spotify/', '/api/controllers/', '/api/vehicle-selection/', '/api/toyota-tools/', '/api/eps-flash/',
                            '/api/models/', '/api/ui/', '/api/favorites/', '/api/sounds/', '/api/software/',
                            '/api/drives/', '/api/navigation/', '/api/drive-state/', '/api/sentry/', '/api/crash-reports/')) and
           not self.require_session()):
@@ -3096,6 +3160,24 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
         else:
           self.json(200, result) if self.settings_session() == identity else self.json(401, {'error': 'Sign in to Galaxy'})
         return
+      if path in ('/api/eps-flash/start', '/api/eps-flash/command'):
+        from openpilot.starpilot.galaxy.eps_flash import EpsFlashRefused
+        identity = self.settings_session()
+        if identity is None:
+          self.json(401, {'error': 'Sign in to Galaxy'})
+          return
+        try:
+          owner = eps_flash_owner()
+          result = owner.start(payload) if path.endswith('/start') else owner.command(payload)
+        except ValueError as error:
+          self.json(400, {'error': str(error)})
+        except EpsFlashRefused as error:
+          self.json(409, {'error': str(error)})
+        except (OSError, RuntimeError):
+          self.json(503, {'error': 'The EPS flasher is unavailable'})
+        else:
+          self.json(200, result) if self.settings_session() == identity else self.json(401, {'error': 'Sign in to Galaxy'})
+        return
       if path.startswith('/api/vehicle-selection/'):
         identity = self.settings_session()
         if identity is None:
@@ -3548,6 +3630,8 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
     server.settings_source = settings_gateway
   if toyota_source is not None:
     server.toyota_tools_source = toyota_source
+  if eps_flash_source is not None:
+    server.eps_flash_source = eps_flash_source
   if bluetooth_source is not None:
     server.bluetooth_source = bluetooth_source
   if starport_setup_source is not None:

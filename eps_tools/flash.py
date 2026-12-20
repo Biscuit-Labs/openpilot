@@ -126,7 +126,10 @@ def car_eps_fw():
         try:
             from cereal import car
         except Exception:
-            return None
+            try:
+                from openpilot.cereal import car  # this tree keeps cereal under openpilot/
+            except Exception:
+                return None
     for p in ("/data/params/d/CarParamsPersistent", "/data/params/d/CarParams"):
         try:
             data = open(p, "rb").read()
@@ -148,7 +151,8 @@ def rwd_supported_versions(path):
     """Normalized set of part numbers an .rwd supports (its header[3]); None if unparseable."""
     try:
         from rwd_format.x5a import x5a
-        fw = x5a(open(path, "rb").read())
+        with open(path, "rb") as stream:
+            fw = x5a(stream.read())
         return {norm_fw(bytes(v.value)) for v in fw.file_headers[3].values}
     except Exception:
         return None
@@ -159,7 +163,8 @@ def rwd_can_address(path):
     try:
         import struct
         from rwd_format.x5a import x5a
-        fw = x5a(open(path, "rb").read())
+        with open(path, "rb") as stream:
+            fw = x5a(stream.read())
         return 0x18da00f1 | struct.unpack('!B', fw.file_headers[2].values[0].value)[0] << 8
     except Exception:
         return None

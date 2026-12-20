@@ -324,7 +324,10 @@ def locked_message(directory: Path | None = None) -> str:
 
 
 LOCKED_VALUE = "Locked"  # same string as feature_settings_state.LOCKED_VALUE (the device UI keys its info dialog on it)
-LOCKED_MESSAGE = f"XCP is locked. Unlock it first: Vehicle Settings > {LABEL} (park the car, ignition on, Drive Mode set to Offroad)."
+LOCKED_MESSAGE = (
+  f"XCP is locked. To unlock it, go to Vehicle Settings > {LABEL} while parked with ignition ON "
+  f"(accessory or engine idling) and Drive Mode set to Offroad."
+)
 
 
 def write_state(directory: Path, *, fw: str, unlocked: bool, survey: str, now=_now) -> None:
@@ -399,7 +402,7 @@ def button_status(radar_fw: str | None, capable: bool, directory: Path = DIR, re
   value = str(result.get("status", "Ready")).capitalize() if result else "Ready"
   if result and result.get("action") != "lock" and interrupted(directory, result=result):
     value = INTERRUPTED_VALUE
-  return True, value, "Unlocks XCP and turns on XCP Radar Assist, or captures a survey for a new radar firmware."
+  return True, value, "One-time setup to unlock XCP Radar Assist (parked, ignition ON, Drive Mode set to Offroad)."
 
 
 def lock_button_status(capable: bool, directory: Path | None = None, result: dict | None = None) -> tuple[bool, str, str] | None:

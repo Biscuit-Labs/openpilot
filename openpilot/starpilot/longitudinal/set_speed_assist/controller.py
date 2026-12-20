@@ -140,6 +140,14 @@ def planned_slowdown(v_ego: float, plan_v: np.ndarray, lead) -> float:
   return drop
 
 
+def lateral_accel_ahead(vel: np.ndarray, yaw_rate: np.ndarray, v_ego: float, steer_lat_accel: float) -> float:
+  """The road's bend ahead as a lateral acceleration at the current speed (m/s^2): the model path's largest curvature over
+  HORIZON times v_ego^2, or the measured one if larger. Shared with follow_gate.py; vel and yaw_rate are the model's
+  IDX_N arrays, already checked finite."""
+  kappa_ahead = float(np.max((np.abs(yaw_rate) / np.maximum(vel, 1.))[HORIZON_MASK]))
+  return max(abs(steer_lat_accel), kappa_ahead * v_ego ** 2)
+
+
 def lead_confirmed(sm, lead) -> bool:
   """Our "confirmed lead": leadOne is present and came from the radar bank (leadOne.radar), the Bosch-A 0x280-0x2FF object list.
   That list is the windshield camera's (docs/BOSCH_A_OBJECT_LIST_IS_CAMERA.md), and `radar` is also True for a lead the XCP bridge
@@ -245,8 +253,7 @@ class SetSpeedAssistController:
 
     # the road's geometry at the current speed, not the plan's speeds, which flicker. The path
     # reads a sustained bend 10-20% low, so the measured one counts too
-    kappa_ahead = float(np.max((np.abs(yaw_rate) / np.maximum(vel, 1.))[HORIZON_MASK]))
-    lat_ahead = max(abs(steer_lat_accel), kappa_ahead * v_ego ** 2)
+    lat_ahead = lateral_accel_ahead(vel, yaw_rate, v_ego, steer_lat_accel)
 
     self.floor = a_chill
     # the model's decision, now and over its plan: a gentle coast toward a stop still lets go

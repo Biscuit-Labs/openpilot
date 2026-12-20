@@ -56,6 +56,8 @@ class EpsFlash:
       if str(self.tools_dir) not in sys.path:
         sys.path.insert(0, str(self.tools_dir))  # flash.py and flash_ipc.py import their siblings by plain name
       spec = importlib.util.spec_from_file_location(name, self.tools_dir / filename)
+      if spec is None or spec.loader is None:
+        raise ImportError(f"can't load {self.tools_dir / filename}")
       module = importlib.util.module_from_spec(spec)
       spec.loader.exec_module(module)
       self.modules[name] = module

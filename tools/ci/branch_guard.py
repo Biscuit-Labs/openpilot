@@ -1,11 +1,11 @@
-"""Enforce the Honda-PTM branch flow on pull requests (docs/BRANCH_WORKFLOW.md).
+"""Enforce the Honda-ATM branch flow on pull requests (docs/BRANCH_WORKFLOW.md).
 
 Rulesets can protect a branch, but they cannot say which branch a pull request comes from. This check does:
-  - Honda-PTM-Stage takes pull requests only from Honda-PTM-Testing or a Testing snapshot,
-  - Honda-PTM-Stable takes pull requests only from Honda-PTM-Stage or a Stage snapshot,
-  - Honda-PTM-Testing takes no pull request from Stage, Stable or Clean (changes move one way), and
+  - Honda-ATM-Staging takes pull requests only from Honda-ATM-Angle-Testing or a Testing snapshot,
+  - Honda-ATM-Stable takes pull requests only from Honda-ATM-Staging or a Stage snapshot,
+  - Honda-ATM-Angle-Testing takes no pull request from Stage, Stable or Clean (changes move one way), and
     no branch named with a tool or agent prefix such as `claude/`,
-  - Honda-PTM-Clean is checked by tools/night_star_port/check_clean_branch.py against Honda-PTM-Stable.
+  - Honda-ATM-Clean is checked by tools/night_star_port/check_clean_branch.py against Honda-ATM-Stable.
 
 A snapshot is a branch named `promote-testing-<sha>` (or `promote-stage-<sha>`) whose tip is that commit, and that
 commit is already in Testing (or Stage). It promotes a fixed, tested point while the source branch keeps taking merges.
@@ -19,7 +19,7 @@ import re
 import subprocess
 import sys
 
-STABLE, STAGE, TESTING, CLEAN = 'Honda-PTM-Stable', 'Honda-PTM-Stage', 'Honda-PTM-Testing', 'Honda-PTM-Clean'
+STABLE, STAGE, TESTING, CLEAN = 'Honda-ATM-Stable', 'Honda-ATM-Staging', 'Honda-ATM-Angle-Testing', 'Honda-ATM-Clean'
 LONG_LIVED = (STABLE, STAGE, TESTING, CLEAN)
 PROMOTES_FROM = {STAGE: TESTING, STABLE: STAGE}
 SNAPSHOT_PREFIX = {TESTING: 'promote-testing-', STAGE: 'promote-stage-'}
@@ -39,6 +39,10 @@ def snapshot_violations(source, head, head_sha, is_ancestor):
 
 
 def violations(base, head, head_repo, repo, head_sha=None, is_ancestor=None):
+  if base.startswith('Honda-PTM-'):
+    return ['PTM branches are frozen']
+  if base in LONG_LIVED and head.startswith('Honda-PTM-'):
+    return ['PTM branches cannot promote into ATM']
   if base in PROMOTES_FROM:
     source = PROMOTES_FROM[base]
     if head_repo == repo and head == source:

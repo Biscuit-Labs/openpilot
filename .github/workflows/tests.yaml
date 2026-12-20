@@ -5,7 +5,7 @@ on:
     branches:
       - master
       - Domathon
-      # Honda-PTM branches and the night-star7(-clean) mirrors only change by a pull request that already ran this
+      # Honda-ATM branches and the night-star7(-clean) mirrors only change by a pull request that already ran this
       # workflow, so a push run there tests the same tree twice. Only the personal branch takes direct pushes.
       - night-star7-vfn-personal-DONOTFLASH
   pull_request:
@@ -49,7 +49,7 @@ jobs:
         (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/testing')
       run: python3 tools/ci/check_prebuilt_receipt.py --revision HEAD
     - name: Validate pull request device build receipt
-      if: github.event_name == 'pull_request' && (github.base_ref == 'Honda-PTM-Testing' || github.base_ref == 'Honda-PTM-Stage' || github.base_ref == 'Honda-PTM-Stable')
+      if: github.event_name == 'pull_request' && (github.base_ref == 'Honda-ATM-Angle-Testing' || github.base_ref == 'Honda-ATM-Staging' || github.base_ref == 'Honda-ATM-Stable')
       env:
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
@@ -144,7 +144,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'pull_request' && contains(fromJSON('["Honda-PTM-Testing", "Honda-ATM-Angle-Testing"]'), github.base_ref)) && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'pull_request' && contains(fromJSON('["Honda-ATM-Angle-Testing"]'), github.base_ref)) && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -173,8 +173,8 @@ jobs:
 
   build_mac:
     name: build macOS
-    # No macOS run on PRs into PTM or ATM: hosted macOS runners are often unavailable; pushes still build it.
-    if: ${{ !(github.event_name == 'pull_request' && contains(fromJSON('["Honda-PTM-Testing", "Honda-ATM-Angle-Testing"]'), github.base_ref)) }}
+    # No macOS run on PRs into ATM: hosted macOS runners are often unavailable; pushes still build it.
+    if: ${{ !(github.event_name == 'pull_request' && contains(fromJSON('["Honda-ATM-Angle-Testing"]'), github.base_ref)) }}
     runs-on: ${{ ((github.repository == 'commaai/openpilot') && ((github.event_name != 'pull_request') || (github.event.pull_request.head.repo.full_name == 'commaai/openpilot'))) && 'namespace-profile-macos-8x14' || 'macos-latest' }}
     steps:
     - uses: actions/checkout@v7

@@ -176,7 +176,7 @@ class _ArrayBLayout:
   rec0: int
   kin_offset: int
   lat_offset: int
-  rx_listen: _RxListenLayout | None = None  # None = receive re-enable not analysed for this FW (survey layouts never set it)
+  rx_listen: _RxListenLayout | None = None  # None = receive re-enable not analyzed for this FW (survey layouts never set it)
 
 
 # Two Honda Bosch-A Array B record families (verified via PowerPC VLE disassembly):
@@ -1014,7 +1014,7 @@ class XcpRadarLogger:
         self._rxl_stage = None
         self._rxl_enabled = False
         st["state"] = "fw_mismatch"
-        st["last_err"] = f"firmware at {base:#x} is not the analysed build"
+        st["last_err"] = f"firmware at {base:#x} is not the analyzed build"
         st["updated_ns"] = now_ns
         cloudlog.warning(f"xcp_radar_logger: receive re-enable: {st['last_err']}, turned off for this drive")
         return

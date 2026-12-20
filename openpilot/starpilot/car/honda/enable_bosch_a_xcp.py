@@ -13,7 +13,8 @@ Advanced / manual steps:
 
 Pure Python stdlib + Comma's installed `panda` library. Never writes outside DID 0xFD07's
 single XCP-enable byte (or an exact backup restore) and enforces read-only application
-flash bounds [0x00030000, 0x00180000) for XCP SHORT_UPLOAD.
+flash bounds [0x00030000, 0x00180000) for XCP SHORT_UPLOAD (plus a read-only RAM diagnostic
+window [0x40000000, 0x40040000) when explicitly invoked with --read-addr).
 """
 from __future__ import annotations
 
@@ -474,9 +475,12 @@ class IsoTpUds:
 # Read-only window for the derived-layout parked check: the RAM that holds Array B (matches reconstruct_array_b_layout).
 RAM_ARRAY_B_LO = 0x40030000
 RAM_ARRAY_B_HI = 0x4003C000
+# Read-only diagnostic RAM window for --read-addr (explicitly opted into via diag_read=True).
+RAM_DIAG_LO = 0x40000000
+RAM_DIAG_HI = 0x40040000
 
 
-def validate_xcp_cto(pkt: bytes) -> bytes:
+def validate_xcp_cto(pkt: bytes, *, diag_read: bool = False) -> bytes:
   raw = bytes(pkt)
   if len(raw) != 8:
     raise ValueError(f"XCP CTO must be 8 bytes, got {len(raw)}")
@@ -491,7 +495,8 @@ def validate_xcp_cto(pkt: bytes) -> bytes:
       raise ValueError("SHORT_UPLOAD reserved bytes must be 0")
     addr = int.from_bytes(raw[4:8], "big")
     in_ram = RAM_ARRAY_B_LO <= addr and addr + sz <= RAM_ARRAY_B_HI
-    if not in_ram and (addr < FLASH_APP_LO or addr + sz > FLASH_APP_HI):
+    in_diag = diag_read and RAM_DIAG_LO <= addr and addr + sz <= RAM_DIAG_HI
+    if not in_ram and not in_diag and (addr < FLASH_APP_LO or addr + sz > FLASH_APP_HI):
       raise ValueError(
         f"SHORT_UPLOAD out of application flash bounds: 0x{addr:08x}+{sz} "
         + f"outside [0x{FLASH_APP_LO:08x}, 0x{FLASH_APP_HI:08x})"
@@ -516,8 +521,8 @@ class XcpClient:
       self.p.send_heartbeat(False)
       self._last_hb = now
 
-  def txrx(self, cto: bytes, *, timeout: float = 0.4) -> bytes | None:
-    pkt = validate_xcp_cto(cto)
+  def txrx(self, cto: bytes, *, timeout: float = 0.4, diag_read: bool = False) -> bytes | None:
+    pkt = validate_xcp_cto(cto, diag_read=diag_read)
     self._heartbeat()
     self.p.can_recv()
     self.p.can_send(self.tx_id, pkt, self.bus)
@@ -552,11 +557,13 @@ class XcpClient:
       raise RuntimeError(f"XCP UNLOCK failed: {ul_resp.hex() if ul_resp else 'timeout'}")
     return seed_resp[2:6]
 
-  def short_upload(self, addr: int, size: int, *, retries: int = 3, timeout: float = 0.25) -> bytes:
-    cto = validate_xcp_cto(bytes([0xF4, size, 0x00, 0x00]) + addr.to_bytes(4, "big"))
+  def short_upload(
+    self, addr: int, size: int, *, retries: int = 3, timeout: float = 0.25, diag_read: bool = False
+  ) -> bytes:
+    cto = validate_xcp_cto(bytes([0xF4, size, 0x00, 0x00]) + addr.to_bytes(4, "big"), diag_read=diag_read)
     last_resp: bytes | None = None
     for _ in range(retries):
-      resp = self.txrx(cto, timeout=timeout)
+      resp = self.txrx(cto, timeout=timeout, diag_read=diag_read)
       last_resp = resp
       if resp is not None and resp[0] == 0xFF and len(resp) >= 1 + size:
         return resp[1 : 1 + size]
@@ -1042,6 +1049,45 @@ def _auto_finish(result: dict, *, radar_fw: str, xcp, backup_dir: Path, args) ->
   )
 
 
+def parse_read_spec(token: str) -> tuple[int, int]:
+  """Parse 'ADDR' or 'ADDR:SIZE' (default size 4, must be 1..7, 32-bit unsigned address)."""
+  parts = token.split(":")
+  if len(parts) not in (1, 2):
+    raise argparse.ArgumentTypeError(f"Invalid read spec {token!r}; expected ADDR or ADDR:SIZE")
+  try:
+    addr = int(parts[0], 0)
+  except ValueError:
+    raise argparse.ArgumentTypeError(f"Invalid read address {parts[0]!r} in {token!r}") from None
+  if not (0 <= addr <= 0xFFFFFFFF):
+    raise argparse.ArgumentTypeError(f"Read address out of 32-bit range: 0x{addr:x}")
+  if len(parts) == 2:
+    try:
+      size = int(parts[1], 0)
+    except ValueError:
+      raise argparse.ArgumentTypeError(f"Invalid read size {parts[1]!r} in {token!r}") from None
+  else:
+    size = 4
+  if not (1 <= size <= 7):
+    raise argparse.ArgumentTypeError(f"Read size must be 1..7, got {size} in {token!r}")
+  return addr, size
+
+
+def cmd_read_addr(client: XcpClient, specs: list[tuple[int, int]]) -> list[dict]:
+  """Read one or more RAM/flash addresses via read-only XCP SHORT_UPLOAD and print values."""
+  reads: list[dict] = []
+  for addr, size in specs:
+    data = client.short_upload(addr, size, diag_read=True)
+    val = int.from_bytes(data, "big")
+    print(f"0x{addr:08x}+{size}: {data.hex(' ')} (BE u{8 * size} 0x{val:0{2 * size}x})")
+    reads.append({
+      "addr": f"0x{addr:08x}",
+      "size": size,
+      "hex": data.hex(),
+      "be": val,
+    })
+  return reads
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   p = argparse.ArgumentParser(description="Honda Bosch-A parked-only XCP FD07 enable/restore + survey tool")
   mode = p.add_mutually_exclusive_group()
@@ -1052,6 +1098,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   mode.add_argument("--auto", action="store_true",
                     help="RECOMMENDED (requires --parked): unlock XCP, then turn XCP Radar Assist on if the FW is mapped, else survey")
   mode.add_argument("--survey-only", action="store_true", help="Run read-only XCP flash survey without touching DID 0xFD07")
+  mode.add_argument("--read-addr", nargs="+", type=parse_read_spec, metavar="ADDR[:SIZE]",
+                    help="Read-only XCP SHORT_UPLOAD of RAM/flash addresses (size 1..7, default 4; no writes)")
 
   p.add_argument("--parked", action="store_true", help="Confirm vehicle is parked cleanly before any write")
   p.add_argument("--bus", type=int, default=DEFAULT_BUS, help=f"Radar CAN bus index (default {DEFAULT_BUS})")
@@ -1066,7 +1114,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
   p.add_argument("--allow-unknown-fw", action="store_true", help="Allow non-36802-* firmware IDs (not recommended)")
   p.add_argument("--no-disconnect", action="store_true", help="Skip XCP 0xFE disconnect at exit")
   args = p.parse_args(argv)
-  if not (args.status or args.enable or args.disable or args.restore or args.survey_only or args.auto):
+  if not (args.status or args.enable or args.disable or args.restore or args.survey_only or args.auto or args.read_addr):
     args.status = True
   if args.auto and (args.survey or args.survey_pages is not None or args.survey_scan is not None):
     p.error("--auto decides on its own whether to survey; do not combine it with --survey/--survey-pages/--survey-scan")
@@ -1124,6 +1172,7 @@ def run(
       "enable" if args.enable else
       "disable" if args.disable else
       "restore" if args.restore is not None else
+      "read_addr" if args.read_addr else
       "survey_only" if args.survey_only else
       "status"
     ),
@@ -1147,6 +1196,22 @@ def run(
     pre_connect = xcp.connect(timeout=0.25)
     result["xcp_pre_connect"] = pre_connect.hex() if pre_connect else None
     print(f"XCP pre-check CONNECT: {pre_connect.hex() if pre_connect else 'NO REPLY (locked)'}")
+
+    if args.read_addr:
+      if pre_connect is None or pre_connect[0] != 0xFF:
+        raise RuntimeError("XCP CONNECT unavailable; enable XCP first before running --read-addr")
+      try:
+        ident_resp = uds.expect(b"\x22\xf1\x81", 0x62)
+        radar_fw = ident_resp[3:].rstrip(b"\x00").decode("ascii", errors="replace").strip()
+      except (RuntimeError, TimeoutError):
+        radar_fw = "unknown_fw"
+      result["radar_fw"] = radar_fw
+      st = xcp.get_status()
+      result["xcp_status"] = st.hex()
+      if st[2] & 0x04:
+        xcp.unlock()
+      result["reads"] = cmd_read_addr(xcp, args.read_addr)
+      return result
 
     if args.survey_only:
       if pre_connect is None or pre_connect[0] != 0xFF:

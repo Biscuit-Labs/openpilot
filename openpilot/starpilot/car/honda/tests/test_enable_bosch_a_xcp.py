@@ -1,6 +1,7 @@
 """Tests for openpilot.starpilot.car.honda.enable_bosch_a_xcp."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 from pathlib import Path
@@ -675,3 +676,73 @@ def test_disable_prints_marker_only_when_xcp_still_answers(tmp_path, monkeypatch
   res = _run(radar2, ["--disable", "--parked", "--backup-dir", str(tmp_path)])
   assert radar2.fd07[7] == 0 and res["xcp_post_connect"] is not None
   assert tool.XCP_STILL_ANSWERS in capsys.readouterr().out
+
+
+def test_validate_cto_diag_read_ram_window():
+  def _cto(cmd: int, sz: int, addr: int, rsv: bytes = b"\x00\x00") -> bytes:
+    return bytes([cmd, sz]) + rsv + addr.to_bytes(4, "big")
+
+  # RAM-diag address raises by default and passes with diag_read=True
+  diag_pkt = _cto(0xF4, 4, 0x40017764)
+  with pytest.raises(ValueError):
+    tool.validate_xcp_cto(diag_pkt)
+  assert tool.validate_xcp_cto(diag_pkt, diag_read=True) == diag_pkt
+
+  # Array-B and flash addresses still pass by default
+  assert tool.validate_xcp_cto(_cto(0xF4, 4, 0x400371A4))
+  assert tool.validate_xcp_cto(_cto(0xF4, 4, 0x00030000))
+
+  # Size 0, size 8, nonzero reserved bytes, window edge, and below-window all raise
+  for bad in (
+    _cto(0xF4, 0, 0x40017764),
+    _cto(0xF4, 8, 0x40017764),
+    _cto(0xF4, 4, 0x40017764, b"\x01\x00"),
+    _cto(0xF4, 4, 0x40017764, b"\x00\x01"),
+    _cto(0xF4, 4, tool.RAM_DIAG_HI - 2),
+    _cto(0xF4, 4, tool.RAM_DIAG_LO - 4),
+  ):
+    with pytest.raises(ValueError):
+      tool.validate_xcp_cto(bad, diag_read=True)
+
+  # Write opcodes still raise even with diag_read=True
+  for op in (0xF0, 0xF6, 0xF2):
+    with pytest.raises(ValueError):
+      tool.validate_xcp_cto(_cto(op, 4, 0x40017764), diag_read=True)
+
+
+def test_parse_read_spec():
+  assert tool.parse_read_spec("0x40017764") == (0x40017764, 4)
+  assert tool.parse_read_spec("0x4001b19e:2") == (0x4001B19E, 2)
+  for bad in ("0x40017764:1:9", "0x40017764:0", "0x40017764:8", "notanaddr", "0x40017764:xyz", "0x100000000:4"):
+    with pytest.raises(argparse.ArgumentTypeError):
+      tool.parse_read_spec(bad)
+
+
+def test_read_addr_mode_is_read_only(monkeypatch, capsys):
+  fd07_init = bytearray(bytes.fromhex("010d271821" + "00" * 43))
+  fd07_init[7] = 1
+  radar = _FakeRadar(fw="36802-TBA-A160", fd07=bytes(fd07_init), tuple_len=4)
+  ram_bytes = {
+    (0x40017764, 4): bytes.fromhex("01020304"),
+    (0x4001B19E, 2): bytes.fromhex("abcd"),
+  }
+  monkeypatch.setattr(radar, "_read_flash", lambda addr, sz: ram_bytes[(addr, sz)])
+
+  res = _run(radar, ["--read-addr", "0x40017764:4", "0x4001b19e:2"])
+  out = capsys.readouterr().out
+  assert res["mode"] == "read_addr"
+  assert res["wrote_fd07"] is False
+  assert radar.nvm_writes == 0
+  assert bytes(radar.fd07) == bytes(fd07_init)
+  assert res["reads"] == [
+    {"addr": "0x40017764", "size": 4, "hex": "01020304", "be": 0x01020304},
+    {"addr": "0x4001b19e", "size": 2, "hex": "abcd", "be": 0xABCD},
+  ]
+  assert "0x40017764+4: 01 02 03 04 (BE u32 0x01020304)" in out
+  assert "0x4001b19e+2: ab cd (BE u16 0xabcd)" in out
+
+  xcp_cmds = [pkt[0] for addr, pkt, _bus in radar.sent_frames if addr == tool.XCP_TX]
+  assert xcp_cmds.count(0xF4) == 2
+  assert 0xF0 not in xcp_cmds and 0xF6 not in xcp_cmds
+  uds_sids = [pkt[1] for addr, pkt, _bus in radar.sent_frames if addr == tool.UDS_TX and (pkt[0] & 0xF0) == 0x00]
+  assert 0x2E not in uds_sids and 0x31 not in uds_sids

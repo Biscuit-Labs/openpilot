@@ -129,6 +129,7 @@
   "ScreenTimeout",
   "ScreenTimeoutOnroad",
   "SetSpeedAssist",
+  "StockFollowMpcWins",
   "ShowBrakeStatus",
   "ShowCSCStatus",
   "ShowSpeedLimits",

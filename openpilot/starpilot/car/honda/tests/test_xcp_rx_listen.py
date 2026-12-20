@@ -204,6 +204,7 @@ def test_derived_layout_has_no_rx_listen():
   assert layout.rx_listen is None
   assert xcp_mod._ARRAY_B_LAYOUT_BY_FW[TGV].rx_listen is not None
   rxl = xcp_mod._ARRAY_B_LAYOUT_BY_FW[TGV].rx_listen
+  assert rxl is not None
   assert (rxl.mask_addr, rxl.silenced_mask, rxl.listening_mask) == (0x4001E81C, 0x102, 0x182)
   assert len(rxl.flash_checks) == 5
   assert [fw for fw, lay in xcp_mod._ARRAY_B_LAYOUT_BY_FW.items() if lay.rx_listen is not None] == [TGV]

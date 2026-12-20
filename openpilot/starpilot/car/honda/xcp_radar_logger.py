@@ -894,6 +894,7 @@ class XcpRadarLogger:
     elif cmd_type == "UNLOCK":
       self.state = "READY"
     elif cmd_type == "F4":
+      assert isinstance(slot, int)  # only RXL entries carry a str stage in the slot field
       if len(data) >= 1 + size:
         self._record_read_locked(0, now_ns, max(0, now_ns - sent_ns), slot, offset, size, bytes(data[1 : 1 + size]).hex())
       self._handle_f4_reply_locked(slot, offset, size, data, now_ns, sent_ns)
@@ -910,10 +911,12 @@ class XcpRadarLogger:
       return None
     if self._rxl_last_poll_ns != 0 and now_ns - self._rxl_last_poll_ns < RX_LISTEN_POLL_NS:
       return None
-    if self._rxl.mask_addr in exclude:
+    rxl = self._rxl
+    assert rxl is not None  # _rxl_enabled is only ever True when a layout resolved
+    if rxl.mask_addr in exclude:
       return None
     self._rxl_last_poll_ns = now_ns
-    return ("rxl:mask", self._rxl.mask_addr, 4)
+    return ("rxl:mask", rxl.mask_addr, 4)
 
   def _rxl_fail_locked(self, why: str, now_ns: int) -> None:
     self._rxl_active = False
@@ -932,13 +935,15 @@ class XcpRadarLogger:
   def _handle_rxl_poll_locked(self, size: int, payload: bytes, now_ns: int) -> None:
     if len(payload) < 1 + size:
       return
+    rxl = self._rxl
+    assert rxl is not None  # only RXP requests are sent when a layout resolved
     mask = int.from_bytes(payload[1:5], "big")
     st = self._rxl_state
     st["mask"] = f"{mask:#010x}"
     st["updated_ns"] = now_ns
-    if mask == self._rxl.listening_mask:
+    if mask == rxl.listening_mask:
       st["state"] = "listening"
-    elif mask == self._rxl.silenced_mask and self._rxl_enabled:
+    elif mask == rxl.silenced_mask and self._rxl_enabled:
       if st["state"] == "deaf" and not RX_LISTEN_WRITES_ALLOWED:
         return  # already checked and reported: stay deaf, no new sequence
       if st["writes"] >= RX_LISTEN_MAX_WRITES:
@@ -955,6 +960,7 @@ class XcpRadarLogger:
   def _build_rxl_cto_locked(self, now_ns: int) -> bytes | None:
     """Next request of the sequence. Only called with nothing outstanding; every step waits for its answer."""
     rxl = self._rxl
+    assert rxl is not None  # the sequence only starts once _rxl_active was set from a resolved layout
     stage = self._rxl_stage
     if stage == "drain":
       # anything still on its way from the reads before this is discarded during the quiet window
@@ -990,6 +996,7 @@ class XcpRadarLogger:
 
   def _handle_rxl_reply_locked(self, stage: str, size: int, payload: bytes, now_ns: int) -> None:
     rxl = self._rxl
+    assert rxl is not None  # RXL requests only exist when a layout resolved
     st = self._rxl_state
     if stage != self._rxl_stage or not self._rxl_active:
       return

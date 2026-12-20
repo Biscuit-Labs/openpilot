@@ -39,7 +39,8 @@ DESCRIPTIONS = {
                      'Required before the XCP Radar Assist toggle can be used (it stays Locked until this succeeds). ' +
                      'To run: shift into Park with ignition ON (accessory or engine idling) and set Drive Mode to Offroad, then tap this row. ' +
                      'Takes up to 3 minutes; openpilot pauses while it runs. Pre-mapped radar firmwares unlock immediately; unmapped firmwares ' +
-                     'capture a flash survey and verify automatically over your next drives. Shows Done (greyed out) once unlocked; use Lock XCP (back to stock) to revert anytime.'),
+                     'capture a flash survey and verify automatically over your next drives. ' +
+                     'Shows Done (grayed out) once unlocked; use Lock XCP (back to stock) to revert anytime.'),
   'xcp_auto_lock': ("Restores your Bosch radar's XCP access back to stock (off) and locks XCP Radar Assist. " +
                     'Shift into Park with ignition ON and Drive Mode set to Offroad; takes under a minute. ' +
                     'Cycle ignition OFF for 5 s afterward so the radar reloads stock settings.'),

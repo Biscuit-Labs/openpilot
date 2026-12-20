@@ -326,7 +326,7 @@ def locked_message(directory: Path | None = None) -> str:
 LOCKED_VALUE = "Locked"  # same string as feature_settings_state.LOCKED_VALUE (the device UI keys its info dialog on it)
 LOCKED_MESSAGE = (
   f"XCP is locked. To unlock it, go to Vehicle Settings > {LABEL} while parked with ignition ON "
-  f"(accessory or engine idling) and Drive Mode set to Offroad."
+  + "(accessory or engine idling) and Drive Mode set to Offroad."
 )
 
 

@@ -45,6 +45,20 @@ class ResumePlanInputs:
             self.freshness.current(self.sm) and not self.sm['longitudinalPlan'].shouldStop)
 
 
+def torqued_factor_source():
+  """A callable giving torqued's live latAccelFactor (lateralTorqueParameters) when it is valid and in use, else None. Its own
+  one-service SubMaster, so card's service lists stay untouched; the Honda steer learner polls it about once a second."""
+  sm = messaging.SubMaster(["lateralTorqueParameters"])
+
+  def read():
+    sm.update(0)
+    ltp = sm["lateralTorqueParameters"]
+    if sm.seen["lateralTorqueParameters"] and ltp.valid and ltp.useParams:
+      return float(ltp.latAccelFactorFiltered)
+    return None
+  return read
+
+
 def configure_controller(CI, params):
   cp = CI.CP
   controller = CI.CC
@@ -160,7 +174,8 @@ def configure_controller(CI, params):
   if controller is not None and cp.brand == "honda" and getattr(controller, "angle_sender", None) is not None:
     # the angle-mode settings source (Min Steer Speed, Steering Angle Rate Limit)
     from openpilot.starpilot.car.honda.modified_eps_settings import ModifiedEpsPreferences
-    controller.modified_eps_settings = ModifiedEpsPreferences(params)
+    # Follow Wheel During Override: validated on the Accord only, so only the Accord reads that switch
+    controller.modified_eps_settings = ModifiedEpsPreferences(params, follow_car=str(cp.carFingerprint) == "HONDA_ACCORD")
 
   if controller is not None and cp.brand == "honda" and getattr(controller, "bcan_blinker", None) is not None:
     # one settings source for the B-CAN turn signal toggle (opendbc/car/honda/bcan_blinker.py)
@@ -176,9 +191,9 @@ def configure_controller(CI, params):
   if controller is not None and cp.brand == "honda" and hasattr(controller, "lat_model"):
     # Steering auto-learner (opendbc/car/honda/lateral_model.py, mvl-boston): torque-tune Honda, toggle on, read once
     from openpilot.starpilot.car.honda.steer_learner import SteerLearnerStore, active as steer_learner_active
-    from openpilot.starpilot.lateral.controller_selection import read_selection
-    try:
-      converted_pid = read_selection(params, cp).force_torque   # a PID Honda forced to torque is not a native torque tune
+    from openpilot.starpilot.lateral.controller_selection import honda_native_pid, read_selection
+    try:   # a PID Honda converted to torque (default or saved choice) is not a native torque tune
+      converted_pid = honda_native_pid(cp) or read_selection(params, cp).force_torque
     except Exception:
       converted_pid = False
     if not converted_pid and steer_learner_active(cp, params):
@@ -186,6 +201,13 @@ def configure_controller(CI, params):
       store = SteerLearnerStore(params)
       controller.lat_model = HondaLateralModel(cp.lateralTuning.torque.latAccelFactor, store.get)
       controller.lat_model_store = store
+      controller.torqued_factor_source = torqued_factor_source()
+
+  if cp.brand == "honda" and hasattr(getattr(CI, "CS", None), "steer_threshold_learner"):
+    # Steer-threshold learner (opendbc/car/honda/steer_threshold_learner.py): toggle off by default, read once at car start
+    from openpilot.starpilot.car.honda.steer_threshold import enabled as steer_threshold_enabled, make_learner
+    if steer_threshold_enabled(params):
+      CI.CS.steer_threshold_learner = make_learner(params)
 
   if (controller is not None and cp.brand == "honda" and getattr(controller, "nidec_interceptor", None) is not None and
       controller.nidec_interceptor.learn):

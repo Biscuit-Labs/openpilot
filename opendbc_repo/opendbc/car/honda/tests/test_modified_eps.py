@@ -83,11 +83,13 @@ FLEET_CASES = (
   (CAR.ACURA_RDX_3G, b'39990+TJB+A220\x00\x00'),
   (CAR.ACURA_RDX_3G_MMR, b'39990+TJB+A220\x00\x00'),
   (CAR.HONDA_ODYSSEY, b'39990+THR+A020\x00\x00'),      # angle mode only once the Odyssey has a panda row
+  (CAR.HONDA_FIT, b'39990+T5R+C020\x00\x00'),
   (CAR.HONDA_FIT, b'39990+T5R+C030\x00\x00'),
   (CAR.HONDA_RIDGELINE, b'39990+T6Z+A110\x00\x00'),
   (CAR.HONDA_PILOT, b'39990+TG7+A070\x00\x00'),
   (CAR.HONDA_PILOT, b'39990+TG7+A060\x00\x00'),      # the same V850 build on the A060 app
   (CAR.HONDA_CIVIC, b'39990+TBA+A030\x00\x00'),
+  (CAR.HONDA_CIVIC, b'39990+TBG+A030\x00\x00'),
   (CAR.HONDA_CIVIC, b'39990+TEG+A010\x00\x00'),
   (CAR.HONDA_CIVIC_BOSCH, b'39990+TGG+A120\x00\x00'),
   (CAR.HONDA_CIVIC_BOSCH, b'39990+TBA+C020\x00\x00'),
@@ -96,6 +98,8 @@ FLEET_CASES = (
   (CAR.HONDA_CRV_5G, b'39990+TLA+A220\x00\x00'),
   (CAR.HONDA_INSIGHT, b'39990+TXM+A040\x00\x00'),
   (CAR.HONDA_ACCORD, b'39990+TVA+A160\x00\x00'),      # TVA build 0x15 on the stock A160 app (not the ',' angle-loop path)
+  (CAR.HONDA_ACCORD, b'39990+TVA+A150\x00\x00'),      # the same build on the A150 app
+  (CAR.HONDA_ACCORD, b'39990+TVA+A340\x00\x00'),      # the same build on the A340 app
 )
 
 # torque-PTM images (',' in the part number) are not supported on this branch (angle mode on build 0x15 only): dashcam
@@ -284,4 +288,4 @@ def test_angle_images_fingerprint_exactly():
       exact, matches = match_fw_to_car(live, "", allow_fuzzy=False, log=False)
       assert exact and car in matches, (car, image, matches)
       checked += 1
-  assert checked >= 14
+  assert checked >= 16

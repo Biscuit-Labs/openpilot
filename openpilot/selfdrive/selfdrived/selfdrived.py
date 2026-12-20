@@ -156,7 +156,12 @@ class SelfdriveD:
                                  if self.aol_replay else None)
     self.lane_status_session = ""
     self.lane_status_sequence = -1
-    self.conditional_replay = feature_enabled(self.params, self.CP, 'conditional', os.environ)
+    # ICBM (stock-ACC Honda): the planner plans as op-long, so Conditional Experimental Mode sees the same op-long CP copy
+    # plannerd uses (never written back). Only feature gates read long_cp; every other check keeps the real CP.
+    from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active, planner_cp
+    self.icbm_long = icbm_planner_active(self.CP, self.params)
+    self.long_cp = planner_cp(self.CP) if self.icbm_long else self.CP
+    self.conditional_replay = feature_enabled(self.params, self.long_cp, 'conditional', os.environ)
     self.conditional_settings = ConditionalSettingsOwner(self.params) if self.conditional_replay else None
     self.conditional_consumer = ModeConsumer() if self.conditional_replay else None
     self.conditional_status = 'disabled'
@@ -2240,7 +2245,7 @@ class SelfdriveD:
     configured = (verdict.status == 'ready' and verdict.selection is not None and
                   snapshot is not None and verdict.revision == snapshot.revision)
     baseline = bool(configured and experimental_requested(snapshot.experimental_raw, snapshot.experimental_readable,
-                                                         snapshot.safe_mode_raw, True, self.CP))
+                                                         snapshot.safe_mode_raw, True, self.long_cp))
     self.requested_experimental_mode = baseline
     self.experimental_mode = baseline
     required = ('deviceState', 'modelV2', 'carControl')
@@ -2252,9 +2257,12 @@ class SelfdriveD:
     axis_active = self.aol_axis_decision.longitudinal_active if self.aol_replay else self.enabled
     authority = bool(configured and fresh and self.initialized and axis_active and
                      not getattr(self, 'aol_axis_publication_deferred', False) and
-                     self.CP.openpilotLongitudinalControl and not self.CP.passive and
+                     self.long_cp.openpilotLongitudinalControl and not self.CP.passive and
                      self.conditional_car_state_valid and CS.canValid and not CS.canTimeout and self.sm['deviceState'].started and
-                     self.sm['carControl'].longActive and self.sm.seen['slcState'] and self.sm.alive['slcState'])
+                     # controlsd's real CP has olc False under ICBM, so its longActive is False; use plannerd's definition.
+                     (self.sm['carControl'].longActive or
+                      (self.icbm_long and CS.cruiseState.enabled and not CS.gasPressed and not CS.brakePressed)) and
+                     self.sm.seen['slcState'] and self.sm.alive['slcState'])
     message_ns = int(self.sm.logMonoTime['slcState'])
     receipt_ns = int(self.sm.recv_time['slcState'] * 1e9)
     model_ns = int(self.sm.logMonoTime['modelV2'])
@@ -2461,12 +2469,20 @@ class SelfdriveD:
     from openpilot.starpilot.car.toyota.aol import qualified as toyota_aol_qualified
     toyota_longitudinal = bool(self.CP.brand == 'toyota' and self.CP.openpilotLongitudinalControl and
                               toyota_aol_qualified(self.CP, marked_only=True))
+    # Honda openpilot-long grants LONG only while controls_allowed, LAT on its own token: LAT granted with the
+    # requested LONG denied proves controls_allowed went false (brake frame reached the panda ahead of Card's CAN
+    # batch, route 0000007e--68d5940c55 segment 1, 67.88 s, word 2083). Steering does not cause that drop, so it
+    # must not block the withdrawal (route 0000010b--3262412ce5, 2743.629 s).
+    from openpilot.starpilot.car.honda.aol import native_accepts_cp as honda_native_accepts_cp
+    honda_long = bool(self.CP.brand == 'honda' and self.CP.openpilotLongitudinalControl and native is not None and
+      honda_native_accepts_cp(self.CP, native.safetyModel, native.safetyParam))
     # Pre-AP pedal cruise is a full engagement with no independent AOL latch, like ordinary Ford cruise.
     from openpilot.starpilot.car.tesla.aol import early_native_long_withdrawal_supported as preap_long_withdrawal
     preap_pedal = preap_long_withdrawal(self.CP)
     steering_override_allowed = (ordinary_ford or toyota_longitudinal or self.CP.brand == 'hyundai' or
                                  volkswagen_long_qualified(self.CP, marked_only=True) or
-                                 self.CP.openpilotLongitudinalControl and volkswagen_pq_qualified(self.CP, marked_only=True))
+                                 self.CP.openpilotLongitudinalControl and volkswagen_pq_qualified(self.CP, marked_only=True) or
+                                 honda_long)
     # Paused Ford steering has no LAT grant to retain. The same ordinary
     # mismatch owner can observe denied LONG with both outputs inactive.
     ford_long_only = bool(ordinary_ford and not previous.lateral_active and
@@ -2476,13 +2492,6 @@ class SelfdriveD:
     prior = getattr(self, 'aol_published_input_native', None)
     anchor = getattr(self, 'aol_ordinary_source_anchor', None)
     companion = getattr(self, 'aol_intent_companion', None)
-    # Honda openpilot-long policies grant LONG only while controls_allowed and LAT on their own token. A native
-    # read with LAT granted and the requested LONG denied therefore proves controls_allowed went false, even when
-    # pandad's earlier health read still says true: the brake frame reached the panda between the two reads, ahead
-    # of Card's CAN batch (route 0000007e--68d5940c55 segment 1, 67.88 s, word 2083).
-    from openpilot.starpilot.car.honda.aol import native_accepts_cp as honda_native_accepts_cp
-    honda_long = bool(self.CP.brand == 'honda' and self.CP.openpilotLongitudinalControl and native is not None and
-      honda_native_accepts_cp(self.CP, native.safetyModel, native.safetyParam))
     # With the master setting off and LKAS arming the latch, ordinary cruise holds no latch to require.
     honda_unlatched = bool(honda_long and getattr(getattr(self, 'aol_settings', None), 'lkas_arm_only', False))
     if (not self.enabled or not self.active or not self.CP.openpilotLongitudinalControl or
@@ -2953,7 +2962,7 @@ class SelfdriveD:
       self.conditional_settings.refresh(now_ns, force=True, wait=True)
     else:
       _, (baseline, readable), (safe, safe_readable) = read_mode_sources(self.params, wait=True)
-      self.requested_experimental_mode = experimental_requested(baseline, readable, safe, safe_readable, self.CP)
+      self.requested_experimental_mode = experimental_requested(baseline, readable, safe, safe_readable, self.long_cp)
 
   def _refresh_chestnut_status(self) -> None:
     self.chestnut_loading = self.params.get_bool("ChestnutLoading")

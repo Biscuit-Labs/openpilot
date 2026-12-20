@@ -36,6 +36,8 @@ from openpilot.starpilot.ui.feature_settings_state import (
   FeatureRow, FeatureSettingsRequest, SettingLevel, setting_levels, FEATURE_CONFIRM_ACTIONS, is_heading, is_long_confirm_action, row_change, row_default,
 )
 from openpilot.starpilot.saved_source import read_saved
+from openpilot.starpilot.car.honda.xcp_auto_setup import KEY as XCP_AUTO_SETUP_KEY, LOCK_KEY as XCP_AUTO_LOCK_KEY, LOCKED_VALUE
+from openpilot.starpilot.car.honda.xcp_auto_setup import locked_message as xcp_locked_message
 from openpilot.starpilot.galaxy.device_settings import CALIBRATION_RESET, DRIVER_MONITORING_RESET, KEY as VOACC_KEY, HOLD_KEY, DeviceSettingsOwner
 from openpilot.starpilot.speed_limits.vision_gate import diagnostic_choice_enabled
 from openpilot.starpilot.parked_evidence import ParkedEvidence, RESUME_SKEW_NS, fresh_offroad, host_parked
@@ -53,7 +55,7 @@ PAGES = frozenset(("hub", "developer", "localization", "starport_options", "vehi
                    "conditional", "conditional/cem", "night_star",
                    *(f"{name}/{category}" for name in ("traffic", "aggressive", "standard", "relaxed")
                      for category in ("acceleration", "braking", "following"))))
-CONFIRM_ACTIONS = (FEATURE_CONFIRM_ACTIONS - {SETUP_ACTION}) | {DRIVER_MONITORING_RESET, CALIBRATION_RESET}
+CONFIRM_ACTIONS = (FEATURE_CONFIRM_ACTIONS - {SETUP_ACTION}) | {DRIVER_MONITORING_RESET, CALIBRATION_RESET, XCP_AUTO_SETUP_KEY, XCP_AUTO_LOCK_KEY}
 MAX_VIEWS = 64
 MAX_INTENTS = 64
 TTL = 60.0
@@ -131,14 +133,30 @@ def _qualified(ctx: AuthorityContext, group: str, *, params=None) -> bool:
     if group == "switchback_wheel":
       from openpilot.starpilot.feature_capabilities import lateral_supported
       return lateral_supported(cp)
-    if group in ("conditional", "conditional_wheel", "long_output"):
+    if group in ("conditional", "conditional_wheel", "curve"):
+      # ICBM: plannerd, selfdrived and radard plan and decide as op-long, so Conditional Experimental Mode and curve speed
+      # control reach the set speed. "curve" is only the curve page keys; "long" (personality, stops, profiles) stays closed.
+      from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
+      return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal or icbm_planner_active(cp, params)) and
+                  not cp.notCar and not cp.dashcamOnly and not cp.passive)
+    if group == "long_output":
       return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal) and not cp.notCar and not cp.dashcamOnly and not cp.passive)
     if group == "slc":
       from openpilot.starpilot.car.hyundai.software_cruise_settings import slc_configurable
-      return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal or slc_configurable(cp, params)) and
+      from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
+      # ICBM: plannerd plans as op-long and card admits SLC, so a stock-ACC Honda configures SLC like an op-long car.
+      return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal or slc_configurable(cp, params) or
+                   icbm_planner_active(cp, params)) and
                   not cp.notCar and not cp.dashcamOnly and not cp.passive)
     if group == "long":
       return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal) and
+                  not cp.notCar and not cp.dashcamOnly and not cp.passive)
+    if group == "long_plan":
+      # ICBM: plannerd runs both planners as op-long (planner_cp), so the planner-side keys (planner choice, personality, stops,
+      # lead and takeoff, coast downhills, boost) shape the set-speed target, and the cruise-step rows step the max speed.
+      # Profile documents and traffic stay "long".
+      from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
+      return bool((cp.openpilotLongitudinalControl or ctx.configuration_longitudinal or icbm_planner_active(cp, params)) and
                   not cp.notCar and not cp.dashcamOnly and not cp.passive)
     if group in ("aol", "aol_wheel") and ctx.configuration_vehicle and ctx.parked:
       from openpilot.starpilot.aol.vehicle import configuration_settings_policy
@@ -456,7 +474,27 @@ def _alpha_long_wheel_labels() -> frozenset[str]:
   return frozenset(label for label, value in wheel.OPTIONS.items() if value in values)
 
 
-def _alpha_long_rows(page: str, cp, source: tuple[FeatureRow, ...], *, slc_available: bool):
+ICBM_CRUISE_STEP_KEYS = ("CustomCruise", "CustomCruiseLong")
+
+
+def icbm_open_long_keys() -> frozenset[str]:
+  """Planner-side long keys that reach the ICBM set-speed target (plannerd runs as op-long). Everything else on the long
+  pages stays Alpha-locked under ICBM: engage-at-set-speed and Low-Speed Cruise Start (cruise.py returns before them),
+  saved profile documents and traffic (op-long capability), developer calibration."""
+  from openpilot.starpilot.longitudinal.lead_approach_runtime import KEY as lead_approach
+  from openpilot.starpilot.longitudinal.lead_takeoff_preferences import KEY as lead_takeoff
+  from openpilot.starpilot.longitudinal.encouragement import BOOST_STRENGTH_KEYS, KEY as nudge
+  from openpilot.starpilot.longitudinal.set_speed_assist.controller import PARAM as set_speed_assist
+  from openpilot.starpilot.longitudinal.planner_selection import KEY as planner
+  from openpilot.starpilot.longitudinal.downhill_coast import KEY as downhill, SURPLUS_KEY
+  suffixes = ("Follow", "FollowHigh", "JerkAcceleration", "JerkDeceleration", "JerkSpeed", "JerkSpeedDecrease", "JerkDanger")
+  names = ("Aggressive", "Standard", "Relaxed")
+  return frozenset((planner, "ForceStops", "ForceStopDistanceOffset", lead_approach, lead_takeoff, nudge, set_speed_assist,
+                    downhill, SURPLUS_KEY, *ICBM_CRUISE_STEP_KEYS, *(BOOST_STRENGTH_KEYS[name.lower()] for name in names),
+                    *(name + suffix for name in names for suffix in suffixes)))
+
+
+def _alpha_long_rows(page: str, cp, source: tuple[FeatureRow, ...], *, slc_available: bool, icbm: bool = False):
   """Mark only rows supplied by the vehicle's actual settings page."""
   from openpilot.starpilot.speed_limits.runtime_settings import SOURCE_PRIORITY_KEYS
   from openpilot.starpilot.ui.lane_change_feature import CLOSE, GAP
@@ -470,11 +508,15 @@ def _alpha_long_rows(page: str, cp, source: tuple[FeatureRow, ...], *, slc_avail
       return False
     if key == SYNC:
       return (row.reason or "").startswith(LONG_MISSING)
+    if icbm and key in ICBM_CRUISE_STEP_KEYS:
+      return False  # the cruise-step rows are on the wheel page: card steps the max speed, ICBM walks the dash
     if (key in (CLOSE, GAP, VOACC_KEY, HOLD_KEY, "conditional:mode", "CustomCruise", "CustomCruiseLong") or
         key.startswith(("conditional:cem:", "long_reset:"))):
       return True
     if group == "slc":
       return not slc_available and key not in ("ShowSpeedLimits", "slc_reset") and key not in SOURCE_PRIORITY_KEYS
+    if group in ("profiles", "aggressive", "standard", "relaxed") and icbm and key in icbm_open_long_keys():
+      return False
     if group in ("curve", "profiles", "traffic", "aggressive", "standard", "relaxed"):
       return key not in ("DisengageOnAccelerator", "reset_profiles", "curve_reset") and bool(row.choices or row.step)
     return False
@@ -509,7 +551,7 @@ def _projection(row: FeatureRow, default_level: SettingLevel = SettingLevel.SIMP
     if row.links == CABLE_LINKS:
       anchor = "tesla-cable-status"
   return {"id": anchor, "level": row.level if row.level is not None else default_level, "label": row.label,
-          "value": row.value, "choices": list(row.choices), "step": row.step,
+          "value": row.value, "choices": [choice for choice in row.choices if choice not in row.disabled_choices], "step": row.step,
           "minimum": row.minimum, "maximum": row.maximum, "unit": row.unit,
           "available": row.available, "reason": description(row), "learnedValue": row.learned_value,
           "page": row.page if row.page in PAGES else "", "action": bool(row.key and row.available and not row.page),
@@ -524,8 +566,16 @@ def _projection(row: FeatureRow, default_level: SettingLevel = SettingLevel.SIMP
           **({"learningEligible": row.learning_eligible} if row.learning_eligible is not None else {}),
           "heading": is_heading(row.key), "collapsed": bool(row.collapsed),
           **({"status": True} if row.status else {}),
+          **({"progress": {"step": row.progress[0], "steps": row.progress[1], "label": row.progress[2]}} if row.progress else {}),
+          **({"log": list(row.log)} if row.log else {}),
+          **({"headline": row.headline[1], "headlineStatus": row.headline[0]} if row.headline else {}),
           **({"links": [{"label": label, "url": url} for label, url in row.links if url.startswith("https://")]} if row.links else {}),
           **({"previewSound": row.key} if row.key in SOUND_SPECS else {})}
+
+
+def _xcp_locked(row: FeatureRow) -> bool:
+  """XCP Radar Assist before the automatic unlock: shown as a Locked action whose confirm dialog explains why."""
+  return row.key == "AlphaHondaXcpRadarAssist" and row.value == LOCKED_VALUE
 
 
 def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
@@ -539,6 +589,19 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
     return f"Set lane centering strength to {level:.2f}? 5 is normal."
   if key == "UseStarPilotLongitudinalPlanner":
     return f"Select {request.value} for {row.label.lower()}? The selected planner starts with the next driving process."
+  if _xcp_locked(row):
+    return xcp_locked_message()
+  if key == XCP_AUTO_SETUP_KEY:
+    return ("Set up XCP automatically? This writes one setting in your radar after saving a backup of it. It also turns XCP Radar Assist on. "
+            + "The car must be parked in accessory mode or with the engine on, with Drive Mode set to Offroad. "
+            + "openpilot pauses its car connection for about a minute while it runs. Undo it later with Lock XCP (back to stock).")
+  if key == XCP_AUTO_LOCK_KEY:
+    return ("Lock XCP back to stock? This writes one setting in your radar (after saving a backup) and locks XCP Radar Assist. "
+            + "The car must be parked with ignition on and Drive Mode set to Offroad. openpilot pauses its car connection "
+            + "while it runs, under a minute.")
+  if key == "AlphaHondaXcpRadarAssist":
+    return (f"Turn {request.value} XCP Radar Assist (Beta)? On reads the radar's extra XCP data, blends it into radar tracks and "
+            + "applies the Accord-tuned lead rules; Off = no XCP reads. Applies on the next drive.")
   if key in ("CustomCruise", "CustomCruiseLong"):
     if row.capability and row.capability[0] == "toyota":
       return f"Save {row.label.lower()} as {request.value}? Toyota cruise preferences refresh while this compatible drive is active."
@@ -608,6 +671,9 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
     return lane_change_question(request)
   if key in VEHICLE_BOOL_KEYS:
     return vehicle_question(request)
+  if key == "ICBM":
+    return (f"Turn {request.value} ICBM? On stock ACC, openpilot presses the cruise +/- buttons so the set speed follows " +
+            "the planner. Applies the next time you start the car.")
   if key == "ToyotaAutoHold":
     return f"Set automatic brake hold to {request.value}? The next startup configures the required brake-hold safety permissions."
   value = f"{request.value} {row.unit}".rstrip()
@@ -817,13 +883,18 @@ class SettingsGateway:
 
   def _alpha_marks(self, page: str, ctx: AuthorityContext):
     from openpilot.starpilot.car.hyundai import software_cruise_settings, stock_slc_settings
+    from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
     state = self._page_state(page, ctx)
     if not self.alpha_long_off(ctx):
       return state, frozenset(), {}, False
+    if page in ("slc", "curve", "conditional", "conditional/cem") and icbm_planner_active(ctx.cp, self.params):
+      return state, frozenset(), {}, False  # ICBM supplies speed control for these pages; the other long pages stay locked
     # Only an independent cruise path can provide speed-limit control while Alpha is inactive.
     slc = page == "slc" and (software_cruise_settings.slc_configurable(ctx.cp, self.params) or
-                             stock_slc_settings.slc_configurable(ctx.cp, self.params))
-    rows, locked, choices = _alpha_long_rows(page, ctx.cp, state.rows, slc_available=slc)
+                             stock_slc_settings.slc_configurable(ctx.cp, self.params) or
+                             icbm_planner_active(ctx.cp, self.params))
+    rows, locked, choices = _alpha_long_rows(page, ctx.cp, state.rows, slc_available=slc,
+                                             icbm=icbm_planner_active(ctx.cp, self.params))
     return replace(state, rows=rows), locked, choices, True
 
   def _page_state(self, page: str, ctx: AuthorityContext):
@@ -858,7 +929,7 @@ class SettingsGateway:
     if page == "vasm":
       return self._vasm_owner(ctx).snapshot()
     state = self._owner(ctx).snapshot(page, parked=ctx.parked,
-                                      system_long=_qualified(ctx, "long", params=self.params),
+                                      system_long=_qualified(ctx, "long_plan", params=self.params),
                                       lateral_context=_qualified(ctx, "lane") or (page == "lane" and _qualified(ctx, "lane_live")),
                                       metric=ctx.metric, configure_while_driving=True)
     if page == "conditional/cem":
@@ -1009,7 +1080,7 @@ class SettingsGateway:
     if draft is not None and not ((view.page == "vasm" and row.key == VASM_ANNOTATION) or
                                  (view.page == "pip" and row.key == PIP_EDITOR)):
       raise SettingsChanged("Unexpected camera region draft")
-    special = (row.key in CONFIRM_ACTIONS or is_long_confirm_action(row.key) or
+    special = (row.key in CONFIRM_ACTIONS or _xcp_locked(row) or is_long_confirm_action(row.key) or
                row.key in (PIP_RESET, PIP_EDITOR, SENTRY_RESET, VASM_RESET, VASM_ANNOTATION) or row.key.startswith(PIP_FORMAT_PREFIX))
     if reset_default:
       if direction != 0 or value is not None or draft is not None:
@@ -1022,6 +1093,8 @@ class SettingsGateway:
         raise SettingsChanged("Invalid value selection")
       if isinstance(value, str) and len(value) > 128:
         raise SettingsChanged("Invalid value selection")
+      if row.choices and isinstance(value, str) and value in row.disabled_choices:
+        raise SettingsChanged("Unavailable choice")
       if row.choices and isinstance(value, str) and value in row.choices:
         selected = value
       elif row.step > 0 and (not row.choices or "Auto" in row.choices):

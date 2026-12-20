@@ -82,10 +82,9 @@ NATIVE_PLAN_INPUTS = ('carControl', 'carState', 'controlsState', 'vehicleParamet
                       'radarState', 'modelV2', 'selfdriveState')
 
 # Lookup table for turns
-_A_TOTAL_MAX_V = [1.7, 3.2]
-_A_TOTAL_MAX_BP = [20., 40.]
-_TAKEOFF_TOTAL_BP = [0., 5., 10., 20., 40.]
-_TAKEOFF_TOTAL_MAX = [3.5, 3.5, 3.5, 1.7, 3.2]
+from openpilot.starpilot.longitudinal.lead_takeoff_preferences import (A_TOTAL_MAX_BP as _A_TOTAL_MAX_BP, A_TOTAL_MAX_V as _A_TOTAL_MAX_V,
+                                                                      TAKEOFF_TOTAL_BP as _TAKEOFF_TOTAL_BP,
+                                                                      TAKEOFF_TOTAL_MAX as _TAKEOFF_TOTAL_MAX)
 
 def get_max_accel(v_ego, faster_takeoffs=False):
   max_accel = np.interp(v_ego, A_CRUISE_MAX_BP, A_CRUISE_MAX_VALS)
@@ -640,7 +639,15 @@ class LongitudinalPlanner:
       not all(getattr(sm, health, {}).get(service, False)
               for health in ('alive', 'valid', 'freq_ok') for service in ('modelV2', 'carState', 'radarState'))
     )
-    converge = experimental_speed_nudge is True
+    # Set Speed Assist is chosen before Add Extra Boost (below) so that, with both on (or while its lift still eases out),
+    # Set Speed Assist wins and Add Extra Boost is inert. Nothing between here and the old site reads or changes its inputs.
+    unboosted_e2e = output_a_target_e2e
+    manual_model, self.set_speed_assist_active = set_speed_assist_candidate(
+      self.set_speed_assist, self.accel_boost, sm, a_model=output_a_target_e2e, a_mpc=output_a_target_mpc,
+      a_cruise_prev=a_cruise_prev, a_cruise=self.a_cruise, v_target=v_cruise,
+      is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state),
+      lead_gate=self.boost_lead_gate, curve_offset=0.0)  # Curve Speed is applied after this, not inside a_model
+    converge = experimental_speed_nudge is True and not self.set_speed_assist_active
     convergence_blocked = converge and (self.force_stop_plan.should_stop or
                                         self.force_stop_plan.approach_distance_m > 0.0 or
                                         downhill_error is not None or
@@ -662,7 +669,8 @@ class LongitudinalPlanner:
     lead_a = self.bosch_a_long.lead(
       lead_one=planner_radar_state.leadOne, lead_two=planner_radar_state.leadTwo, target=float(output_a_target_mpc),
       v_ego=v_ego, stopping=bool(output_should_stop_mpc or self.force_stop_plan.forcing),
-      standstill=bool(sm['carState'].standstill), reset_state=bool(reset_state), fcw=bool(self.fcw))
+      standstill=bool(sm['carState'].standstill), reset_state=bool(reset_state), fcw=bool(self.fcw),
+      driver_override=bool(sm['carState'].gasPressed or sm['carState'].brakePressed))
     extra_boost_model = encouraged_model
     personality_model = output_a_target_e2e
     if boost_blocked or relaxed or traffic_mode is True or self.personality_boost_scale == 0.0:
@@ -676,12 +684,6 @@ class LongitudinalPlanner:
     # ease out this is exactly the Accel Boost call. is_e2e is the condition below under which the e2e candidate is
     # taken (experimentalMode); a_mpc is the MPC candidate above at the planner's action time; v_target is v_cruise
     # after every ceiling, the target of get_cruise_accel. The Experimental Speed Nudge floor still takes the max.
-    unboosted_e2e = output_a_target_e2e
-    manual_model, self.set_speed_assist_active = set_speed_assist_candidate(
-      self.set_speed_assist, self.accel_boost, sm, a_model=output_a_target_e2e, a_mpc=output_a_target_mpc,
-      a_cruise_prev=a_cruise_prev, a_cruise=self.a_cruise, v_target=v_cruise,
-      is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state),
-      lead_gate=self.boost_lead_gate, curve_offset=0.0)  # Curve Speed is applied after this, not inside a_model
     if not self.set_speed_assist_active:
       # AccelBoost is the same comma personality boost as PersonalityAccelBoost above; give it StarPilot's per-personality
       # Extra Boost scale too, or the max() below would hold the boost at 100% whenever the scale is set lower.

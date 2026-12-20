@@ -36,7 +36,7 @@ from openpilot.starpilot.drive_state.evidence import PhysicalSource
 from openpilot.starpilot.drive_state.control import DriveStateControl, LABELS
 from openpilot.starpilot.storage import starpilot_storage_root
 from openpilot.starpilot.ui.feature_settings_owner import (AGGRESSIVE_COOLING_DESCRIPTION, AGGRESSIVE_COOLING_KEY, FeatureSettingsOwner,
-                                                           cooling_available)
+  cooling_available, large_hub)
 from openpilot.starpilot.ui.conditional_feature import confirmation_question as conditional_question
 from openpilot.starpilot.ui.appearance_owner import AppearanceOwner
 from openpilot.starpilot.ui.appearance_preferences import CameraViewChoice
@@ -753,7 +753,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
 
   def _feature_authority(self, group: str) -> bool:
     preference_authority = self._settings_preference_authority() or (
-      group in ("preferences", "lane", "long", "toyota_cruise", "long_output", "slc", "aol") and self._favorite_authority())
+      group in ("preferences", "lane", "long", "long_plan", "curve", "toyota_cruise", "long_output", "slc", "aol") and self._favorite_authority())
     if group == "preferences":
       return preference_authority
     if group == "parked_preferences":
@@ -762,7 +762,7 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
     if cp is None or not getattr(cp, "carFingerprint", ""):
       return False
     if group in ("lane_change", "conditional", "conditional_wheel", "switchback_wheel", "aol_wheel",
-                 "lane", "long", "toyota_cruise", "long_output", "slc", "torque", "aol", "vehicle"):
+                 "lane", "long", "long_plan", "curve", "toyota_cruise", "long_output", "slc", "torque", "aol", "vehicle"):
       if not preference_authority:
         return False
       if group == "toyota_cruise":
@@ -779,9 +779,14 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
       if group == "slc":
         from openpilot.starpilot.car.hyundai.software_cruise_settings import slc_configurable
         from openpilot.starpilot.car.hyundai.stock_slc_settings import slc_configurable as stock_slc_configurable
-        if slc_configurable(cp, ui_state.params) or stock_slc_configurable(cp, ui_state.params):
+        from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
+        if slc_configurable(cp, ui_state.params) or stock_slc_configurable(cp, ui_state.params) or icbm_planner_active(cp, ui_state.params):
           return True
-      if group in ("conditional", "conditional_wheel", "long_output", "slc"):
+      if group in ("conditional", "conditional_wheel", "curve", "long_plan"):
+        from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
+        return bool((cp.openpilotLongitudinalControl or icbm_planner_active(cp, ui_state.params)) and
+                    not cp.notCar and not cp.passive and not cp.dashcamOnly)
+      if group in ("long_output", "slc"):
         return bool(cp.openpilotLongitudinalControl and not cp.notCar and not cp.passive and not cp.dashcamOnly)
       if group in ("aol_wheel", "lane", "torque", "aol"):
         return not cp.notCar and not cp.passive and not cp.dashcamOnly
@@ -792,13 +797,15 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
   def feature_snapshot(self, page: str | None = None, *, favorite: bool = False):
     self._poll_aol_save()
     state = self.feature_owner.snapshot(page or self.feature_page, parked=False if favorite else self.configuration_allowed(),
-                                       system_long=self._feature_authority("long"),
+                                       system_long=self._feature_authority("long_plan"),
                                        lateral_context=self._feature_authority("lane"), metric=bool(ui_state.is_metric),
                                        configure_while_driving=self._settings_preference_authority() or
                                        (favorite and self._favorite_authority()))
-    if self.profile == Profile.LARGE and state.page == FeaturePage.VEHICLE:
-      state = replace(state, rows=self._vehicle_selector().rows() + state.rows,
-                      subtitle="Vehicle selection applies at the next startup.")
+    if self.profile == Profile.LARGE:
+      state = large_hub(state)
+      if state.page == FeaturePage.VEHICLE:
+        state = replace(state, rows=self._vehicle_selector().rows() + state.rows,
+                        subtitle="Vehicle selection applies at the next startup.")
     if getattr(self, "_aol_save", None) is not None:
       state = replace(state, rows=tuple(replace(row, available=False, reason="Saving AOL preference…")
                                         if row.key == "AlwaysOnLateral" else row for row in state.rows))
@@ -1228,6 +1235,9 @@ class StarShellSession(TeslaSpeedActions, ModelSettingsRuntime):
           self._confirm_lane_change(request)
         else:
           self.feature_request(request)
+    elif action.kind == "locked" and action.row is not None and action.row in state.rows:
+      from openpilot.system.ui.widgets.confirm_dialog import alert_dialog
+      gui_app.push_widget(alert_dialog(action.row.reason))  # info only, no request, no param write
     elif action.kind == "reset" and action.row is not None and action.row in state.rows:
       self._confirm_feature_reset(action.row)
     self._snapshot_cache = None

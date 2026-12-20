@@ -13,8 +13,13 @@ from openpilot.starpilot.galaxy.eps_flash import EpsFlash, EpsFlashRefused, eps_
 TOOLS = Path(BASEDIR) / "eps_tools"
 
 
+def refuse_worker(*args, **kwargs):
+  raise AssertionError("worker started")
+
+
 def rwd_image():
   spec = importlib.util.spec_from_file_location("eps_tools_test_tools", TOOLS / "tests" / "test_tools.py")
+  assert spec is not None and spec.loader is not None
   module = importlib.util.module_from_spec(spec)
   spec.loader.exec_module(module)
   return module.image()  # valid image whose header 3 lists software ID "A"
@@ -93,7 +98,7 @@ def test_dropped_invalid_image_is_listed_but_never_started(flasher, monkeypatch)
   (folder / "bad.rwd").write_bytes(bytes(data))
   [image] = owner.page()["images"]
   assert not image["flashable"] and image["problem"]
-  monkeypatch.setattr(eps_flash.subprocess, "Popen", lambda *a, **k: pytest.fail("worker started"))
+  monkeypatch.setattr(eps_flash.subprocess, "Popen", refuse_worker)
   with pytest.raises(EpsFlashRefused, match="can't be flashed"):
     owner.start({"image": image["id"], "acceptMismatch": True})
 
@@ -101,7 +106,7 @@ def test_dropped_invalid_image_is_listed_but_never_started(flasher, monkeypatch)
 def test_start_refusals(flasher, monkeypatch):
   owner, current, _ = flasher
   image_id = upload(owner, "good.rwd", rwd_image())["id"]
-  monkeypatch.setattr(eps_flash.subprocess, "Popen", lambda *a, **k: pytest.fail("worker started"))
+  monkeypatch.setattr(eps_flash.subprocess, "Popen", refuse_worker)
   for payload in (None, {}, {"image": 1}, {"image": image_id, "acceptMismatch": "yes"}, {"image": image_id, "extra": 1}):
     with pytest.raises(ValueError):
       owner.start(payload)

@@ -1,11 +1,17 @@
 """While the Galaxy EPS flasher owns the panda, pandad stays stopped and reboot/shutdown/uninstall wait for it."""
 import os
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
+from opendbc.car.structs import car
+from openpilot.common.params import Params
 import openpilot.system.manager.process_config as process_config
 from openpilot.system.manager.manager import exit_requests
+
+NO_PARAMS = cast(Params, None)    # pandad_allowed is stubbed: never read
+NO_CP = cast(car.CarParams, None)
 
 
 @pytest.fixture
@@ -35,18 +41,18 @@ def test_lock_counts_only_a_live_flash_worker(lock, monkeypatch):
 def test_pandad_stops_only_while_flashing(monkeypatch):
   monkeypatch.setattr(process_config, "pandad_allowed", lambda started, params, CP: True)
   monkeypatch.setattr(process_config, "eps_flash_active", lambda: False)
-  assert process_config.pandad_run(False, None, None)
+  assert process_config.pandad_run(False, NO_PARAMS, NO_CP)
   monkeypatch.setattr(process_config, "eps_flash_active", lambda: True)
-  assert not process_config.pandad_run(False, None, None)
+  assert not process_config.pandad_run(False, NO_PARAMS, NO_CP)
   monkeypatch.setattr(process_config, "pandad_allowed", lambda started, params, CP: False)
   monkeypatch.setattr(process_config, "eps_flash_active", lambda: False)
-  assert not process_config.pandad_run(False, None, None)  # the XCP one-shot gate still applies
+  assert not process_config.pandad_run(False, NO_PARAMS, NO_CP)  # the XCP one-shot gate still applies
   assert process_config.managed_processes["pandad"].should_run is process_config.pandad_run
 
 
 def test_exit_requests_wait_for_the_flash_and_log_once(monkeypatch):
   set_params = {"DoReboot", "DoShutdown"}
-  params = SimpleNamespace(get_bool=lambda key: key in set_params)
+  params = cast(Params, SimpleNamespace(get_bool=lambda key: key in set_params))
   warnings = []
   monkeypatch.setattr("openpilot.system.manager.manager.cloudlog.warning", warnings.append)
   deferred: set[str] = set()

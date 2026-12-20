@@ -22,6 +22,8 @@ current opendbc layout and adding the safety checks.
 eps_tools/
   flash.py          recommended guided flasher (selection, validation, bus detection)
   eps-update.py     older manual alternative; also used internally by flash.py
+  flash_worker.py   flash.py's guided flow for a GUI (Galaxy's EPS Flasher page); runs detached
+  flash_ipc.py      status/command files a GUI uses to drive flash_worker.py
   check_rwd.py      offline .rwd checksum validator (stdlib only)
   eps-diag.py       EPS CAN liveness/diagnostic (sniff, UDS ping, part number)
   rwd_format/       vendored Python-3 .rwd container parser (0x5A/0x31)
@@ -90,6 +92,29 @@ does not mean a failure was detected, and a passing check does not verify steeri
 operation or firmware correctness. The final menu
 also offers to restore openpilot or reboot. A failed programming attempt is clearly
 reported and has a separate retry/recovery flow; recovery is not guaranteed.
+
+## Galaxy: EPS Flasher page
+
+StarPilot's Galaxy has the same guided flow as a page: **Tools → EPS Flasher**. It is
+a front end for `flash_worker.py`, which runs `eps-update.py` exactly like `flash.py`
+does, with the same validation and dry run; programming starts only when you press **FLASH**.
+
+- **Images** come from `rwd/` and from `/data/media/0/eps_tools/` (kept across
+  updates). **Upload .rwd** saves there. An image that `eps-update.py` would refuse
+  is listed with the reason and can't be started. An image that doesn't list your
+  EPS's software ID needs an extra confirmation.
+- **openpilot keeps running.** While the worker holds `/dev/shm/eps_flash/lock`,
+  manager stops only `pandad`, so the panda is free and the device screen and Galaxy
+  stay up. It also holds off reboot, shutdown and uninstall requests until the flash
+  ends. When the worker exits, `pandad` comes back on its own.
+- **Starting and buttons need a local connection** (on the device's network). Over
+  the remote Galaxy tunnel the page can only watch a flash.
+- **Closing the page doesn't stop a flash.** Reopen it to see where it is. Each dry
+  run and flash shows as a checklist; the raw output is under **Technical details**
+  and in `/dev/shm/eps_flash/worker.log`.
+- After a flash, **Run EPS check** runs `eps-diag.py` and shows whether the EPS
+  answers and which software ID it reports. Like the check in `flash.py`, passing it
+  doesn't prove steering works: turn the car off and on and check for assist.
 
 ## Older alternative: eps-update.py
 

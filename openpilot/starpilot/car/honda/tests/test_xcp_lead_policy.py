@@ -1792,3 +1792,14 @@ def test_lead_policy_key_is_a_listed_param():
   from openpilot.starpilot.car.honda.xcp_radar_assist import LEAD_POLICY_KEY
   listed = set(re.findall(r'\{"([A-Za-z0-9_]+)",\s*\{', (Path(__file__).resolve().parents[4] / 'common' / 'params_keys.h').read_text()))
   assert KEY in listed and LEAD_POLICY_KEY in listed
+
+
+def test_r2_far_cluster_upper_bound_16m():
+  assert radar_mod.XCP_R2_FAR_HI_M == 16.0
+  pt = _make_point(22, 40.0, 0.1, -2.0, measured=True)
+  # X - d_cam = +15.5 m with |Vx - v_ref| = 0.5 <= 2.0 -> accepted
+  assert _qual(_target(x=55.5, y=0.1, vx=-2.5), pt)[0] is True
+  # X - d_cam = +16.5 m -> rejected (past far-cluster upper bound)
+  assert _qual(_target(x=56.5, y=0.1, vx=-2.5), pt)[0] is False
+  # X - d_cam = +12.0 m with |Vx - v_ref| = 3.5 > 2.0 -> rejected (speed check still enforced)
+  assert _qual(_target(x=52.0, y=0.1, vx=1.5), pt)[0] is False

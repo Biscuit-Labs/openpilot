@@ -4,6 +4,7 @@ import pytest
 from opendbc.can import CANPacker
 from opendbc.car import Bus, DT_CTRL, gen_empty_fingerprint, structs
 from opendbc.car.honda import bosch_gas_alpha
+from opendbc.car.honda.carstate import CarState
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR, DBC
@@ -14,6 +15,7 @@ def test_raw_motion_is_independent_of_zero_speed_prediction(active, accel, tmp_p
   monkeypatch.setenv(bosch_gas_alpha.PATH_ENV, str(tmp_path / "alpha.json"))
   cp = CarInterface.get_params(CAR.HONDA_INSIGHT, gen_empty_fingerprint(), [], True, False, False)
   ci = CarInterface(cp)
+  assert isinstance(ci.CS, CarState)
   packer = CANPacker(DBC[CAR.HONDA_INSIGHT][Bus.pt])
   bus = CanBus(cp).pt
 

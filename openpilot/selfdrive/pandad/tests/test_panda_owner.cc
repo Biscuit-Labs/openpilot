@@ -15,6 +15,7 @@ public:
   health_t health{};
   aol_safety_health_t aol{};
   std::vector<uint16_t> requests;
+  unsigned mode_writes = 0;
   explicit OwnerHandle(std::string serial) {
     hw_serial = serial;
     aol.magic = AOL_SAFETY_PROTOCOL_MAGIC;
@@ -22,6 +23,7 @@ public:
   }
   int control_write(uint8_t request, uint16_t p1, uint16_t p2, unsigned int) override {
     if (request == 0xdc) {
+      ++mode_writes;
       health.safety_mode_pkt = p1; health.safety_param_pkt = p2;
       aol.safety_mode = p1; aol.safety_param = p2;
     } else if (request == 0xdf) {
@@ -154,6 +156,7 @@ void test_insight_startup() {
   params.putBool("ControlsReady", true);
   auto handle = std::make_unique<OwnerHandle>("owner");
   auto &health = handle->health;
+  const auto &mode_writes = handle->mode_writes;
   OwnerPanda board(std::move(handle), 0);
   board.hw_type = cereal::PandaState::PandaType::CUATRO;
   PandaSafety safety({&board});
@@ -204,8 +207,54 @@ void test_insight_startup() {
     slot.setSafetyParam(word);
     configure(true);
     // A board reboot invalidates the cached capability. This fake has no firmware readback.
-    safety.observeUptime(90U);
-    safety.observeUptime(1U);
+    health.uptime_pkt = 90U;
+    safety.observeHealth(health);
+    health.uptime_pkt = experience == 0U ? 0U : 1U;
+    safety.observeHealth(health);
+    safety.configureSafetyMode(true);
+    CHECK(!board.insight_gas_offset_supported && health.safety_mode_pkt == static_cast<uint8_t>(Mode::NO_OUTPUT));
+    auto writes = mode_writes;
+    for (int i = 0; i < 20; ++i) {
+      safety.observeHealth(health);
+      safety.configureSafetyMode(true);
+    }
+    CHECK(mode_writes == writes);
+    // A dropped NO_OUTPUT write still gets retried without restaging ELM327.
+    health.safety_mode_pkt = static_cast<uint8_t>(Mode::ELM327);
+    safety.observeHealth(health);
+    safety.configureSafetyMode(true);
+    CHECK(mode_writes == writes + 1 && health.safety_mode_pkt == static_cast<uint8_t>(Mode::NO_OUTPUT));
+
+    board.insight_gas_offset_supported = true;
+    configure(true);
+    writes = mode_writes;
+    for (int i = 0; i < 5; ++i) {
+      safety.observeHealth(health);
+      safety.configureSafetyMode(true);
+    }
+    CHECK(mode_writes == writes && board.insight_gas_offset_supported);
+    // A fault or heartbeat-driven SILENT is not a fresh boot.
+    health.safety_mode_pkt = static_cast<uint8_t>(Mode::SILENT);
+    health.safety_param_pkt = 0U;
+    health.flags_pkt = HEALTH_FLAG_HEARTBEAT_LOST;
+    safety.observeHealth(health);
+    safety.configureSafetyMode(true);
+    CHECK(mode_writes == writes);
+    health.flags_pkt = 0U;
+    health.faults_pkt = 1U;
+    safety.observeHealth(health);
+    safety.configureSafetyMode(true);
+    CHECK(mode_writes == writes);
+    health.faults_pkt = 0U;
+    safety.observeHealth(health);
+    safety.configureSafetyMode(true);
+    CHECK(mode_writes == writes);
+    // An early reboot resumes in SILENT with uptime still at 0 or 1 s.
+    configure(true);
+    safety.observeHealth(health);
+    health.safety_mode_pkt = static_cast<uint8_t>(Mode::SILENT);
+    health.safety_param_pkt = 0U;
+    safety.observeHealth(health);
     safety.configureSafetyMode(true);
     CHECK(!board.insight_gas_offset_supported && health.safety_mode_pkt == static_cast<uint8_t>(Mode::NO_OUTPUT));
   }

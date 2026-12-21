@@ -136,6 +136,9 @@ void test_firmware_capability() {
   const std::string image = "signed body" + marker + signature;
 
   CHECK(Panda::match_firmware(Board::CUATRO, file, image, signature) == Match::insightGasOffset);
+  // The previous image could reject a whole ACC frame on a late RX update.
+  constexpr char previous[] = "honda-insight-acc-offset/atm-v1:01df-128";
+  CHECK(Panda::match_firmware(Board::CUATRO, file, std::string(previous, sizeof(previous)) + signature, signature) == Match::baseline);
   CHECK(Panda::match_firmware(Board::TRES, file, image, signature) == Match::baseline);
   CHECK(Panda::match_firmware(Board::CUATRO, "panda.bin.signed", image, signature) == Match::baseline);
   CHECK(Panda::match_firmware(Board::CUATRO, file, "older image" + signature, signature) == Match::baseline);

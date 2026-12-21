@@ -5,20 +5,35 @@
 #include "opendbc/safety/modes/honda_insight_gas_offset.h"
 #include "openpilot/starpilot/car/honda/aol_policy.h"
 
-void PandaSafety::observeUptime(uint32_t uptime) {
-  // The internal board can reboot without dropping the host connection.
+void PandaSafety::observeHealth(const health_t &health) {
+  using Mode = cereal::CarParams::SafetyModel;
   if (pandas_.size() != 1 || pandas_[0]->hw_type != cereal::PandaState::PandaType::CUATRO) return;
-  if (last_uptime_ && uptime < *last_uptime_) {
+  // Uptime is in whole seconds. An early reset can return to boot SILENT
+  // without a decreasing counter. Ordinary repeated 10 Hz samples, faults
+  // and heartbeat loss must not restage a configured profile.
+  const bool boot_silent = health.uptime_pkt <= 1U && health.safety_mode_pkt == static_cast<uint8_t>(Mode::SILENT);
+  const bool early_reset = insight_offset_requested_ && boot_silent && !early_silent_ &&
+                           health.faults_pkt == 0U && (health.flags_pkt & HEALTH_FLAG_HEARTBEAT_LOST) == 0U;
+  if ((last_uptime_ && health.uptime_pkt < *last_uptime_) || early_reset) {
     pandas_[0]->up_to_date();
     if (insight_offset_requested_) {
+      insight_firmware_refused_ = false;
       initialized_ = false;
       safety_configured_ = false;
     }
+  } else if (insight_firmware_refused_ && health.safety_mode_pkt != static_cast<uint8_t>(Mode::NO_OUTPUT) &&
+             health.safety_mode_pkt != static_cast<uint8_t>(Mode::SILENT)) {
+    // The previous NO_OUTPUT write did not take effect.
+    pandas_[0]->set_safety_model(Mode::NO_OUTPUT, 0U);
   }
-  last_uptime_ = uptime;
+  early_silent_ = insight_offset_requested_ && boot_silent;
+  last_uptime_ = health.uptime_pkt;
 }
 
 void PandaSafety::configureSafetyMode(bool is_onroad) {
+  // An incompatible image cannot recover by re-reading CarParams at 10 Hz.
+  // Stay in NO_OUTPUT until a new boot or offroad transition.
+  if (is_onroad && insight_firmware_refused_) return;
   // A Card restart/config change or native reset withdraws before any restage.
   if (is_onroad && safety_configured_ && preap_pedal_words_ &&
       (read_preap_pedal_capsule(params_.getParamPath("TeslaPreAPPedalStartup")) != preap_pedal_capsule_ ||
@@ -38,6 +53,8 @@ void PandaSafety::configureSafetyMode(bool is_onroad) {
     }
   } else if (!is_onroad) {
     insight_offset_requested_ = false;
+    insight_firmware_refused_ = false;
+    early_silent_ = false;
     initialized_ = false;
     safety_configured_ = false;
     log_once_ = false;
@@ -116,6 +133,8 @@ bool PandaSafety::setSafetyMode(const std::string &params_string) {
        ((car_params.getFlags() & MEPS_ANGLE_MODE) != 0U) != ((safety_configs[0].getSafetyParam() & 0x1000U) != 0U) ||
        !honda_insight_gas_offset_config(safety_configs[0].getSafetyParam(), alternative_experience))) {
     LOGE("Insight gas offset refused: incompatible vehicle, safety configuration or firmware");
+    insight_firmware_refused_ = pandas_.size() == 1 && pandas_[0]->hw_type == cereal::PandaState::PandaType::CUATRO &&
+                                !pandas_[0]->insight_gas_offset_supported;
     for (auto *panda : pandas_) panda->set_safety_model(Mode::NO_OUTPUT, 0U);
     return false;
   }
@@ -160,6 +179,9 @@ bool PandaSafety::setSafetyMode(const std::string &params_string) {
   preap_pedal_words_ = pedal_words;
   preap_pedal_capsule_ = pedal ? pedal_capsule : std::string();
   preap_pedal_cp_bytes_ = pedal ? params_string : std::string();
+  lightning_combined_aol_ = pandas_.size() == 1 && safety_config_count_ == 1 &&
+      car_params.getCarFingerprint() == "FORD_F_150_LIGHTNING_MK1" &&
+      car_params.getOpenpilotLongitudinalControl() && alternative_experience_ == 32U;
   return true;
 }
 

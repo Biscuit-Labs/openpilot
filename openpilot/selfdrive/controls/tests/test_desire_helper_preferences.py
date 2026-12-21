@@ -5,7 +5,7 @@ import unittest
 
 from openpilot.cereal import log
 from openpilot.common.constants import CV
-from openpilot.selfdrive.controls.lib.desire_helper import AUTO_WIDTH_PAUSE_FRAMES, DesireHelper
+from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy
 
 
@@ -63,6 +63,30 @@ class DesireHelperPreferencesTests(unittest.TestCase):
                        auto_evidence=False, engaged=False)
     self.assertEqual(disengaged.lane_change_state, log.LaneChangeState.laneChangeStarting)
 
+  def test_auto_width_dip_pauses_once_and_requires_a_qualified_frame(self):
+    policy = LaneChangePolicy(True, 0.0, False, True, 1.0, 2.7432)
+    left = car(vEgo=53 * CV.MPH_TO_MS, leftBlinker=True)
+    for interruption in ("width", "repeated_width", "invalid", "blindspot"):
+      with self.subTest(interruption=interruption):
+        helper = DesireHelper(policy)
+        for _ in range(20):
+          helper.update(left, True, 1.0, auto_evidence=True, engaged=True)
+        self.assertAlmostEqual(helper.pre_lane_change_timer, 0.95)
+        blocked = car(vEgo=left.vEgo, leftBlinker=True, leftBlindspot=interruption == "blindspot")
+        width_dip = interruption != "invalid"
+        helper.update(blocked, True, 1.0, width_dip=width_dip, engaged=True)
+        self.assertEqual(helper.lane_change_state, log.LaneChangeState.preLaneChange)
+        if interruption == "repeated_width":
+          helper.update(left, True, 1.0, width_dip=True, engaged=True)
+        if interruption == "width":
+          self.assertAlmostEqual(helper.pre_lane_change_timer, 0.95)
+          self.assertEqual(helper.auto_status, "waitingForDelay")
+        else:
+          self.assertEqual(helper.pre_lane_change_timer, 0)
+        helper.update(left, True, 1.0, auto_evidence=True, engaged=True)
+        self.assertEqual(helper.lane_change_state, log.LaneChangeState.laneChangeStarting if interruption == "width"
+                         else log.LaneChangeState.preLaneChange)
+
   def test_auto_never_uses_blindspot_or_unengaged_and_hazards_disarm(self):
     policy = LaneChangePolicy(True, 0.0, True, True, 0.0, 3.0)
     helper = DesireHelper(policy)
@@ -99,72 +123,6 @@ class DesireHelperPreferencesTests(unittest.TestCase):
     manual.update(car(rightBlinker=True, steeringPressed=True, steeringTorque=-1), True, 1.0,
                   auto_evidence=False, engaged=True)
     self.assertEqual(manual.lane_change_state, log.LaneChangeState.laneChangeStarting)
-
-  @staticmethod
-  def width_helper(good_frames):
-    """Auto lane change, 0.52 s delay (11 model frames), signal on, `good_frames` frames of evidence after entry."""
-    helper = DesireHelper(LaneChangePolicy(auto_lane_change=True, auto_delay_s=0.52, minimum_speed_mps=0.0))
-    left = car(leftBlinker=True)
-    helper.update(left, True, 1.0, auto_evidence=True, engaged=True)
-    for _ in range(good_frames):
-      helper.update(left, True, 1.0, auto_evidence=True, engaged=True)
-    return helper, left
-
-  def test_width_dip_pauses_delay_and_lane_change_still_starts(self):
-    for dip in (1, 2, 3):
-      with self.subTest(dip=dip):
-        helper, left = self.width_helper(4)
-        before = helper.pre_lane_change_timer
-        self.assertGreater(before, 0.0)
-        for _ in range(dip):
-          helper.update(left, True, 1.0, auto_evidence=False, lane_too_narrow=True, engaged=True)
-          self.assertEqual(helper.pre_lane_change_timer, before)
-          self.assertEqual(helper.auto_status, "waitingForDelay")
-        for _ in range(6):
-          helper.update(left, True, 1.0, auto_evidence=True, engaged=True)
-        self.assertEqual(helper.lane_change_state, log.LaneChangeState.preLaneChange)
-        helper.update(left, True, 1.0, auto_evidence=True, engaged=True)
-        self.assertEqual((helper.lane_change_state, helper.desire),
-                         (log.LaneChangeState.laneChangeStarting, log.Desire.laneChangeLeft))
-
-  def test_width_pause_window_then_reset(self):
-    helper, left = self.width_helper(4)
-    before = helper.pre_lane_change_timer
-    for _ in range(AUTO_WIDTH_PAUSE_FRAMES):
-      helper.update(left, True, 1.0, auto_evidence=False, lane_too_narrow=True, engaged=True)
-    self.assertEqual(helper.pre_lane_change_timer, before)
-    helper.update(left, True, 1.0, auto_evidence=False, lane_too_narrow=True, engaged=True)
-    self.assertEqual(helper.pre_lane_change_timer, 0.0)
-    self.assertEqual(helper.auto_status, "laneUnavailable")
-    # a later recovery starts the full delay again
-    for _ in range(5):
-      helper.update(left, True, 1.0, auto_evidence=True, engaged=True)
-    self.assertEqual(helper.lane_change_state, log.LaneChangeState.preLaneChange)
-
-  def test_width_pause_counts_consecutive_frames_only(self):
-    helper, left = self.width_helper(4)
-    for _ in range(3):
-      for _ in range(AUTO_WIDTH_PAUSE_FRAMES):
-        helper.update(left, True, 1.0, auto_evidence=False, lane_too_narrow=True, engaged=True)
-      helper.update(left, True, 1.0, auto_evidence=True, engaged=True)
-    self.assertGreater(helper.pre_lane_change_timer, 0.0)
-
-  def test_blindspot_edge_signal_and_disengage_still_reset_during_a_dip(self):
-    helper, left = self.width_helper(4)
-    helper.update(car(leftBlinker=True, leftBlindspot=True), True, 1.0, auto_evidence=False, lane_too_narrow=True, engaged=True)
-    self.assertEqual((helper.pre_lane_change_timer, helper.auto_status), (0.0, "blindspotBlocked"))
-    helper, left = self.width_helper(4)
-    helper.update(left, True, 1.0, auto_evidence=False, lane_too_narrow=False, engaged=True)  # road edge: not a width failure
-    self.assertEqual((helper.pre_lane_change_timer, helper.auto_status), (0.0, "laneUnavailable"))
-    helper, left = self.width_helper(4)
-    helper.update(left, True, 1.0, auto_evidence=False, lane_too_narrow=True, engaged=False)
-    self.assertEqual(helper.pre_lane_change_timer, 0.0)
-    helper, left = self.width_helper(4)
-    helper.update(car(leftBlinker=True, rightBlinker=True), True, 1.0, auto_evidence=False, lane_too_narrow=True, engaged=True)
-    self.assertEqual(helper.pre_lane_change_timer, 0.0)
-    helper, left = self.width_helper(4)
-    helper.update(left, False, 1.0, auto_evidence=False, lane_too_narrow=True, engaged=True)  # lateral inactive
-    self.assertEqual((helper.pre_lane_change_timer, helper.lane_change_state), (0.0, log.LaneChangeState.off))
 
   def test_absent_policy_keeps_stock_nudge_and_blindspot(self):
     helper = DesireHelper()

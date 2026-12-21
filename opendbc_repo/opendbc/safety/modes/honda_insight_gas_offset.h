@@ -7,7 +7,7 @@
 // Shared by Panda and pandad. Bit 9 also occurs in MDX TJA profiles, so
 // match the full classic Bosch Long word, including the Insight angle row.
 #define HONDA_INSIGHT_GAS_OFFSET_FLAG 512U
-#define HONDA_INSIGHT_GAS_OFFSET_CAPABILITY "honda-insight-acc-offset/atm-v1:01df-128"
+#define HONDA_INSIGHT_GAS_OFFSET_CAPABILITY "honda-insight-acc-offset/atm-v2:01df-128"
 
 #if defined(ALLOW_DEBUG) || defined(__cplusplus)
 static inline bool honda_insight_gas_offset_config(uint16_t param, int experience) {

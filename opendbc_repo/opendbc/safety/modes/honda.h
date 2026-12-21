@@ -660,6 +660,55 @@ static void honda_rx_hook(const CANPacket_t *msg) {
   honda_stock_aol_rx(msg, pt_bus, normal_engagement);
 }
 
+// A final RX can change motion or freshness between card packing a coast
+// command and Panda seeing it. Never turn malformed input into a valid frame.
+static bool honda_insight_coast_packet(const CANPacket_t *msg, int accel, int gas) {
+  return honda_insight_gas_offset && (gas >= -128) && (gas < 0) && (accel >= -350) && (accel <= 200) &&
+         ((msg->data[2] >> 5U) == 5U) && GET_BIT(msg, 36U) && !GET_BIT(msg, 35U) &&
+         !GET_BIT(msg, 34U) && !GET_BIT(msg, 62U) && !GET_BIT(msg, 33U) &&
+         !GET_BIT(msg, 43U) && !GET_BIT(msg, 47U) && (honda_compute_checksum(msg) == honda_get_checksum(msg));
+}
+
+static bool honda_insight_coast_ready(void) {
+  return vehicle_moving && acc_main_on && !gas_pressed && !brake_pressed && !regen_braking &&
+         !safety_rx_checks_invalid && aol_rx_healthy();
+}
+
+// A single late packet is recoverable. A missing stream, a corrupt RX or
+// a failed safety tick must still take the normal rejection path.
+static bool honda_insight_rx_valid(void) {
+  bool valid = !safety_rx_checks_invalid && (current_safety_config.rx_checks_len > 0);
+  for (int i = 0; valid && (i < current_safety_config.rx_checks_len); i++) {
+    const RxStatus *status = &rx_status[i];
+    valid = status->msg_seen && !status->lagging && status->valid_checksum &&
+            status->valid_quality_flag && (status->wrong_counters < MAX_WRONG_COUNTERS);
+  }
+  return valid;
+}
+
+static void honda_insight_clamp_coast(CANPacket_t *msg) {
+  const int gas = to_signed((msg->data[0] << 8) | msg->data[1], 16);
+  const int accel = to_signed((msg->data[3] << 3) | (msg->data[4] >> 5U), 11);
+  if (honda_insight_coast_packet(msg, accel, gas) && acc_main_on &&
+      !honda_insight_coast_ready() && honda_insight_rx_valid()) {
+    // Preserve the transport XOR residual, including any pre-existing error.
+    const uint8_t old_xor = msg->data[0] ^ msg->data[1] ^ msg->data[3] ^ msg->data[4] ^ msg->data[7];
+    if (get_longitudinal_allowed() && !gas_pressed && !brake_pressed && !regen_braking && !safety_rx_checks_invalid) {
+      msg->data[0] = 0U;
+      msg->data[1] = 0U;
+    } else {
+      // Zero gas is still active. On pedal override or lost AOL permission
+      // send the inactive command, with no acceleration or standstill release.
+      msg->data[0] = 0x8AU;
+      msg->data[1] = 0xD0U;  // -30000
+      msg->data[3] = 0U;
+      msg->data[4] = 0U;
+    }
+    msg->data[7] = (msg->data[7] & 0xF0U) | (uint8_t)honda_compute_checksum(msg);
+    msg->checksum ^= old_xor ^ msg->data[0] ^ msg->data[1] ^ msg->data[3] ^ msg->data[4] ^ msg->data[7];
+  }
+}
+
 static bool honda_tx_hook(const CANPacket_t *msg) {
   const LongitudinalLimits HONDA_BOSCH_LONG_LIMITS = {
     .max_accel = 350,   // accel is used for brakes
@@ -735,10 +784,7 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
 
     // The Insight's offset extends only moving, gas-side requests. Keep the normal
     // authority, relay, AEB, acceleration and inactive-word checks below intact.
-    const bool insight_signed = honda_insight_gas_offset && (gas >= -128) && (gas < 0) &&
-      (accel <= 200) && vehicle_moving && acc_main_on && !gas_pressed && !brake_pressed && !regen_braking &&
-      ((msg->data[2] >> 5U) == 5U) && GET_BIT(msg, 36U) && !GET_BIT(msg, 35U) &&
-      !GET_BIT(msg, 34U) && !GET_BIT(msg, 62U) && !safety_rx_checks_invalid && aol_rx_healthy();
+    const bool insight_signed = honda_insight_coast_packet(msg, accel, gas) && honda_insight_coast_ready();
     bool violation = false;
     const LongitudinalLimits gas_limits = {
       .min_gas = insight_signed ? -128 : (honda_bosch_odyssey_long ? -60 : HONDA_BOSCH_LONG_LIMITS.min_gas),

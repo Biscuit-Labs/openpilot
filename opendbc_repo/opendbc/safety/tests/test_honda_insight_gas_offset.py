@@ -1,5 +1,7 @@
 """Raw signed ACC_CONTROL gas words under the Insight's exact Bosch Long profiles."""
 import unittest
+from functools import reduce
+from operator import xor
 from pathlib import Path
 
 from opendbc.can import CANPacker
@@ -10,7 +12,7 @@ from opendbc.safety.tests.libsafety import libsafety_py
 
 # Independent wire values: ordinary Alpha Long and classic AOL, each in torque and ATM row 1.
 PROFILES = ((514, 0), (2594, 32), (12802, 0), (14882, 32))
-MARKER = b"honda-insight-acc-offset/atm-v1:01df-128"
+MARKER = b"honda-insight-acc-offset/atm-v2:01df-128"
 
 
 class TestHondaInsightGasOffset(unittest.TestCase):
@@ -53,7 +55,65 @@ class TestHondaInsightGasOffset(unittest.TestCase):
     raw[:2] = gas.to_bytes(2, "big", signed=True)
     raw[-1] &= 0xF0
     raw[-1] |= honda_checksum(addr, None, raw)
-    return self.safety.safety_tx_hook(libsafety_py.make_CANPacket(addr, bus, raw[:length]))
+    return self.check_packet(addr, bus, raw[:length])
+
+  def check_packet(self, addr, bus, raw):
+    packet = libsafety_py.make_CANPacket(addr, bus, raw)
+    buf = libsafety_py.ffi.buffer(packet, 6 + len(raw))
+    packet.checksum = reduce(xor, bytes(buf))
+    accepted = self.safety.safety_tx_hook(packet)
+    self.sent = bytes(packet.data[0:len(raw)])
+    if accepted:
+      self.assertEqual(reduce(xor, bytes(buf)), 0)
+      self.assertEqual(self.sent[-1] >> 4, raw[-1] >> 4)
+      self.assertEqual(self.sent[-1] & 15, honda_checksum(addr, None, self.sent))
+    return accepted
+
+  def test_packed_coast_across_motion_freshness_and_override(self):
+    # Use the actual DBC packer on the host side. Each transition occurs
+    # after the host packed its command and before Panda transmits it.
+    for word, exp in PROFILES:
+      with self.subTest(word=word):
+        self.configure(word, exp)
+        self.engage()
+        for _ in range(4):
+          addr, raw, bus = self.packer.make_can_msg("ACC_CONTROL", 1, {
+            "GAS_COMMAND": -40, "ACCEL_COMMAND": -.10, "STANDSTILL_RELEASE": 1, "CONTROL_ON": 5,
+          })
+          self.assertTrue(self.check_packet(addr, bus, raw))
+          self.assertEqual(self.sent, raw)
+          self.rx("ENGINE_DATA", XMISSION_SPEED=0)
+          self.assertTrue(self.check_packet(addr, bus, raw))
+          self.assertEqual(self.sent[:7], bytes(2) + raw[2:7])
+          self.rx("ENGINE_DATA", XMISSION_SPEED=18)
+        self.safety.set_timer(1_100_001)
+        self.assertTrue(self.check_packet(addr, bus, raw))
+        expected = bytes.fromhex("8ad0a000000000") if exp else bytes(2) + raw[2:7]
+        self.assertEqual(self.sent[:7], expected)
+        self.engage()
+        self.assertTrue(self.check_packet(addr, bus, raw))
+        self.assertEqual(self.sent, raw)
+        self.rx("POWERTRAIN_DATA", PEDAL_GAS=1)
+        self.assertTrue(self.check_packet(addr, bus, raw))
+        self.assertEqual(self.sent[:7], bytes.fromhex("8ad0a000000000"))
+
+  def test_clamp_never_repairs_invalid_coast_commands(self):
+    for word, exp in PROFILES:
+      self.configure(word, exp)
+      self.engage()
+      self.rx("ENGINE_DATA", XMISSION_SPEED=0)
+      for signals in ({"CONTROL_ON": 0}, {"BRAKE_REQUEST": 1}, {"STANDSTILL": 1}, {"AEB_STATUS": 1},
+                      {"ACCEL_COMMAND": 2.01}, {"ACCEL_COMMAND": -3.51}):
+        self.assertFalse(self.tx(-40, **signals))
+      self.assertFalse(self.tx(-129))
+      self.assertTrue(self.tx(-30000))
+      self.assertEqual(self.sent[:2], bytes.fromhex("8ad0"))
+      self.assertTrue(self.tx(-40))
+      corrupt = bytearray(self.sent)
+      corrupt[:2] = (-40).to_bytes(2, "big", signed=True)
+      corrupt[-1] = (corrupt[-1] & 0xf0) | (honda_checksum(0x1DF, None, corrupt) ^ 1)
+      self.assertFalse(self.check_packet(0x1DF, 1, corrupt))
+      self.assertEqual(self.sent, corrupt)
 
   def test_exact_words_and_command_bounds(self):
     self.assertIn(MARKER, Path(libsafety_py.libpath).read_bytes())
@@ -93,14 +153,20 @@ class TestHondaInsightGasOffset(unittest.TestCase):
                              ("POWERTRAIN_DATA", {"BRAKE_PRESSED": 1}), ("SCM_BUTTONS", {"CRUISE_BUTTONS": 2}),
                              ("SCM_FEEDBACK", {"MAIN_ON": 0})):
           self.rx(name, **values)
-          self.assertFalse(self.tx(-1), name)
+          if name in ("POWERTRAIN_DATA", "ENGINE_DATA"):
+            self.assertTrue(self.tx(-1), name)
+            self.assertEqual(self.sent[:2], bytes(2) if name == "ENGINE_DATA" else bytes.fromhex("8ad0"))
+          else:
+            self.assertFalse(self.tx(-1), name)
           self.assertTrue(self.tx(-30000))
           self.engage()
           self.assertTrue(self.tx(-1))
         self.safety.set_timer(1_100_001)  # 100 Hz powertrain input stale before safety_tick.
-        self.assertFalse(self.tx(-1))
+        self.assertTrue(self.tx(-1))
+        self.assertEqual(self.sent[:2], bytes.fromhex("8ad0") if experience else bytes(2))
         self.engage()
         self.assertTrue(self.tx(-1))
+        self.assertEqual(self.sent[:2], bytes.fromhex("ffff"))
         addr, data, bus = self.packer.make_can_msg("POWERTRAIN_DATA", 1, {})
         self.assertFalse(self.safety.safety_rx_hook(libsafety_py.make_CANPacket(addr, bus, data[:-1] + bytes([data[-1] ^ 1]))))
         self.assertFalse(self.tx(-1))

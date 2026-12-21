@@ -34,10 +34,12 @@ DESCRIPTIONS = {
   'IsMetric': 'On displays speed and distance in kilometers; Off uses miles. Saved speed-limit offsets keep their physical values.',
   'IsRhdDetected': 'Sets the initial steering-wheel side used by driver monitoring. Applies next drive; automatic side detection continues.',
   'lane_change:turn_signal_guidance': 'Uses your turn signal to help the model choose a turning path at intersections.',
+  'HondaXcpAnchorOnly': ('Limits radar lead selection to XCP-anchored tracks on top of XCP Radar Assist, which must be on: ' +
+                         'unanchored camera-bank tracks fall back to vision, and a 1 s kinematic hold bounded by camera speed bridges pairing drops.'),
   'lane_change:automatic_turn_initiation': 'Allows the model to anticipate a signaled intersection turn.',
   'AlphaLongitudinalEnabled': ('Let StarPilot control acceleration and braking instead of factory ACC. ' +
                               'Takes effect next drive. May disable factory Automatic Emergency Braking.'),
-  'xcp_auto_setup': ("One-time radar setup that unlocks XCP Radar Assist (Bosch-A) (Beta) after saving a factory backup of your radar's setting. " +
+  'xcp_auto_setup': ("One-time radar setup that unlocks XCP Radar Assist (Bosch-A) after saving a factory backup of your radar's setting. " +
                      'Required before the XCP Radar Assist toggle can be used (it stays Locked until this succeeds). ' +
                      'To run: shift into Park with ignition ON (accessory or engine idling) and set Drive Mode to Offroad, then tap this row. ' +
                      'Takes up to 3 minutes; openpilot pauses while it runs. Pre-mapped radar firmwares unlock immediately; unmapped firmwares ' +
@@ -327,6 +329,7 @@ WHEEL_ACTIONS = {
 # These are initialization explanations, not a second defaults table.
 INITIALIZATION = {
   'AlphaHondaXcpRadarAssist': 'Applies on the next drive: the reader and radard read this setting once when the car starts.',
+  'HondaXcpAnchorOnly': 'Applies on the next drive: radard reads this setting once when the car starts.',
   'VolkswagenMuteClusterTakeover': 'Applies after the next startup.',
   'StarPortAllowHevc': 'Applies from the next StarPort connection.',
   'StarPortKeyframeTest': 'Applies from the next StarPort connection.',

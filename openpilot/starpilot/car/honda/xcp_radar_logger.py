@@ -370,7 +370,7 @@ def decode_flags(flags: int, subflags: int, age: int) -> dict:
   measured = bool(flags & 0x4000)
   ghost = bool(flags & 0x0020)
   in_path = bool(subflags & 0x0400)
-  trust_accel = bool(upper == 0xE000 and (flags & 0x1020) == 0 and age >= 5)
+  trust_accel = bool(upper == 0xE000 and (flags & 0x0020) == 0 and age >= 5)
   return {
     "stage": stage,
     "measured": measured,
@@ -1672,6 +1672,10 @@ class XcpRadarLogger:
       Vy = rec["Vy_raw"]
       Ax = rec["Ax_raw"]
       if X == 0 and Y == 0 and Vx == 0 and Vy == 0:
+        continue
+      # A slot the radar has just emptied reads range, speed and accel all zero while its lateral and flags reads
+      # (polled separately) still hold the old target, so it would go out as a "measured" target at 0 m.
+      if X == 0 and Vx == 0 and Ax == 0:
         continue
       subflags = rec["subflags"]
       age = rec["age"]

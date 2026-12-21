@@ -56,6 +56,7 @@ const base = { id: "xcp_auto_setup", label: "Set up XCP automatically", value: "
 }
 
 // ---- SettingsFeed polls every second while a run is live -----------------------------------------------------------
+// Outside a run it keeps the page's normal refresh (5000 ms for the vehicle page since StarPilot 7.1.3).
 function feedFixture() {
   const delays = []
   const requests = []
@@ -73,11 +74,11 @@ const pollDelay = async rows => {
   feed.stop()
   return delay
 }
-assert.equal(await pollDelay([row({})]), 1500, "idle page keeps the normal poll")
+assert.equal(await pollDelay([row({})]), 5000, "idle page keeps the normal poll")
 assert.equal(await pollDelay([row({ value: "Running", available: false })]), 1000)
 assert.equal(await pollDelay([row({ value: "Running 3/8", progress: { step: 3, steps: 8, label: "Saving backup" } })]), 1000)
-assert.equal(await pollDelay([row({ value: "Done" })]), 1500, "back to normal when the run is done")
-assert.equal(await pollDelay([row({ value: "Interrupted", headline: "Interrupted (the device restarted?)", headlineStatus: "failed" })]), 1500, "a stale run does not keep the fast poll")
+assert.equal(await pollDelay([row({ value: "Done" })]), 5000, "back to normal when the run is done")
+assert.equal(await pollDelay([row({ value: "Interrupted", headline: "Interrupted (the device restarted?)", headlineStatus: "failed" })]), 5000, "a stale run does not keep the fast poll")
 {
   const { feed, delays, reply } = feedFixture()
   feed.start("vehicle")
@@ -86,7 +87,7 @@ assert.equal(await pollDelay([row({ value: "Interrupted", headline: "Interrupted
   feed.pollTimer = null // fire the poll: it reloads quietly and reschedules from the new data
   feed.load("vehicle")
   await reply(1, page([row({ value: "Ok" })]))
-  assert.equal(delays.at(-1), 1500)
+  assert.equal(delays.at(-1), 5000)
   feed.stop()
 }
 console.log("XCP progress row and fast poll verified")

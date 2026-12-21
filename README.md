@@ -1,6 +1,6 @@
 # Honda Bosch-A XCP Radar Assist & ATM Angle Testing
 
-Branch: `Biscuit-Labs/openpilot` — `Honda-ATM-Angle-Testing`
+Branch: `Biscuit-Labs/openpilot` — `Honda-ATM-Testing`
 
 This branch provides the Honda/Acura Bosch-A (`36802-*`) XCP radar pipeline (Panda `0x1EC00079` read-only XCP carve-out + `xcpd` + `XcpRadarLogger` + `XcpRadarAssist` + Accord-tuned Lead Policy), **one-tap Galaxy onboarding** (**Set up XCP automatically** and **Lock XCP (back to stock)**), automatic derived-layout verification for unmapped radar firmwares, and a standalone parked-only SSH utility ([`enable_bosch_a_xcp.py`](openpilot/starpilot/car/honda/enable_bosch_a_xcp.py)) for advanced inspection or manual recovery.
 
@@ -31,23 +31,25 @@ A stock Honda Bosch-A radar (`36802-*`) has **two separate XCP gates**:
 
 No SSH is required for normal setup.
 
-### 1. Install or Switch to `Honda-ATM-Angle-Testing`
+### 1. Install or Switch to `Honda-ATM-Testing`
 
 - **Fresh install (on the Comma screen):**
   Tap **Custom Software** during setup and enter:
   ```text
-  installer.comma.ai/Biscuit-Labs/Honda-ATM-Angle-Testing
+  installer.comma.ai/Biscuit-Labs/Honda-ATM-Testing
   ```
 - **Switch branches over SSH (if already on `Biscuit-Labs/openpilot`):**
   ```bash
   ssh comma@<device-ip>
   cd /data/openpilot
-  git remote set-branches origin Honda-ATM-Angle-Testing
-  git fetch origin Honda-ATM-Angle-Testing
-  git checkout -B Honda-ATM-Angle-Testing origin/Honda-ATM-Angle-Testing
+  git remote set-branches origin Honda-ATM-Testing
+  git fetch origin Honda-ATM-Testing
+  git checkout -B Honda-ATM-Testing origin/Honda-ATM-Testing
   sudo reboot
   ```
-  The installer clones a single branch, so `set-branches` points `origin` at `Honda-ATM-Angle-Testing` before fetching.
+  The installer clones a single branch, so `set-branches` points `origin` at `Honda-ATM-Testing` before fetching.
+- **Already on `Honda-ATM-Angle-Testing`:** nothing to do. That branch is frozen; the next update moves the device to
+  `Honda-ATM-Testing` by itself after a reboot, with the same software.
 
 ### 2. Fingerprint Your Car Once
 

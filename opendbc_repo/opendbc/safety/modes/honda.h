@@ -2,8 +2,13 @@
 #define SAFETY_MODES_HONDA_H
 
 #include "opendbc/safety/declarations.h"
+#include "opendbc/safety/modes/honda_insight_gas_offset.h"
 #include "opendbc/safety/modes/honda_interceptor.h"
 #include "opendbc/safety/modes/honda_stock_aol.h"
+
+#ifdef ALLOW_DEBUG
+static const char honda_insight_gas_capability[] __attribute__((used)) = HONDA_INSIGHT_GAS_OFFSET_CAPABILITY;
+#endif
 
 // All common address checks except SCM_BUTTONS which isn't on one Nidec safety configuration
 #define HONDA_COMMON_NO_SCM_FEEDBACK_RX_CHECKS(pt_bus)                                                                                      \
@@ -34,6 +39,7 @@ static bool honda_alt_brake_msg = false;
 static bool honda_fwd_brake = false;
 static bool honda_bosch_long = false;
 static bool honda_bosch_odyssey_long = false;
+static bool honda_insight_gas_offset = false;
 static bool honda_bosch_radarless = false;
 static bool honda_bosch_canfd = false;
 static bool honda_accord_angle = false;
@@ -727,9 +733,15 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
     int gas = (msg->data[0] << 8) | msg->data[1];
     gas = to_signed(gas, 16);
 
+    // The Insight's offset extends only moving, gas-side requests. Keep the normal
+    // authority, relay, AEB, acceleration and inactive-word checks below intact.
+    const bool insight_signed = honda_insight_gas_offset && (gas >= -128) && (gas < 0) &&
+      (accel <= 200) && vehicle_moving && acc_main_on && !gas_pressed && !brake_pressed && !regen_braking &&
+      ((msg->data[2] >> 5U) == 5U) && GET_BIT(msg, 36U) && !GET_BIT(msg, 35U) &&
+      !GET_BIT(msg, 34U) && !GET_BIT(msg, 62U) && !safety_rx_checks_invalid && aol_rx_healthy();
     bool violation = false;
     const LongitudinalLimits gas_limits = {
-      .min_gas = honda_bosch_odyssey_long ? -60 : HONDA_BOSCH_LONG_LIMITS.min_gas,
+      .min_gas = insight_signed ? -128 : (honda_bosch_odyssey_long ? -60 : HONDA_BOSCH_LONG_LIMITS.min_gas),
       .max_gas = HONDA_BOSCH_LONG_LIMITS.max_gas,
       .inactive_gas = HONDA_BOSCH_LONG_LIMITS.inactive_gas,
     };
@@ -919,6 +931,7 @@ static safety_config honda_nidec_init(uint16_t param_raw) {
   honda_alt_brake_msg = false;
   honda_bosch_long = false;
   honda_bosch_odyssey_long = false;
+  honda_insight_gas_offset = false;
   honda_bosch_radarless = false;
   honda_bosch_canfd = false;
   honda_rdx_high_gas = false;
@@ -1089,13 +1102,19 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
   honda_alt_brake_msg = GET_FLAG(param, HONDA_PARAM_ALT_BRAKE);
   honda_rdx_high_gas = false;
   honda_bosch_odyssey_long = false;
+  honda_insight_gas_offset = false;
+
+  const bool insight_long = param == (2U | HONDA_INSIGHT_GAS_OFFSET_FLAG);
+  const bool insight_aol = param == (2082U | HONDA_INSIGHT_GAS_OFFSET_FLAG);
 
   // radar disabled so allow gas/brakes
 #ifdef ALLOW_DEBUG
   const uint16_t HONDA_PARAM_BOSCH_LONG = 2;
   const uint16_t HONDA_PARAM_ODYSSEY_LONG = 4;
   honda_bosch_long = GET_FLAG(param, HONDA_PARAM_BOSCH_LONG);
-  honda_bosch_odyssey_long = honda_bosch_long && GET_FLAG(param, HONDA_PARAM_ODYSSEY_LONG);
+  honda_bosch_odyssey_long = honda_bosch_long && GET_FLAG(param, HONDA_PARAM_ODYSSEY_LONG) &&
+                             !GET_FLAG(param, HONDA_INSIGHT_GAS_OFFSET_FLAG);
+  honda_insight_gas_offset = honda_insight_gas_offset_config(param_raw, alternative_experience);
   honda_rdx_high_gas = (param == 131U) || (param == 163U) || (param == 2211U);
   aol_honda_bosch_long = honda_bosch_long && ((param == 34U) || (param == 35U) || (param == 39U) || (param == 163U));
 #endif
@@ -1186,7 +1205,15 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
     ret.tx_msgs = NULL;
     ret.tx_msgs_len = 0;
   }
-  ret = honda_stock_aol_configure(param, false, false, honda_get_pt_bus(), honda_angle_mode, ret);
+  if ((insight_long || insight_aol) && !honda_insight_gas_offset) {
+    // No Bosch Long in release builds. Never acknowledge an unsupported profile.
+    current_safety_param &= (uint16_t)~HONDA_INSIGHT_GAS_OFFSET_FLAG;
+    ret.tx_msgs = NULL;
+    ret.tx_msgs_len = 0;
+  }
+  // Retain classic AOL's physical EPS/gear, heartbeat and per-axis checks.
+  const uint16_t aol_param = (insight_aol && honda_insight_gas_offset) ? 2082U : param;
+  ret = honda_stock_aol_configure(aol_param, false, false, honda_get_pt_bus(), honda_angle_mode, ret);
   // the carry profile's low byte rides on 0x18F STEER_STATUS (7 bytes on Bosch). Stock AOL already checks 0x18F (its EPS
   // check, which admits the 7-byte frame); a second check on the same address would never be fed, so add one only without it.
   if (honda_angle_mode && (honda_angle_profile == HONDA_ANGLE_PROFILE_CARRY) && (honda_stock_aol_eps_check() == NULL) &&

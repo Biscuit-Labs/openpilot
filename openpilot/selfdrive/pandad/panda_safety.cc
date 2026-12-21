@@ -2,6 +2,21 @@
 #include "selfdrive/pandad/preap_pedal_wire.h"
 #include "openpilot/cereal/messaging/messaging.h"
 #include "common/swaglog.h"
+#include "opendbc/safety/modes/honda_insight_gas_offset.h"
+#include "openpilot/starpilot/car/honda/aol_policy.h"
+
+void PandaSafety::observeUptime(uint32_t uptime) {
+  // The internal board can reboot without dropping the host connection.
+  if (pandas_.size() != 1 || pandas_[0]->hw_type != cereal::PandaState::PandaType::CUATRO) return;
+  if (last_uptime_ && uptime < *last_uptime_) {
+    pandas_[0]->up_to_date();
+    if (insight_offset_requested_) {
+      initialized_ = false;
+      safety_configured_ = false;
+    }
+  }
+  last_uptime_ = uptime;
+}
 
 void PandaSafety::configureSafetyMode(bool is_onroad) {
   // A Card restart/config change or native reset withdraws before any restage.
@@ -22,6 +37,7 @@ void PandaSafety::configureSafetyMode(bool is_onroad) {
       safety_configured_ = setSafetyMode(car_params);
     }
   } else if (!is_onroad) {
+    insight_offset_requested_ = false;
     initialized_ = false;
     safety_configured_ = false;
     log_once_ = false;
@@ -74,6 +90,36 @@ bool PandaSafety::setSafetyMode(const std::string &params_string) {
 
   auto safety_configs = car_params.getSafetyConfigs();
   uint16_t alternative_experience = car_params.getAlternativeExperience();
+  // Mirror the Insight startup selection. Older firmware can echo an unknown
+  // parameter without implementing its checks. Bit 9 alone also marks MDX TJA.
+  using Mode = cereal::CarParams::SafetyModel;
+  constexpr uint32_t INSIGHT_GAS_OFFSET = 1048576U;
+  constexpr uint32_t MEPS_ANGLE_MODE = 262144U;
+  constexpr uint32_t BOSCH = 4U;
+  constexpr uint32_t OTHER_BOSCH = 2U | 8U | 128U | 512U;  // alt brake, radarless, CAN FD, alt radar
+  const bool selected = car_params.getBrand() == "honda" && (car_params.getFlags() & INSIGHT_GAS_OFFSET) != 0U;
+  insight_offset_requested_ = selected;
+  for (auto sc : safety_configs) {
+    if (sc.getSafetyModel() != Mode::HONDA_BOSCH) continue;
+    const auto base = honda_param_without_angle(sc.getSafetyParam());
+    if (base == (2U | HONDA_INSIGHT_GAS_OFFSET_FLAG) || base == (2082U | HONDA_INSIGHT_GAS_OFFSET_FLAG)) {
+      insight_offset_requested_ = true;
+    }
+  }
+  if (insight_offset_requested_ &&
+      (!selected || car_params.getCarFingerprint() != "HONDA_INSIGHT" || car_params.getFuzzyFingerprint() ||
+       car_params.getFingerprintSource() == cereal::CarParams::FingerprintSource::FIXED ||
+       !car_params.getOpenpilotLongitudinalControl() || car_params.getPassive() || car_params.getPcmCruise() ||
+       car_params.getDashcamOnly() || car_params.getNotCar() || (car_params.getFlags() & (BOSCH | OTHER_BOSCH)) != BOSCH ||
+       pandas_.size() != 1 || !pandas_[0]->insight_gas_offset_supported || safety_configs.size() != 1 ||
+       safety_configs[0].getSafetyModel() != Mode::HONDA_BOSCH ||
+       ((car_params.getFlags() & MEPS_ANGLE_MODE) != 0U) != ((safety_configs[0].getSafetyParam() & 0x1000U) != 0U) ||
+       !honda_insight_gas_offset_config(safety_configs[0].getSafetyParam(), alternative_experience))) {
+    LOGE("Insight gas offset refused: incompatible vehicle, safety configuration or firmware");
+    for (auto *panda : pandas_) panda->set_safety_model(Mode::NO_OUTPUT, 0U);
+    return false;
+  }
+
   const bool pedal = car_params.getBrand() == "tesla" && car_params.getCarFingerprint() == "TESLA_MODEL_S_PREAP" &&
     car_params.getOpenpilotLongitudinalControl() && !preap_no_pedal_startup(car_params);
   std::optional<PreapPedalWords> pedal_words;

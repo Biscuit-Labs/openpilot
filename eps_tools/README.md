@@ -67,12 +67,34 @@ python3 flash.py
 This alternative still uses the installed openpilot dependencies. The media
 location is for standalone copies; it is not where you add the tools to a fork.
 
+## Where to put your .rwd
+
+No firmware images are included: supply your own for your exact EPS, and keep a
+validated matching stock image to recover with. Get the image onto the comma one of
+two ways:
+
+- **Upload it in Galaxy:** **Tools → EPS Flasher → Upload .rwd** (from a phone or
+  computer on the device's network). It is saved to `/data/media/0/eps_tools/`.
+- **Copy it to the comma yourself**, for example with `scp`, into one of:
+
+| Folder on the comma | After an openpilot update |
+| --- | --- |
+| `/data/media/0/eps_tools/` (recommended) | kept |
+| `/data/openpilot/eps_tools/rwd/` | deleted |
+
+```sh
+scp 39990-XXX-A000.rwd comma@<comma-ip>:/data/media/0/eps_tools/
+```
+
+`flash.py` and the Galaxy page both list images from either folder (and loose ones in
+`eps_tools/` itself). Updating openpilot deletes every `.rwd` inside
+`/data/openpilot`, because firmware files are git-ignored there. Keep your stock
+recovery image in `/data/media/0/eps_tools/`.
+
 ## Recommended flasher: flash.py
 
-Supply a firmware image for your exact ECU under `rwd/`; firmware is not included
-in the standalone repository. Keep a validated matching stock recovery image.
-Run `python3 flash.py` from the tools folder for whichever installation above
-you use.
+Put your image in one of the folders above, then run `python3 flash.py` from the
+tools folder for whichever installation above you use.
 
 The guided script lists compatible images when the car's cached fingerprint
 (CarParams) is available, checks the selected image, prompts you to turn the car
@@ -178,9 +200,9 @@ after a failed flash.
 
 ### Keep recovery firmware safe from updates
 Locally supplied firmware under `/data/openpilot/eps_tools/rwd/` is untracked and
-can be removed by an openpilot update, as can manually copied tools there. Keep a
-copy of your recovery firmware outside the updater-managed tree (for example under
-`/data/media/0/`), and do not run an openpilot update during flashing.
+is removed by an openpilot update, as are manually copied tools there. Keep your
+recovery firmware in `/data/media/0/eps_tools/`, which updates leave alone and both
+`flash.py` and Galaxy list, and do not run an openpilot update during flashing.
 
 ## Validate an image offline
 ```

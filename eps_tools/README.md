@@ -99,8 +99,10 @@ StarPilot's Galaxy has the same guided flow as a page: **Tools → EPS Flasher**
 a front end for `flash_worker.py`, which runs `eps-update.py` exactly like `flash.py`
 does, with the same validation and dry run; programming starts only when you press **FLASH**.
 
-- **Images** come from `eps_tools/rwd/` (`/data/openpilot/eps_tools/rwd/` on the comma)
-  and `eps_tools/`. **Upload .rwd** saves to `eps_tools/rwd/`. An image that `eps-update.py` would refuse
+- **Images** come from `/data/media/0/eps_tools/` (saved: kept across openpilot
+  updates), `eps_tools/rwd/` and `eps_tools/` (both cleared by an update, since `.rwd`
+  files are git-ignored). **Upload .rwd** saves to `/data/media/0/eps_tools/`;
+  `flash.py` lists that folder too. An image that `eps-update.py` would refuse
   is listed with the reason and can't be started. An image that doesn't list your
   EPS's software ID needs an extra confirmation.
 - **openpilot keeps running.** While the worker holds `/dev/shm/eps_flash/lock`,

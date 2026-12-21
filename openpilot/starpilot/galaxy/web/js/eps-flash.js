@@ -260,7 +260,7 @@ export const EpsFlashPage = {
               <input type="file" accept=".rwd" :disabled="state.uploading || !data.local" @change="upload"></label>
             <label v-if="matching.length && matching.length < images.length" class="gx-eps-check"><input type="checkbox" v-model="state.showAll"> Show all {{ images.length }} images</label>
           </div>
-          <p v-if="!images.length" class="gx-note">No .rwd images yet. Upload one, or copy it to {{ data.uploadFolder }}.</p>
+          <p v-if="!images.length" class="gx-note">No .rwd images yet. Upload one (saved to {{ data.uploadFolder }}, kept across updates), or copy it to {{ data.rwdFolder }} (cleared by updates).</p>
           <p v-else-if="!matching.length && data.carFw" class="gx-note gx-note--warning">No image here lists your EPS software. All images are shown.</p>
           <div class="gx-eps-images" role="radiogroup" aria-label="Firmware image">
             <label v-for="image in visibleImages" :key="image.id" class="gx-eps-image" :class="{ 'gx-eps-image--selected': state.selected === image.id }">
@@ -271,7 +271,7 @@ export const EpsFlashPage = {
                   <span v-else class="gx-eps-pill gx-eps-pill--warn">Not listed for your EPS</span>
                   <span v-if="image.flashable" class="gx-eps-pill gx-eps-pill--ok">Checksums OK</span>
                   <span v-else class="gx-eps-pill gx-eps-pill--failed">Can't be flashed</span>
-                  <span class="gx-eps-pill">{{ image.source === 'rwd' ? 'rwd/' : 'eps_tools/' }}</span>
+                  <span class="gx-eps-pill">{{ {saved: 'saved', rwd: 'rwd/'}[image.source] || 'eps_tools/' }}</span>
                   <span class="gx-eps-pill">{{ formatBytes(image.size) }}</span>
                 </div>
                 <p v-if="image.problem" class="gx-note gx-note--danger">{{ image.problem }}</p>

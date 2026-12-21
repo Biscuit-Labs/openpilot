@@ -19,7 +19,9 @@ import time
 from openpilot.common.basedir import BASEDIR
 
 EPS_TOOLS_DIR = Path(BASEDIR) / "eps_tools"
-UPLOAD_DIR = EPS_TOOLS_DIR / "rwd"   # /data/openpilot/eps_tools/rwd on the comma; flash.py lists it too
+# Uploads go outside the openpilot checkout so updates keep them; flash.py lists this folder too (its SAVED_DIR).
+# Off device (no /data/media/0) they go to eps_tools/rwd.
+UPLOAD_DIR = Path("/data/media/0/eps_tools") if Path("/data/media/0").is_dir() else EPS_TOOLS_DIR / "rwd"
 MAX_UPLOAD_BYTES = 4 * 1024 * 1024
 UPLOAD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9+,._ -]{0,118}\.rwd", re.IGNORECASE)
 COMMAND_ARGS = {"set_bus": {"bus"}, "flash": {"confirm"}, "retry": {"confirm"}}
@@ -95,6 +97,12 @@ class EpsFlash:
       files |= {p for p in self.upload_dir.iterdir() if p.suffix.lower() == ".rwd" and p.is_file()}
     return sorted({p.resolve() for p in files}, key=lambda p: p.name.lower())
 
+  def source(self, path):
+    """Which folder an image is in: "saved" (uploads, kept across updates), "rwd" (eps_tools/rwd) or "eps_tools"."""
+    if path.parent == self.upload_dir.resolve():
+      return "saved"
+    return "rwd" if path.parent == Path(self.cli().RWD_DIR).resolve() else "eps_tools"
+
   def image(self, path, car_norm):
     cli = self.cli()
     info = path.stat()
@@ -106,7 +114,7 @@ class EpsFlash:
       self.checked = {k: v for k, v in self.checked.items() if k[0] != key[0]}
       self.checked[key] = checked
     return {"id": str(path), "name": path.name, "size": info.st_size,
-            "source": "rwd" if path.parent == self.upload_dir.resolve() else "eps_tools",
+            "source": self.source(path),
             "flashable": checked["problem"] is None, "problem": checked["problem"],
             "matches": bool(car_norm and car_norm in checked["versions"]), "versions": checked["versions"]}
 
@@ -128,7 +136,7 @@ class EpsFlash:
   def page(self):
     car = self.car()
     return {"version": 1, **car, "visible": car["honda"] is not False, "images": self.images(car["carFw"]),
-            "uploadFolder": str(self.upload_dir), "worker": self.worker()}
+            "uploadFolder": str(self.upload_dir), "rwdFolder": self.cli().RWD_DIR, "worker": self.worker()}
 
   # ── actions ───────────────────────────────────────────────────────────────
   def start(self, payload):

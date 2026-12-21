@@ -2,7 +2,8 @@
 
 Draws starpilotLaneMapState's lane lines (amber) and road edges (orange), so they read apart from the model's white
 lines, red edges, green path and cyan Blendful lines, only while lane_map_live calls the match valid. A line's height
-comes from the model's path, as the map has none.
+comes from the model's path, as the map has none; the path runs at camera height, so it is lowered onto the road by
+_path_offset_z, as the path's own ribbon is.
 """
 import time
 
@@ -65,7 +66,7 @@ class LaneMapRenderer:
           continue
         pts = np.c_[X_IDXS[:n], y[:n], z[:n]].astype(np.float32)
         idx = min(int(np.searchsorted(X_IDXS[:n], reach)), n - 1)
-        poly = renderer._map_line_to_polygon(pts, half, 0.0, idx, *map_args)
+        poly = renderer._map_line_to_polygon(pts, half, renderer._path_offset_z, idx, *map_args)
         if poly.size:
           out.append(poly)
 

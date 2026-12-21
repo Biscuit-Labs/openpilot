@@ -271,7 +271,7 @@ export const EpsFlashPage = {
                   <span v-else class="gx-eps-pill gx-eps-pill--warn">Not listed for your EPS</span>
                   <span v-if="image.flashable" class="gx-eps-pill gx-eps-pill--ok">Checksums OK</span>
                   <span v-else class="gx-eps-pill gx-eps-pill--failed">Can't be flashed</span>
-                  <span class="gx-eps-pill">{{ image.source === 'upload' ? 'Uploaded' : 'eps_tools' }}</span>
+                  <span class="gx-eps-pill">{{ image.source === 'rwd' ? 'rwd/' : 'eps_tools/' }}</span>
                   <span class="gx-eps-pill">{{ formatBytes(image.size) }}</span>
                 </div>
                 <p v-if="image.problem" class="gx-note gx-note--danger">{{ image.problem }}</p>

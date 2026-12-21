@@ -19,8 +19,7 @@ import time
 from openpilot.common.basedir import BASEDIR
 
 EPS_TOOLS_DIR = Path(BASEDIR) / "eps_tools"
-# Survives openpilot updates; the eps_tools README tells people to drop images here.
-UPLOAD_DIR = Path("/data/media/0/eps_tools") if Path("/data/media/0").is_dir() else EPS_TOOLS_DIR / "rwd"
+UPLOAD_DIR = EPS_TOOLS_DIR / "rwd"   # /data/openpilot/eps_tools/rwd on the comma; flash.py lists it too
 MAX_UPLOAD_BYTES = 4 * 1024 * 1024
 UPLOAD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9+,._ -]{0,118}\.rwd", re.IGNORECASE)
 COMMAND_ARGS = {"set_bus": {"bus"}, "flash": {"confirm"}, "retry": {"confirm"}}
@@ -92,9 +91,8 @@ class EpsFlash:
 
   def image_paths(self):
     files = {Path(p) for p in self.cli().find_images()}
-    for folder in (self.upload_dir, self.upload_dir / "rwd"):
-      if folder.is_dir():
-        files |= {p for p in folder.iterdir() if p.suffix.lower() == ".rwd" and p.is_file()}
+    if self.upload_dir.is_dir():
+      files |= {p for p in self.upload_dir.iterdir() if p.suffix.lower() == ".rwd" and p.is_file()}
     return sorted({p.resolve() for p in files}, key=lambda p: p.name.lower())
 
   def image(self, path, car_norm):
@@ -108,7 +106,7 @@ class EpsFlash:
       self.checked = {k: v for k, v in self.checked.items() if k[0] != key[0]}
       self.checked[key] = checked
     return {"id": str(path), "name": path.name, "size": info.st_size,
-            "source": "upload" if path.is_relative_to(self.upload_dir.resolve()) else "eps_tools",
+            "source": "rwd" if path.parent == self.upload_dir.resolve() else "eps_tools",
             "flashable": checked["problem"] is None, "problem": checked["problem"],
             "matches": bool(car_norm and car_norm in checked["versions"]), "versions": checked["versions"]}
 

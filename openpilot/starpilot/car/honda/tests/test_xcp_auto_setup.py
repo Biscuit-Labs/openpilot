@@ -474,7 +474,7 @@ def test_toggles_visible_but_locked_until_unlocked(tmp_path, monkeypatch):
   from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
   feature, mod = _feature(tmp_path, monkeypatch)
   rows = feature.toggle_rows()
-  assert [r.key for r in rows] == ["AlphaHondaXcpRadarAssist"]  # one combined toggle
+  assert [r.key for r in rows] == ["AlphaHondaXcpRadarAssist", "HondaXcpAnchorOnly"]  # combined toggle, then Anchor-Only
   assert all(r.value == files.LOCKED_VALUE and not r.choices and r.reason == files.LOCKED_MESSAGE for r in rows)
   assert [r.key for r in feature.rows()][:1] == [files.KEY]  # Vehicle page: setup row first, then the toggles
   assert not any(r.key == files.LOCK_KEY for r in feature.rows())
@@ -484,7 +484,7 @@ def test_toggles_visible_but_locked_until_unlocked(tmp_path, monkeypatch):
 
   files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
   rows = feature.toggle_rows()
-  assert all(r.value == "On" and r.default_value == "On" and r.choices == ("Off", "On") for r in rows)  # default on once unlocked
+  assert all(r.value == "On" and r.default_value == "On" and r.choices == ("Off", "On") for r in rows)  # both default on once unlocked
   assert files.LOCK_KEY in [r.key for r in feature.rows()]
 
 
@@ -1120,7 +1120,7 @@ def test_rows_read_the_result_file_once(tmp_path, monkeypatch):
   reads = []
   real = files.read_result
   monkeypatch.setattr(files, "read_result", lambda directory=files.DIR: reads.append(directory) or real(directory))
-  assert len(feature.rows()) == 3
+  assert len(feature.rows()) == 4  # setup, lock, XCP Radar Assist, Anchor-Only
   assert len(reads) == 1
 
 

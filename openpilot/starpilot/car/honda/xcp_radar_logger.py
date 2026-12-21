@@ -173,6 +173,13 @@ _ARRAY_B_LAYOUT_BY_FW: dict[str, _ArrayBLayout] = {
   "36802-TGH-A140": _ArrayBLayout(
     0x4003695C, 0x4003696C, 16, 22,
   ),
+  # CR-V 5G MY17 A050 (banner SYSB_PLUS_HONDA_MY17_R7.0_I16_CRV_P1_NA_SERIES). From a parked flash survey
+  # (2026-12-20, 1 ctor page 0xa7000, no failed pages): anchor e_li r4,5456 at 0xa770e clears the 0x1550 B bank
+  # via -0x78e0(r13), which 0xa75b8/0xa75c0 and 0xa7646/0xa7652 set to 0x40034478 (3 flash refs; next candidate 2).
+  # Static only; not yet read live on a drive.
+  "36802-TLA-A050": _ArrayBLayout(
+    0x40034478, 0x40034480, 18, 24,
+  ),
   "36802-TLA-A070": _CRV_TLA_LAYOUT,
   # CR-V 5G A080 (dealer recall update over A070). Base from a 2026-12-10 parked XCP flash survey:
   # anchor li r4,5456 at 0xa77a2 clears the struct whose pointer 0xa764c/0xa76da build as 0x400333E8.
@@ -363,7 +370,7 @@ def decode_flags(flags: int, subflags: int, age: int) -> dict:
   measured = bool(flags & 0x4000)
   ghost = bool(flags & 0x0020)
   in_path = bool(subflags & 0x0400)
-  trust_accel = bool(upper == 0xE000 and (flags & 0x1020) == 0 and age >= 5)
+  trust_accel = bool(upper == 0xE000 and (flags & 0x0020) == 0 and age >= 5)
   return {
     "stage": stage,
     "measured": measured,
@@ -1665,6 +1672,10 @@ class XcpRadarLogger:
       Vy = rec["Vy_raw"]
       Ax = rec["Ax_raw"]
       if X == 0 and Y == 0 and Vx == 0 and Vy == 0:
+        continue
+      # A slot the radar has just emptied reads range, speed and accel all zero while its lateral and flags reads
+      # (polled separately) still hold the old target, so it would go out as a "measured" target at 0 m.
+      if X == 0 and Vx == 0 and Ax == 0:
         continue
       subflags = rec["subflags"]
       age = rec["age"]

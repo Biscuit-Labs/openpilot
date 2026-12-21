@@ -575,7 +575,7 @@ def _projection(row: FeatureRow, default_level: SettingLevel = SettingLevel.SIMP
 
 def _xcp_locked(row: FeatureRow) -> bool:
   """XCP Radar Assist before the automatic unlock: shown as a Locked action whose confirm dialog explains why."""
-  return row.key == "AlphaHondaXcpRadarAssist" and row.value == LOCKED_VALUE
+  return row.key in ("AlphaHondaXcpRadarAssist", "HondaXcpAnchorOnly") and row.value == LOCKED_VALUE
 
 
 def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
@@ -602,6 +602,9 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
   if key == "AlphaHondaXcpRadarAssist":
     return (f"Turn {request.value} XCP Radar Assist (Beta)? On reads the radar's extra XCP data, blends it into radar tracks and "
             + "applies the Accord-tuned lead rules; Off = no XCP reads. Applies on the next drive.")
+  if key == "HondaXcpAnchorOnly":
+    return (f"Turn {request.value} XCP Anchor-Only Mode (Alpha)? Limits radar lead selection to XCP-anchored tracks on top of "
+            + "XCP Radar Assist (needs it on). Applies on the next drive.")
   if key in ("CustomCruise", "CustomCruiseLong"):
     if row.capability and row.capability[0] == "toyota":
       return f"Save {row.label.lower()} as {request.value}? Toyota cruise preferences refresh while this compatible drive is active."

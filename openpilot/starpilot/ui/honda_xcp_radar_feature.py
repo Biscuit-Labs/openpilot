@@ -1,6 +1,11 @@
 from collections.abc import Callable
 
 from openpilot.starpilot.car.honda import xcp_auto_setup
+from openpilot.starpilot.car.honda.xcp_radar_assist import (
+  ANCHOR_ONLY_KEY,
+  ANCHOR_ONLY_LABEL,
+  ANCHOR_ONLY_REASON,
+)
 from openpilot.starpilot.car.honda.xcp_radar_assist import capability as assist_capability
 from openpilot.starpilot.car.honda.xcpd_toggle import KEY, LABEL, REASON, capability
 from openpilot.starpilot.saved_document import commit_exact
@@ -32,7 +37,10 @@ class HondaXcpRadarFeature:
     return () if binding is None else self._toggle_rows(binding)
 
   def _toggle_rows(self, binding):
-    return (self._row(KEY, LABEL, REASON, binding),)
+    return (
+      self._row(KEY, LABEL, REASON, binding),
+      self._row(ANCHOR_ONLY_KEY, ANCHOR_ONLY_LABEL, ANCHOR_ONLY_REASON, binding),
+    )
 
   def _setup_status(self, result=None):
     cp = self.owner.vehicle_params()
@@ -105,21 +113,21 @@ class HondaXcpRadarFeature:
     # Unlocked by the radar AND (table FW or a derived layout the drive check verified); a candidate stays locked.
     return xcp_auto_setup.features_unlocked(self.directory)
 
-  def _row(self, key, label, reason, binding):
+  def _row(self, key, label, reason, binding, default_on=True):
     if not self._features_unlocked():
       # Always visible but locked: a tap opens a confirm dialog with LOCKED_MESSAGE (settings.py) and apply() refuses it.
       return FeatureRow(key, label, xcp_auto_setup.LOCKED_VALUE, capability=binding, vehicle_fingerprint=self.owner.vehicle_fingerprint(),
                         available=self.owner.authority("preferences"), reason=xcp_auto_setup.locked_message(self.directory))
     raw, readable = read_saved(self.owner.params, key, 8)
-    valid = readable and raw in (None, b"0", b"1")  # no saved file = the default, On
+    valid = readable and raw in (None, b"0", b"1")  # no saved file = the default (On for the assist toggle, Off for anchor-only)
     return (
       FeatureRow(
         key,
         label,
-        ("Off" if raw == b"0" else "On") if valid else "Invalid saved choice",
+        (("Off" if raw == b"0" else "On") if default_on else ("On" if raw == b"1" else "Off")) if valid else "Invalid saved choice",
         source=raw,
         choices=("Off", "On") if valid else (),
-        default_value="On",
+        default_value="On" if default_on else "Off",
         capability=binding,
         vehicle_fingerprint=self.owner.vehicle_fingerprint(),
         available=valid and self.owner.authority("preferences"),
@@ -130,7 +138,7 @@ class HondaXcpRadarFeature:
   def apply(self, request):
     if (
       not self._features_unlocked()
-      or request.key != KEY
+      or request.key not in (KEY, ANCHOR_ONLY_KEY)
       or request.value not in ("Off", "On")
       or request.expected not in (None, b"0", b"1")
       or request.dependencies
@@ -156,5 +164,5 @@ class HondaXcpRadarFeature:
       expected=request.expected,
       raw=b"1" if request.value == "On" else b"0",
       authorized=authorized,
-      temp_prefix=".honda-xcp-radar-",
+      temp_prefix=".honda-xcp-radar-" if request.key == KEY else ".honda-xcp-anchor-",
     ).verified

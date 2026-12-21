@@ -12,10 +12,10 @@ A stock Honda Bosch-A radar (`36802-*`) has **two separate XCP gates**:
 
 1. **Radar NVM Enable Flag (`UDS DID 0xFD07`, byte `7` or byte `6`) — One-Time While Parked:**
    - Installing openpilot **does not** modify radar NVM on its own. Writing `2E FD 07` requires UDS service access (`0x18DAB0F1`), which normal Panda driving safety blocks.
-   - Until this flag is set, the radar does not reply to XCP `CONNECT` (`0x1EC00079`), and **XCP Radar Assist (Bosch-A) (Beta)** stays **Locked** in Galaxy.
+   - Until this flag is set, the radar does not reply to XCP `CONNECT` (`0x1EC00079`), and **XCP Radar Assist (Bosch-A)** stays **Locked** in Galaxy.
    - Unlock it **once** from **Galaxy → Vehicle Settings → Set up XCP automatically** (while parked with ignition ON and **Drive Mode** set to **Offroad**). It saves an immutable factory backup before writing a single byte.
 2. **Per-Session XCP Seed/Key (`0xF8`/`0xF7` on `0x1EC00079`) — Automatic After Step 1:**
-   - Once `DID 0xFD07` is enabled and **XCP Radar Assist (Bosch-A) (Beta)** (`AlphaHondaXcpRadarAssist`) is On in **Galaxy**, `xcpd` unlocks read-only XCP sessions automatically on every boot/drive using Panda's whitelisted read-only XCP safety carve-out. The toggle is read once when the car starts, so cycle ignition after changing it.
+   - Once `DID 0xFD07` is enabled and **XCP Radar Assist (Bosch-A)** (`AlphaHondaXcpRadarAssist`) is On in **Galaxy**, `xcpd` unlocks read-only XCP sessions automatically on every boot/drive using Panda's whitelisted read-only XCP safety carve-out. The toggle is read once when the car starts, so cycle ignition after changing it.
 
 ---
 
@@ -60,7 +60,7 @@ Start the car once on this branch so the device saves `CarParamsPersistent` and 
 1. Shift into **Park (`P`)** with **ignition ON** (Accessory/ON or engine idling).
 2. In **Galaxy**, set **Drive Mode** to **Offroad**.
 3. Open **Galaxy → Vehicle Settings → Set up XCP automatically** and confirm the prompt.
-   *(If you searched "radar" in Galaxy and landed on **XCP Radar Assist (Bosch-A) (Beta)** showing **Locked**, this row under **Vehicle Settings** is what unlocks it.)*
+   *(If you searched "radar" in Galaxy and landed on **XCP Radar Assist (Bosch-A)** showing **Locked**, this row under **Vehicle Settings** is what unlocks it.)*
 
 What happens while it runs (takes up to 3 minutes; openpilot pauses its car connection and displays live step progress `1/8`–`8/8`):
 
@@ -68,7 +68,7 @@ What happens while it runs (takes up to 3 minutes; openpilot pauses its car conn
 2. **Immutable backup:** Reads current `DID 0xFD07` in session `10 60` (`27 61/62`) and saves both a timestamped JSON backup and a never-overwritten `/data/xcp_fd07_backups/<FW>_fd07_factory_original.json` (`O_CREAT | O_EXCL` + `fsync`).
 3. **Single-byte unlock + readback verification:** Sets only `byte[7]` (`48` B payloads) or `byte[6]` (`47` B `TLA`/`TGG` payloads) to `0x01`, verifies `22 FD 07` readback, and confirms live XCP `CONNECT` + `SEED/KEY` + 64-byte flash banner read.
 4. **Firmware handling:**
-   - **Pre-mapped firmware (in table below):** Unlocks **XCP Radar Assist (Bosch-A) (Beta)** immediately and sets it **On**. The setup row changes to **Done** (greyed out), and **Lock XCP (back to stock)** appears below it.
+   - **Pre-mapped firmware (in table below):** Unlocks **XCP Radar Assist (Bosch-A)** immediately and sets it **On**. The setup row changes to **Done** (greyed out), and **Lock XCP (back to stock)** appears below it.
    - **Unmapped `36802-*` firmware:** Runs a targeted flash survey, derives a candidate `Array B` layout, and runs a read-only parked sanity check. On your next drives, `xcpd` runs read-only while `DriveVerifier` compares XCP against camera-derived `radarState.leadOne` (assist and lead policy stay off until verified). Once it reaches **2+ drives** and **600 s** of matched lead time with **≥ 95% agreement** inside 40 m, the layout promotes to **verified** and **XCP Radar Assist** unlocks automatically.
 
 ---
@@ -77,7 +77,7 @@ What happens while it runs (takes up to 3 minutes; openpilot pauses its car conn
 
 Once unlocked, one combined toggle controls the entire feature in **Galaxy** (shown in both **Vehicle Settings** and **Long Planner** — same toggle):
 
-- **XCP Radar Assist (Bosch-A) (Beta)** (`AlphaHondaXcpRadarAssist`, applies on the next drive)
+- **XCP Radar Assist (Bosch-A)** (`AlphaHondaXcpRadarAssist`, applies on the next drive)
   - **On:**
     - **20 Hz XCP Track Fusion (`xcpd` → `radard`):** Reads the radar's internal `Array B` target bank at 20 Hz (range, closing speed, and acceleration) and blends fresh, range-matched XCP kinematics into verified radar tracks rather than relying solely on the camera's published object list.
     - **Accord-Tuned Lead Policy (`radar_lead_policy.py`, based on PR #283):**
@@ -97,7 +97,7 @@ To return your radar to factory stock from **Galaxy** (no SSH needed):
 
 1. Shift into **Park (`P`)** with **ignition ON** and set **Drive Mode** to **Offroad**.
 2. Open **Galaxy → Vehicle Settings → Lock XCP (back to stock)** and confirm.
-   - This saves a backup, writes the `DID 0xFD07` XCP-enable byte back to `0x00`, and locks **XCP Radar Assist (Bosch-A) (Beta)** (takes under a minute).
+   - This saves a backup, writes the `DID 0xFD07` XCP-enable byte back to `0x00`, and locks **XCP Radar Assist (Bosch-A)** (takes under a minute).
 3. **Cycle the ignition OFF for at least 5 seconds**, then back ON. Some radars only re-read NVM on a full power cycle (rebooting the comma device alone does not power-cycle the radar).
 
 ---
@@ -169,7 +169,7 @@ tmux kill-server && sleep 2
 
 ## Troubleshooting
 
-- **`XCP Radar Assist (Bosch-A) (Beta)` shows `Locked`:** Open **Galaxy → Vehicle Settings → Set up XCP automatically** while parked with ignition ON and **Drive Mode** set to **Offroad**.
+- **`XCP Radar Assist (Bosch-A)` shows `Locked`:** Open **Galaxy → Vehicle Settings → Set up XCP automatically** while parked with ignition ON and **Drive Mode** set to **Offroad**.
 - **`pandad is still running` (SSH only):** Run `tmux kill-server && sleep 2` and retry.
 - **`Ignition appears OFF`:** Turn the car to Accessory/ON mode or idle in Park (bench setups without an ignition line can pass `--allow-ignition-off`).
 - **`Vehicle moving (... km/h)`:** Stop completely and shift into Park (`P`) before retrying.

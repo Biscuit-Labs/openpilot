@@ -2089,7 +2089,7 @@ def test_native_lead_gate_release_needs_range_disagreement_and_faster():
 
   n = lp.XCP_NATIVE_GATE_RELEASE_FRAMES + 2
   nid = lp.XCP_NATIVE_TRACK_ID_BASE + 30
-  # Route 000001ca seg 37 t=2235: creeping, ranges agree within a few metres, native +4 m/s over a vision lead that
+  # Route 000001ca seg 37 t=2235: creeping, ranges agree within a few meters, native +4 m/s over a vision lead that
   # reads stopped (vision is the one that is wrong there). Not released.
   rd = _native_gate_policy(1.5)
   for _ in range(n):

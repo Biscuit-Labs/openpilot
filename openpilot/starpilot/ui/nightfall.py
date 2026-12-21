@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from openpilot.starpilot.connect.provider import DEFAULT_PROVIDER, PROVIDERS
 from openpilot.starpilot.ui.home_geometry import outside_rounded_border
 from openpilot.starpilot.ui.home_state import BIG_HOME_AREAS, HomeActionKind as Action, HomeMode, HomeState
 from openpilot.starpilot.ui.home_stats import DriveStatsDashboard, _format_decimal
@@ -123,6 +124,10 @@ def _journal_card(view, state):
     _text(view, label, FontRole.MEDIUM, 22, cx - width / 2, baseline + 17, INK if day.is_today else MUTED)
 
 
+# The cloud this branch connects to (Konik Stable here), not comma connect.
+CLOUD_TITLE = "KONIK STABLE" if DEFAULT_PROVIDER == "konik" else PROVIDERS[DEFAULT_PROVIDER].label.upper()
+
+
 def _status_strip(view, state):
   r = rl.Rectangle(84, 886, 1992, 126)
   _panel(r)
@@ -131,7 +136,7 @@ def _status_strip(view, state):
   temperature = format_temperature(state.temperature_c, True)  # always Celsius, whatever the unit setting (Night Star)
   statuses = (("NETWORK", network, LILAC),
               ("PANDA", "Connected" if state.vehicle_online else "Disconnected", TEAL if state.vehicle_online else ALERT),
-              ("COMMA CONNECT", state.connection.title() if state.paired else "Pair device",
+              (CLOUD_TITLE, state.connection.title() if state.paired else "Pair device",
                (TEAL if state.connection == "ONLINE" else AMBER) if state.paired else LILAC),
               ("TEMPERATURE", temperature, ALERT if state.temperature_high else LILAC))
   for i, (title, value, color) in enumerate(statuses):

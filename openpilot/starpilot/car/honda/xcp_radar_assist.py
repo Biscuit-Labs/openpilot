@@ -1,10 +1,10 @@
-"""Beta opt-in gate for fusing Bosch-A XCP Array B kinematics into radard."""
+"""Opt-in gate for fusing Bosch-A XCP Array B kinematics into radard."""
 
 from openpilot.starpilot.car.honda.xcp_auto_setup import runtime_unlocked
 from openpilot.starpilot.saved_source import read_saved
 
 KEY = "AlphaHondaXcpRadarAssist"
-LABEL = "XCP Radar Assist (Bosch-A) (Beta)"
+LABEL = "XCP Radar Assist (Bosch-A)"
 REASON = (
   "If this row shows Locked: go to Vehicle Settings > Set up XCP automatically while parked with ignition ON " +
   "and Drive Mode set to Offroad. That one-time setup backs up your radar setting, unlocks XCP, and enables this toggle. " +
@@ -20,7 +20,7 @@ REASON = (
 
 
 def capability(cp, params=None) -> tuple | None:
-  """Return a stable vehicle capability binding when Beta XCP Radar Assist is supported, else None."""
+  """Return a stable vehicle capability binding when XCP Radar Assist is supported, else None."""
   if cp is None:
     return None
   try:
@@ -85,10 +85,10 @@ def lead_policy_enabled(params, cp=None) -> bool:
   return enabled(params, cp)
 
 
-# Anchor-only lead selection (radar.py XCP_ANCHOR_ONLY): Alpha, on top of XCP Radar Assist (the lead policy follows that toggle).
+# Anchor-only lead selection (radar.py XCP_ANCHOR_ONLY): Beta, on top of XCP Radar Assist (the lead policy follows that toggle).
 # Read file-level (read_saved) so the key needs no native rebuild. Missing or unreadable = off. radard reads it once at start-up.
 ANCHOR_ONLY_KEY = "HondaXcpAnchorOnly"
-ANCHOR_ONLY_LABEL = "XCP Anchor-Only Mode (Alpha)"
+ANCHOR_ONLY_LABEL = "XCP Anchor-Only Mode (Beta)"
 ANCHOR_ONLY_REASON = (
   "Needs XCP Radar Assist on. Limits radar lead selection to XCP-anchored tracks so unanchored camera-bank " +
   "tracks fall back to vision, with a 1 s kinematic hold bounded by camera speed when pairing drops. Applies on the next drive."

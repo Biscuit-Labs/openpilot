@@ -124,8 +124,8 @@ def test_galaxy_integration(tmp_path):
                                                        lateral_context=True, metric=False).rows)
 
 
-def test_label_is_beta_and_single_row(tmp_path):
-  assert LABEL == "XCP Radar Assist (Bosch-A) (Beta)"
+def test_label_and_single_row(tmp_path):
+  assert LABEL == "XCP Radar Assist (Bosch-A)"
   params = Params(str(tmp_path))
   cp = _civic_cp()
   snap = _owner(params, cp).snapshot(FeaturePage.VEHICLE, parked=True, system_long=True, lateral_context=True, metric=False)

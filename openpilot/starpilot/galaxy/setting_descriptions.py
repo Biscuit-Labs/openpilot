@@ -37,7 +37,7 @@ DESCRIPTIONS = {
   'lane_change:automatic_turn_initiation': 'Allows the model to anticipate a signaled intersection turn.',
   'AlphaLongitudinalEnabled': ('Let StarPilot control acceleration and braking instead of factory ACC. ' +
                               'Takes effect next drive. May disable factory Automatic Emergency Braking.'),
-  'xcp_auto_setup': ("One-time radar setup that unlocks XCP Radar Assist (Bosch-A) (Beta) after saving a factory backup of your radar's setting. " +
+  'xcp_auto_setup': ("One-time radar setup that unlocks XCP Radar Assist (Bosch-A) after saving a factory backup of your radar's setting. " +
                      'Required before the XCP Radar Assist toggle can be used (it stays Locked until this succeeds). ' +
                      'To run: shift into Park with ignition ON (accessory or engine idling) and set Drive Mode to Offroad, then tap this row. ' +
                      'Takes up to 3 minutes; openpilot pauses while it runs. Pre-mapped radar firmwares unlock immediately; unmapped firmwares ' +

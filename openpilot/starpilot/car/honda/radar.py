@@ -412,7 +412,7 @@ XCP_VOTE_RESEED_S = 1.0             # the re-seed window after first_seen_ns (s)
 XCP_LOW_SIDE_MODEL_FAR = True       # T1c: allow T1b model-witnessed low-side pairing beyond XCP_LOW_SIDE_MAX_D_M
 XCP_HIGH_SIDE_NEWBORN = True        # T1d: allow model-witnessed high-side pairing on newborn non-urgent tracks
 XCP_LEAD_POLICY: bool = False
-XCP_ANCHOR_ONLY: bool = False       # Alpha toggle: only XCP-anchored tracks (or 1 s bounded hold) enter get_lead
+XCP_ANCHOR_ONLY: bool = False       # Beta toggle: only XCP-anchored tracks (or 1 s bounded hold) enter get_lead
 XCP_ANCHOR_HOLD_S = 1.0
 XCP_ANCHOR_HOLD_CAM_DV_MPS = 1.5
 

@@ -600,10 +600,10 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
             + "The car must be parked with ignition on and Drive Mode set to Offroad. openpilot pauses its car connection "
             + "while it runs, under a minute.")
   if key == "AlphaHondaXcpRadarAssist":
-    return (f"Turn {request.value} XCP Radar Assist (Beta)? On reads the radar's extra XCP data, blends it into radar tracks and "
+    return (f"Turn {request.value} XCP Radar Assist (Bosch-A)? On reads the radar's extra XCP data, blends it into radar tracks and "
             + "applies the Accord-tuned lead rules; Off = no XCP reads. Applies on the next drive.")
   if key == "HondaXcpAnchorOnly":
-    return (f"Turn {request.value} XCP Anchor-Only Mode (Alpha)? Limits radar lead selection to XCP-anchored tracks on top of "
+    return (f"Turn {request.value} XCP Anchor-Only Mode (Beta)? Limits radar lead selection to XCP-anchored tracks on top of "
             + "XCP Radar Assist (needs it on). Applies on the next drive.")
   if key in ("CustomCruise", "CustomCruiseLong"):
     if row.capability and row.capability[0] == "toyota":

@@ -1,4 +1,4 @@
-"""Tests for Beta XCP Radar Assist toggle, XcpRadarLogger shm export, and BoschALeadPolicy fusion."""
+"""Tests for XCP Radar Assist toggle, XcpRadarLogger shm export, and BoschALeadPolicy fusion."""
 from __future__ import annotations
 
 from collections import deque
@@ -116,7 +116,7 @@ def test_alpha_toggle_gate_and_galaxy_integration(tmp_path):
     idx = next(i for i, r in enumerate(page["rows"]) if r["label"] == LABEL)
     intent = gateway.preview(page["view"], idx, 1, "sess", b"gen")
     assert intent["proposed"] == "Off"  # default on, so the next step is Off
-    assert "reader" not in intent["question"].lower() and "XCP Radar Assist (Beta)" in intent["question"]
+    assert "reader" not in intent["question"].lower() and "XCP Radar Assist (Bosch-A)" in intent["question"]
     assert gateway.confirm(intent["intent"], "sess", b"gen")
     assert enabled(params, cp) is False
     page = gateway.page("vehicle", "sess", b"gen")

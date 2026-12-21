@@ -197,6 +197,8 @@ int main() {
     }
     assert(handle.bulk_write(3, data, sizeof(data), 5) == LIBUSB_ERROR_TIMEOUT);
     assert(handle.connected && !handle.comms_healthy);
+  }
+
   reset();
   {
     PandaUsbHandle handle("first");

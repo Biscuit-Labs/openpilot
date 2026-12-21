@@ -98,9 +98,13 @@ def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_count
 
   # GAS_COMMAND is already a signed 16-bit signal. Translate only active propulsion,
   # before normal packing and checksumming. Never shift the inactive -30000 sentinel.
-  if (insight and insight_gas_offset and enabled and standstill_release and CAN.pt == 1
+  if (insight and enabled and standstill_release and CAN.pt == 1
       and gas_force > 0.0 and 0 <= gas_command <= 1600):
     gas_command -= 128
+    # A zero-based map always includes the offset. Only the signed part
+    # requires motion and PID control. Never fall back to a 128-count boost.
+    if not insight_gas_offset:
+      gas_command = max(0., gas_command)
 
   # common ACC_CONTROL values
   acc_control_values = {

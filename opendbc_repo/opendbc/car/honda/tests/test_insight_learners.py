@@ -99,7 +99,7 @@ def test_force_and_ramp(drive):
   c.gas_alpha = .1
   assert tick() == -68
   force = .5 + get_honda_bosch_wind_brake_mps2(15.) + .1
-  assert c.bosch_gas_factor == pytest.approx(1. + .5 / 150 * force)
+  assert c.bosch_gas_factor == 1.
   assert tick() == -8
   assert tick() == 52
   for _ in range(12):
@@ -107,6 +107,10 @@ def test_force_and_ramp(drive):
   assert c.bosch_wind_factor == 1.
   assert tick() > 0
   assert c.bosch_wind_factor == pytest.approx(1. + get_honda_bosch_wind_brake_mps2(15.) / 3000, abs=1e-12)
+  assert c.bosch_gas_factor == 1.  # Wind counts ramp frames. Gas factor does not.
+  for _ in range(6):
+    tick()
+  assert c.bosch_gas_factor == pytest.approx(1. + .5 / (150 * 3) * force)
   tick(3.5)
   assert c.accel == 2.
 
@@ -124,6 +128,8 @@ def test_interruption_requires_fresh_history(drive, invalid):
   for _ in range(13):
     assert tick(0., -.1) > 0
   tick(0., **invalid)
+  # Isolate history from the separate re-engagement ramp test.
+  c.bosch_last_gas = 500.
   for _ in range(13):
     assert tick(0., -.1) > 0
   assert (c.gas_alpha, c.bosch_wind_factor) == (.2, 1.)
@@ -193,3 +199,55 @@ def test_driver_launch_does_not_accumulate_brake_assist(drive):
   assert c.brake_pid.i == 0.
   tick(2., 1.5, speed=2.)
   assert c.accel == 2.
+
+@pytest.mark.parametrize("invalid", [
+  dict(canValid=False), dict(standstill=True), dict(gasPressed=True), dict(brakePressed=True),
+  dict(brakeHoldActive=True), dict(parkingBrake=True), dict(stockAeb=True), dict(active=False),
+  dict(enabled=False), dict(pitch=None), dict(pitch=float("nan")), dict(measured=float("nan")),
+  dict(skip=True), dict(profile=False), dict(mode="off"), dict(cruise=16.), dict(accel=3.5),
+  dict(accel=-.04), dict(accel=-1.), dict(accel=1.8),
+])
+def test_factor_needs_continuous_unlimited_propulsion(drive, invalid):
+  c, tick = drive
+  c.bosch_last_gas = 600.
+  for _ in range(13):
+    tick(.5, .9)
+  tick(**invalid)
+  assert c.bosch_gas_factor == 1.
+  for _ in range(13):
+    tick(.5, .9)
+    assert c.bosch_gas_factor == 1.
+  for _ in range(15):
+    tick(.5, .9)
+  assert c.bosch_gas_factor < 1.
+
+
+def test_signed_factor_floor_and_ceiling(drive):
+  c, tick = drive
+  c.set_factors(.01, 1.)
+  assert c.bosch_gas_factor == .1
+  c.bosch_last_gas = 600.
+  for _ in range(20):
+    tick(1.8, 2.)
+  assert c.bosch_gas_factor == .1
+  c.set_factors(3., 1.)
+  for _ in range(30):
+    tick(.3, 0.)
+  assert c.bosch_gas_factor == 3.
+
+
+@pytest.mark.parametrize("requests, measured", [
+  ([.35] * 2 + [.5] * 12, .425),  # Different error directions at command and response.
+  ([.5] * 13 + [.35], .1),        # Demand stepped down in the last 100 ms.
+  ([.5] * 12 + [.46, .5], .48),   # Measured acceleration sits within the recent range.
+])
+def test_factor_rejects_ambiguous_response(drive, requests, measured):
+  c, tick = drive
+  c.bosch_last_gas = 600.
+  for request in requests:
+    assert tick(request, measured) > 0
+  assert c.bosch_gas_factor == 1.
+  # Allow the 60-count ramp to settle after the step, then a full response window.
+  for _ in range(18):
+    tick(.5, measured)
+  assert c.bosch_gas_factor > 1.

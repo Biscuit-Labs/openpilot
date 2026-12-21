@@ -116,16 +116,38 @@ class Telemetry(dict):
     self.logMonoTime = {"pandaStates": 1_000_000_000}
 
 
+def motion_source(ci):
+  # Register the signals read by the real CarState, then feed its parsers
+  # complete frames. Wheel motion can remain nonzero at transmission zero.
+  ci.update([])
+  packer = CANPacker(DBC_NAME)
+  tick = 0
+
+  def measure(speed):
+    nonlocal tick
+    tick += 1
+    signals = {
+      "ENGINE_DATA": {"XMISSION_SPEED": speed},
+      "WHEEL_SPEEDS": {f"WHEEL_SPEED_{w}": 18 for w in ("FL", "FR", "RL", "RR")},
+    }
+    frames = [packer.make_can_msg(msg.name, parser.bus, signals.get(msg.name, {}))
+              for parser in ci.can_parsers.values() for msg in parser.message_states.values()]
+    state = ci.update([(tick * 10_000_000, frames)])
+    assert state.canValid and ci.CS.lowspeed_source == speed
+    return state
+
+  return measure
+
+
 def test_before_match_motion_override_and_replacement():
   cp = params()
   assert insight.prepare(cp, {}, lambda: True)
   ci = CarInterface(cp)
-  ci.update([])
+  measure = motion_source(ci)
+  assert not measure(18.).standstill
   cc = structs.CarControl(enabled=True, longActive=True, orientationNED=[0., 0., 0.])
   cc.actuators.longControlState = "pid"
   cc.actuators.accel = .01
-  ci.CS.lowspeed_source = 10.
-  ci.CS.out = structs.CarState(canValid=True, vEgo=5., aEgo=.01)
   ps = SimpleNamespace(pandaType="cuatro", hondaInsightGasOffsetSupported=True, safetyModel="hondaBosch",
                        safetyParam=514, alternativeExperience=0, controlsAllowed=True, safetyRxChecksInvalid=False, heartbeatLost=False)
   sm = Telemetry(ps)
@@ -138,26 +160,31 @@ def test_before_match_motion_override_and_replacement():
 
   assert send(insight.MAX_AGE_NS + 1) is None
   assert -128 <= send() < 0
-  ci.CS.lowspeed_source = 0.
-  assert send() >= 0
+  measure(0.)
+  assert send() == 0
   del ci.CS.lowspeed_source
-  assert send() >= 0
-  ci.CS.lowspeed_source = 10.
-  for field in ("standstill", "gasPressed", "brakePressed", "parkingBrake", "stockAeb", "brakeHoldActive"):
+  assert send() is None
+  measure(18.)
+  assert send() < 0
+  ci.CS.out.standstill = True
+  assert send() == 0
+  ci.CS.out.standstill = False
+  for field in ("gasPressed", "brakePressed", "parkingBrake", "stockAeb", "brakeHoldActive"):
     setattr(ci.CS.out, field, True)
-    assert send() >= 0
+    assert send() == -30000
     setattr(ci.CS.out, field, False)
   for field in ("safetyRxChecksInvalid", "heartbeatLost"):
     setattr(ps, field, True)
-    assert send() >= 0
+    assert send() == -30000
     setattr(ps, field, False)
   ps.controlsAllowed = False
-  assert send() >= 0
+  assert send() == -30000
   ps.controlsAllowed = True
   assert send() < 0
-  assert send(insight.MAX_AGE_NS + 1) >= 0
+  assert send(insight.MAX_AGE_NS + 1) is None
   cc.actuators.accel = -1.
-  assert send(insight.MAX_AGE_NS + 1) == -30000 and ci.CC.bosch_longitudinal.bosch_braking
+  assert send(insight.MAX_AGE_NS + 1) is None
+  assert send() == -30000 and ci.CC.bosch_longitudinal.bosch_braking
   ps.safetyParam = 2
   assert send() is None
   ps.safetyParam = 514
@@ -195,6 +222,8 @@ def test_signed_profile_isolated_and_restored():
     new = start().owner
     assert (new.bosch_gas_factor, new.bosch_wind_factor, new.gas_alpha) == (1.3, .7, .2)
     assert saved.get("HondaGasFactorParams") == 1.25 and saved.get("HondaWindFactorParams") == .85
+    saved.put(learning.KEY, {"HondaGasFactorParams": .01}, block=True)
+    assert start().owner.bosch_gas_factor == .1
     saved.put(learning.KEY, {"HondaGasFactorParams": "bad", "HondaWindFactorParams": 2.36, "HondaGasAlphaParams": False}, block=True)
     fresh = start().owner
     assert (fresh.bosch_gas_factor, fresh.bosch_wind_factor, fresh.gas_alpha) == (1., 1.5, 0.)
@@ -292,3 +321,84 @@ def test_positive_bias_cannot_command_gas_on_a_stop():
   assert output.accel < 0. and ci.CC.bosch_longitudinal.insight_force > 0.
   assert insight_gas_word(commands) == -30000
   assert next(data[4] for addr, data, _ in commands if addr == 0x1DF) & 8
+
+@pytest.mark.parametrize("override", ["gas", "brake", "inactive", "authority", "odd_tick"])
+def test_reengagement_starts_with_fresh_ramp_and_learning_window(override):
+  cp = params()
+  assert insight.prepare(cp, {}, lambda: True)
+  ci = CarInterface(cp)
+  motion_source(ci)(18.)
+  ci.CC.insight_panda_ready = ci.CC.insight_panda_authority = True
+  owner = ci.CC.bosch_longitudinal
+  cc = structs.CarControl(enabled=True, longActive=True, orientationNED=[0., 0., 0.])
+  cc.actuators.longControlState = "pid"
+  cc.actuators.accel = .8
+  cc.hudControl.setSpeed = 25.
+  ci.CS.out.aEgo = .8
+  owner.gas_alpha = .2
+
+  def step():
+    _, commands = ci.apply(cc.as_reader(), ci.CC.frame * 10_000_000)
+    return insight_gas_word(commands)
+
+  for _ in range(60):
+    step()
+  assert owner.bosch_last_gas > 600
+  if override == "odd_tick":
+    assert step() > 0
+  cc.longActive = override != "inactive"
+  ci.CC.insight_panda_authority = override != "authority"
+  ci.CS.out.gasPressed = override in ("gas", "odd_tick")
+  ci.CS.out.brakePressed = override == "brake"
+  ci.CS.out.aEgo = 2.1
+  if override == "odd_tick":
+    assert step() is None
+  else:
+    for _ in range(20):
+      assert step() == -30000
+      assert step() is None
+  assert owner.bosch_last_gas == 0.
+  factor = owner.bosch_gas_factor
+  cc.longActive = ci.CC.insight_panda_authority = True
+  ci.CS.out.gasPressed = ci.CS.out.brakePressed = False
+  for i in range(14):
+    word = step()
+    if i < 3:
+      assert word == [-68, -8, 52][i]
+    assert step() is None
+    assert owner.bosch_gas_factor == factor
+  ci.CS.out.aEgo = .5
+  for _ in range(30):
+    step()
+  assert owner.bosch_gas_factor > factor
+
+
+def test_controller_coast_survives_last_moment_panda_rx():
+  # Also run this PR independently, before the companion safety tests land.
+  native = pytest.importorskip("opendbc.safety.tests.test_honda_insight_gas_offset", reason="requires companion Panda PR")
+  cp = params()
+  assert insight.prepare(cp, {}, lambda: True)
+  ci = CarInterface(cp)
+  motion_source(ci)(18.)
+  ci.CC.insight_panda_ready = ci.CC.insight_panda_authority = True
+  cc = structs.CarControl(enabled=True, longActive=True, orientationNED=[0., 0., 0.])
+  cc.actuators.longControlState = "pid"
+  cc.actuators.accel = .01
+  _, commands = ci.apply(cc.as_reader(), 0)
+  assert -128 <= insight_gas_word(commands) < 0
+  panda = native.TestHondaInsightGasOffset()
+  panda.setUp()
+  try:
+    panda.configure(cp.safetyConfigs[0].safetyParam, cp.alternativeExperience)
+    panda.engage()
+    addr, raw, bus = next(packet for packet in commands if packet[0] == 0x1DF)
+    assert panda.check_packet(addr, bus, raw) and panda.sent == raw
+    panda.rx("ENGINE_DATA", XMISSION_SPEED=0)
+    assert panda.check_packet(addr, bus, raw) and panda.sent[:7] == bytes(2) + raw[2:7]
+    panda.rx("ENGINE_DATA", XMISSION_SPEED=18)
+    panda.safety.set_timer(1_100_001)
+    assert panda.check_packet(addr, bus, raw) and panda.sent[:7] == bytes(2) + raw[2:7]
+    panda.engage()
+    assert panda.check_packet(addr, bus, raw) and panda.sent == raw
+  finally:
+    panda.tearDown()

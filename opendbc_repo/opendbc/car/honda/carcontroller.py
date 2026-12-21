@@ -292,6 +292,14 @@ class CarController(CarControllerBase):
       pcm_cancel_cmd = CS.pcm_acc_active and not CC.enabled
     if self.bosch_longitudinal is not None:
       self.bosch_longitudinal.observe_orientation(CC.orientationNED)
+    if self.insight_gas_offset:
+      # Also catch an override on the 100 Hz tick between ACC sends.
+      insight_ready = self.insight_panda_ready and hasattr(CS, "lowspeed_source")
+      insight_active = (insight_ready and self.insight_panda_authority and CC.enabled and CC.longActive and CS.out.canValid
+                        and not CS.out.gasPressed and not CS.out.brakePressed and not CS.out.stockAeb
+                        and not CS.out.brakeHoldActive and not CS.out.parkingBrake)
+      if not insight_active and self.frame % 2:
+        self.bosch_longitudinal.reset_insight_propulsion()
 
     if CC.longActive:
       accel = actuators.accel
@@ -478,14 +486,16 @@ class CarController(CarControllerBase):
             stopping = self.bosch_longitudinal.stopping_flag(actuators.longControlState)  # MVL 770d31735: accel <= 0
           self.stopping_counter = self.stopping_counter + 1 if stopping else 0
           bl = self.bosch_longitudinal
-          if not self.insight_gas_offset or self.insight_panda_ready:
+          if self.insight_gas_offset and not insight_active:
+            bl.reset_insight_propulsion()
+            self.gas = self.accel = 0.
+          if not self.insight_gas_offset or insight_ready:
             state = CS.out
-            use_offset = (self.insight_gas_offset and self.insight_panda_authority and CC.enabled and CC.longActive
-                          and actuators.longControlState == LongCtrlState.pid and state.canValid and getattr(CS, "lowspeed_source", 0.) > 0
-                          and not state.standstill and not state.gasPressed and not state.brakePressed and not state.stockAeb
-                          and not state.brakeHoldActive and not state.parkingBrake)
+            active = insight_active if self.insight_gas_offset else CC.longActive
+            use_offset = (self.insight_gas_offset and active and actuators.longControlState == LongCtrlState.pid
+                          and CS.lowspeed_source > 0 and not state.standstill)
             commands = hondacan.create_acc_commands(
-              self.packer, self.CAN, CC.enabled, CC.longActive, self.accel, self.gas, self.stopping_counter, self.CP,
+              self.packer, self.CAN, CC.enabled, active, self.accel, self.gas, self.stopping_counter, self.CP,
               gas_force=gas_force, braking=braking, coast_hold=bool(bl is not None and bl.coast_withhold),
               gas_bridge=bool(bl is not None and bl.gas_bridge_active), insight_gas_offset=use_offset)
             can_sends.extend(commands)
@@ -494,7 +504,7 @@ class CarController(CarControllerBase):
               gas_word = insight_gas_word(commands) if self.insight_gas_offset else self.gas
               pitch = bl.hill_pitch if self.insight_gas_offset else bl.pitch
               coast_msg = self.insight_coast_log.update(
-                self.frame, CC.longActive, braking, gas_force, self.accel, gas_word,
+                self.frame, active, braking, gas_force, self.accel, gas_word,
                 get_honda_bosch_wind_brake_mps2(state.vEgo) * bl.bosch_wind_factor, math.sin(pitch) * ACCELERATION_DUE_TO_GRAVITY,
                 state.vEgo, state.aEgo, pitch, insight_set_speed(state, hud_control))
               if coast_msg is not None:

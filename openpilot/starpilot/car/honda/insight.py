@@ -32,12 +32,9 @@ def prepare(cp, fingerprints, read_support=current_support):
 
 def update_authority(controller, cp, sm, now_ns):
   controller.insight_panda_authority = False
-  if not insight_gas_offset_enabled(cp):
-    controller.insight_panda_ready = False
-    return
-  # During a telemetry gap keep the ordinary brake path after a previous match.
-  # A current mismatch invalidates the match, including on a Panda replacement.
-  if not sm.valid["pandaStates"] or not 0 <= now_ns - sm.logMonoTime["pandaStates"] <= MAX_AGE_NS:
+  controller.insight_panda_ready = False
+  stamp = sm.logMonoTime["pandaStates"]
+  if not (insight_gas_offset_enabled(cp) and sm.valid["pandaStates"] and 0 < stamp <= now_ns <= stamp + MAX_AGE_NS):
     return
   states = sm["pandaStates"]
   cfg = cp.safetyConfigs[0]
@@ -48,3 +45,15 @@ def update_authority(controller, cp, sm, now_ns):
     ps = states[0]
     controller.insight_panda_authority = (sm.freq_ok["pandaStates"] and ps.controlsAllowed and
                                          not ps.safetyRxChecksInvalid and not ps.heartbeatLost)
+
+
+def update_state(card, state):
+  # Use the same receipt for the state we publish and the ensuing controller apply.
+  # controlsAllowed can be false before engagement or during a pedal override.
+  # Only loss of the profile or its motion source is a cruise fault here.
+  controller = card.CI.CC
+  update_authority(controller, card.CP, card.sm, time.clock_gettime_ns(time.CLOCK_BOOTTIME))
+  if not hasattr(card.CI.CS, "lowspeed_source"):
+    controller.insight_panda_ready = controller.insight_panda_authority = False
+  if not controller.insight_panda_ready:
+    state.accFaulted = True  # CarEvents blocks entry and immediately disengages active control.

@@ -71,18 +71,8 @@ class InsightGasAlphaLearner:
     if self.in_band < self.STABLE_SAMPLES or len(self.requests) < self.requests.maxlen:
       return alpha
 
-    recent = list(self.requests)[-self.STABLE_SAMPLES:]
-    lo, hi = min(recent), max(recent)
-    if hi - lo > self.MAX_REQUEST_SPAN or lo <= measured <= hi:
-      return alpha
-
-    # 250 ms falls between sends 12 and 13. Require agreement on direction,
-    # retaining the existing feedback magnitude only for corroborated errors.
-    delayed = self.requests[-1 - self.steps]
-    if self.fraction:
-      delayed += self.fraction * (self.requests[-2 - self.steps] - delayed)
     error = request - measured
-    if error * (delayed - measured) <= 0. or (at_set_speed and gas_word > 0 and error > 0.):
+    if not self.confirmed_error(self.requests, measured) or (at_set_speed and gas_word > 0 and error > 0.):
       return alpha
 
     # The multiplier update is proportional to force and acts on force again.
@@ -90,6 +80,20 @@ class InsightGasAlphaLearner:
     weight = max(0., 1. - (max(0., force) / self.FORCE_SCALE) ** 2)
     correction = min(1., max(-1., weight * error)) / self.LEARN_SPEED
     return float(min(0.4, max(0., alpha + correction)))
+
+  def confirmed_error(self, requests, measured):
+    # Both gas learners use the same delay, with separate eligibility histories.
+    recent = list(requests)[-self.STABLE_SAMPLES:]
+    lo, hi = min(recent), max(recent)
+    if hi - lo > self.MAX_REQUEST_SPAN or lo <= measured <= hi:
+      return 0.
+
+    # 250 ms falls between sends 12 and 13. Require agreement on direction.
+    delayed = requests[-1 - self.steps]
+    if self.fraction:
+      delayed += self.fraction * (requests[-2 - self.steps] - delayed)
+    error = delayed - measured
+    return error if error * (requests[-1] - measured) > 0. else 0.
 
 
 def insight_set_speed(state, hud_control):
@@ -102,17 +106,23 @@ def insight_gas_word(commands):
 
 
 class InsightLearners:
-  """Learn wind and gas bias from the current send and a continuous history of eligible 50 Hz sends."""
+  """Learn gas factor, wind and gas bias from the current send and a continuous history of eligible 50 Hz sends."""
 
   def __init__(self, delay, wind_learn_speed, wind_bounds):
     self.delay = delay
     self.wind_learn_speed = wind_learn_speed
     self.wind_bounds = wind_bounds
     self.alpha = InsightGasAlphaLearner(delay)
+    self.last_factor_frame = -3
+    self.factor_requests = deque(maxlen=self.alpha.requests.maxlen)
+    # Reduce the 50 Hz gain by the number of 100 ms stability windows
+    # covered by one actuator delay (three windows on the Insight).
+    stable_time = (self.alpha.STABLE_SAMPLES - 1) * 2 * DT_CTRL
+    self.factor_learn_speed = 150. * max(1, math.ceil(delay / stable_time))
     self.last_propulsion_frame = -3
     self.propulsion_start = 0
 
-  def observe(self, frame, CC, state, commands, *, profile_valid, braking, request, force, gas, limited, drag, params, alpha, wind):
+  def observe(self, frame, CC, state, commands, *, profile_valid, braking, request, force, gas, limited, drag, params, alpha, wind, factor):
     gas_word = insight_gas_word(commands)
     set_speed = insight_set_speed(state, CC.hudControl)
     valid = (profile_valid and CC.enabled and CC.longActive and CC.actuators.longControlState == LongCtrlState.pid and not braking
@@ -129,16 +139,27 @@ class InsightLearners:
     # Alpha can learn from coasting. Wind needs sustained propulsion on the wire,
     # even when a positive force becomes a nonpositive word after the offset.
     if not valid or force <= 0. or gas_word is None or gas_word <= 0:
-      return alpha, wind
+      return alpha, wind, factor
+    # Use feedback only after a continuous actuator delay of positive,
+    # unconstrained sends. Ramps, overrides and gaps restart the interval.
+    error = request - state.aEgo
+    if not limited and not at_ceiling and force < params.BOSCH_ACCEL_MAX and state.vEgo < set_speed - 2.:
+      if frame != self.last_factor_frame + 2:
+        self.factor_requests.clear()
+      self.last_factor_frame = frame
+      self.factor_requests.append(request)
+      if len(self.factor_requests) == self.factor_requests.maxlen:
+        delayed_error = self.alpha.confirmed_error(self.factor_requests, state.aEgo)
+        factor = min(3., max(.1, factor + delayed_error / self.factor_learn_speed * force))
+
     if frame != self.last_propulsion_frame + 2:
       self.propulsion_start = frame
     self.last_propulsion_frame = frame
     if state.vEgo >= set_speed - 2. or (frame - self.propulsion_start) * DT_CTRL < self.delay:
-      return alpha, wind
-    error = request - state.aEgo
+      return alpha, wind, factor
     if error == 0. or (error > 0. and (force >= params.BOSCH_ACCEL_MAX or at_ceiling)):
-      return alpha, wind
+      return alpha, wind, factor
     step = 1. + drag / self.wind_learn_speed
     wind *= step if error > 0. else 1. / step
     lo, hi = self.wind_bounds
-    return alpha, min(hi, max(lo, wind))
+    return alpha, min(hi, max(lo, wind)), factor

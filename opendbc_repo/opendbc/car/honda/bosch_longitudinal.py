@@ -438,6 +438,8 @@ class BoschLongitudinal:
       self.bosch_wind_factor = self.civic_learner.raw_windfactor
       return
     self.bosch_gas_factor = float(gas) if math.isfinite(gas) and 0.01 <= gas <= 3.0 else 1.0
+    if self.insight_learners is not None:
+      self.bosch_gas_factor = max(.1, self.bosch_gas_factor)
     self.bosch_wind_factor = float(wind) if math.isfinite(wind) and 0.1 <= wind <= 5.0 else 1.0
     if self.wind_bounds is not None:
       # a saved factor from before the bound (Insight: up to 2.36) is clipped at load, so the brake ratchet cannot restore it
@@ -605,32 +607,32 @@ class BoschLongitudinal:
     # Alpha is the learned 0..0.4 force bias in this profile. Include it once,
     # before both the brake hysteresis and the zero-based gas lookup.
     force = target + drag * self.bosch_wind_factor + hill_brake + self.gas_alpha
-    if (CC.longActive and CC.actuators.longControlState == LongCtrlState.pid and not CS.out.gasPressed
-        and not CS.out.brakePressed and math.isfinite(CS.out.aEgo)):
-      error = accel - CS.out.aEgo
-      if error != 0.0 and force > 0.0:
-        self.bosch_gas_factor = float(np.clip(self.bosch_gas_factor + error / 150.0 * force, 0.01, 3.0))
-      if force >= self.params.BOSCH_ACCEL_MAX:
-        self.bosch_gas_factor = min(self.bosch_gas_factor, self.bosch_gas_factor_before_gasmax)
-      else:
-        self.bosch_gas_factor_before_gasmax = self.bosch_gas_factor
-
     lookup = float(np.interp(force * self.bosch_gas_factor, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     self.gas = min(lookup, max(60.0, self.bosch_last_gas + 60.0))
+    # The inactive word is not a ramp sample. Do not build up a launch while
+    # the driver is on a pedal or the controller is not sending propulsion.
+    if not CC.enabled or not CC.longActive or CS.out.gasPressed or CS.out.brakePressed:
+      self.gas = 0.
     self.bosch_last_gas = self.gas
     self.bosch_braking = bool(CC.longActive and (force <= BOSCH_BRAKE_FORCE_RELEASE if self.bosch_braking else force < BOSCH_BRAKE_FORCE_ON))
     self.insight_force = force
     self.insight_drag = drag
-    self.insight_limited = self.gas < lookup or target != accel
+    self.insight_limited = self.gas < lookup or target != accel or self.accel != target
     return self.accel, self.gas, force, self.bosch_braking
+
+  def reset_insight_propulsion(self):
+    self.bosch_last_gas = 0.
+    self.insight_learners.last_propulsion_frame = -3
+    self.insight_learners.last_factor_frame = -3
+    self.insight_learners.alpha.last_frame = -3
 
   def observe_insight_commands(self, frame, CC, state, acc_commands, profile_valid):
     """Called after packing ACC_CONTROL so the learners see the actual signed gas word."""
     if self.insight_learners is not None:
-      self.gas_alpha, self.bosch_wind_factor = self.insight_learners.observe(
+      self.gas_alpha, self.bosch_wind_factor, self.bosch_gas_factor = self.insight_learners.observe(
         frame, CC, state, acc_commands, profile_valid=profile_valid, braking=self.bosch_braking, request=self.pre_pid_accel,
         force=self.insight_force, gas=self.gas, limited=self.insight_limited, drag=self.insight_drag, params=self.params,
-        alpha=self.gas_alpha, wind=self.bosch_wind_factor)
+        alpha=self.gas_alpha, wind=self.bosch_wind_factor, factor=self.bosch_gas_factor)
 
   def stopping_flag(self, long_control_state) -> bool:
     """MVL 770d31735: stopping needs accel <= 0 as well, so a positive request is never held as a stop."""

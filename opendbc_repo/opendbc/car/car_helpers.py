@@ -22,7 +22,7 @@ from opendbc.car.hyundai.discovery import kona_electric_se_candidate, kona_ev_no
 from opendbc.car.hyundai.values import CAR as HYUNDAI
 from opendbc.car.honda.discovery import (eps_needs_obd as honda_eps_needs_obd, nidec_bus0_topology,
                                          normal_bus_topology as honda_normal_bus_topology, radarless_bus0_topology)
-from opendbc.car.honda.values import CAR as HONDA, HondaFlags
+from opendbc.car.honda.values import CAR as HONDA, HondaFlags, insight_gas_offset_enabled
 from opendbc.car.mazda.discovery import normal_bus0_topology as mazda_normal_bus0_topology
 from opendbc.car.chrysler.discovery import normal_bus_topology as chrysler_normal_bus_topology
 from opendbc.car.rivian.discovery import normal_bus0_topology as rivian_normal_bus0_topology
@@ -344,6 +344,10 @@ def get_car(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multip
     raise ValueError('forced vehicle is not registered')
   if forced_candidate is not None and cached_params is not None and cached_params.carFingerprint != forced_candidate:
     cached_params = None
+  # Do not enroll from a cache created before the Insight signed profile was confirmed.
+  if (alpha_long_allowed and not is_release and cached_params is not None and
+      cached_params.carFingerprint == HONDA.HONDA_INSIGHT and not insight_gas_offset_enabled(cached_params)):
+    cached_params = None
   explicit_candidate = forced_candidate if forced_candidate is not None else os.environ.get('FINGERPRINT', '')
   known_gm_bus0 = (explicit_candidate in interface_names['gm'] and _gm_fw_uses_normal_bus0())
   known_ford_bus0 = ford_normal_bus0_selection(explicit_candidate)
@@ -389,7 +393,11 @@ def get_car(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multip
                      exact_match and all(fingerprints[0].get(address) == length for address, length in
                        ((0x45, 8), (0x108, 8), (0x118, 6), (0x155, 8), (0x201, 5),
                         (0x20A, 8), (0x318, 8), (0x368, 8), (0x370, 8))))
-  if forced_candidate is not None and not confirmed_preap:
+  # Keep the independent discovery result when it exactly corroborates the
+  # selected Insight. A forced or fuzzy identification cannot enable signed gas.
+  confirmed_insight = (alpha_long_allowed and not is_release and forced_candidate == candidate == HONDA.HONDA_INSIGHT
+                       and exact_match and source != CarParams.FingerprintSource.fixed)
+  if forced_candidate is not None and not confirmed_preap and not confirmed_insight:
     candidate = forced_candidate
     source = CarParams.FingerprintSource.fixed
     exact_match = True

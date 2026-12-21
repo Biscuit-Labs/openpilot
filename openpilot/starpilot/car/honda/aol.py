@@ -71,7 +71,8 @@ def native_profile_supported(model: int, param: int) -> bool:
   # Bosch angle car was refused here, pandad never published aolSafetyWire, and Set raised commIssue). A Nidec angle-profile
   # car carries its profile in bits 15:13 too (12-01: the Fit, 4 | 4096 | 7 << 13 = 61444): masking only the angle bit
   # refused pandad's receipt, AOL went critical and selfdrived raised controlsMismatch (Biscuit-Labs#149).
-  return ((model == int(car.CarParams.SafetyModel.hondaBosch) and (param & ~angle_param_mask(param)) in BOSCH_WORDS | {34, 35, 163}) or
+  return ((model == int(car.CarParams.SafetyModel.hondaBosch) and
+           (param in (2594, 14882) or (param & ~angle_param_mask(param)) in BOSCH_WORDS | {34, 35, 163})) or
           (model == int(car.CarParams.SafetyModel.hondaNidec) and (param & ~angle_param_mask(param)) in NIDEC_WORDS))
 
 

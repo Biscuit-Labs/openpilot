@@ -56,6 +56,7 @@ from openpilot.starpilot.car.subaru import aol as subaru_aol
 from openpilot.starpilot.aol.card_native import aol_configuration
 from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, current_axis, current_native
 from openpilot.starpilot.car import card_hooks as hooks
+from openpilot.starpilot.car.honda import insight
 from openpilot.starpilot.aol.vehicle import create_intent as create_aol_intent, native_latch_rejected, policy_for as aol_policy_for
 from openpilot.starpilot.aol.wire import IntentState, encode_intent
 from openpilot.starpilot.conditional_mode.manual import Button, ButtonTracker, IoniqMediaMapCache, WheelMapCache, Press, ioniq6_media_eligible
@@ -322,6 +323,8 @@ class Car(VehicleKeepalive):
         wind_reason = getattr(self.vehicle_startup.owner, 'wind_precheck_reason', None)
         if wind_reason is not None:
           cloudlog.event("wind_alpha_long_precheck", reason=wind_reason, alpha_long=prepared.openpilotLongitudinalControl)
+        if alpha_long_allowed and not REPLAY:
+          insight.prepare(prepared, fingerprints)
         return prepared
 
       self.CI = get_car(*self.can_callbacks, obd_callback(self.params), alpha_long_allowed, is_release, cached_params,
@@ -1894,6 +1897,8 @@ class Car(VehicleKeepalive):
             limited.cruiseControl.cancel = CS.cruiseState.enabled
           CC = limited.as_reader()
       hooks.update_icbm(self, CS, CC, now_nanos)
+      if getattr(self.CI.CC, "insight_gas_offset", False):
+        insight.update_authority(self.CI.CC, self.CP, self.sm, time.clock_gettime_ns(time.CLOCK_BOOTTIME))
       self.last_actuators_output, can_sends = self.CI.apply(CC, now_nanos)
       stock_slc = getattr(self, 'stock_slc', None)
       if stock_slc is not None:
@@ -2022,6 +2027,8 @@ class Car(VehicleKeepalive):
     finally:
       e.set()
       t.join()
+      if getattr(self.CI.CC, "insight_gas_offset", False) and self.CI.CC.bosch_learning_params is not None:
+        self.CI.CC.bosch_learning_params.flush()
       if self.ioniq6_keepalive is not None:
         self.ioniq6_long_lost = True
         self.ioniq6_keepalive.stop()

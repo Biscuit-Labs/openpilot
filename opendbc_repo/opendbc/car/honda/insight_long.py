@@ -1,4 +1,9 @@
-from opendbc.car import DT_CTRL
+import math
+from collections import deque
+
+from opendbc.car import DT_CTRL, structs
+
+LongCtrlState = structs.CarControl.Actuators.LongControlState
 
 
 class InsightCoastLog:
@@ -34,3 +39,106 @@ class InsightCoastLog:
       msg = "INSIGHT_COAST exit " + " ".join(fields)
     self.coasting = coast
     return msg
+
+
+class InsightGasAlphaLearner:
+  # ACC_CONTROL is sent every other control frame. Require 100 ms of stable
+  # near-coast demand, plus clean control history through the response delay.
+  STABLE_SAMPLES = 6
+  MAX_REQUEST_SPAN = 0.1  # m/s²
+  FORCE_SCALE = 1.0  # m/s²
+  LEARN_SPEED = 1500.
+
+  def __init__(self, delay):
+    samples = delay / (2 * DT_CTRL)
+    self.steps = math.floor(samples)
+    self.fraction = samples - self.steps
+    self.requests = deque(maxlen=max(self.STABLE_SAMPLES, math.ceil(samples) + 1))
+    self.in_band = 0
+    self.last_frame = -3
+
+  def update(self, frame, alpha, request, measured, force, valid, limited, gas_word, at_set_speed):
+    eligible = valid and not limited and gas_word is not None
+    if not eligible or frame != self.last_frame + 2:
+      self.requests.clear()
+      self.in_band = 0
+    if not eligible:
+      return alpha
+
+    self.last_frame = frame
+    self.requests.append(request)
+    self.in_band = self.in_band + 1 if -0.5 < force - alpha < 0.1 else 0
+    if self.in_band < self.STABLE_SAMPLES or len(self.requests) < self.requests.maxlen:
+      return alpha
+
+    recent = list(self.requests)[-self.STABLE_SAMPLES:]
+    lo, hi = min(recent), max(recent)
+    if hi - lo > self.MAX_REQUEST_SPAN or lo <= measured <= hi:
+      return alpha
+
+    # 250 ms falls between sends 12 and 13. Require agreement on direction,
+    # retaining the existing feedback magnitude only for corroborated errors.
+    delayed = self.requests[-1 - self.steps]
+    if self.fraction:
+      delayed += self.fraction * (self.requests[-2 - self.steps] - delayed)
+    error = request - measured
+    if error * (delayed - measured) <= 0. or (at_set_speed and gas_word > 0 and error > 0.):
+      return alpha
+
+    # The multiplier update is proportional to force and acts on force again.
+    # Give the bias less weight where the multiplier has more influence.
+    weight = max(0., 1. - (max(0., force) / self.FORCE_SCALE) ** 2)
+    correction = min(1., max(-1., weight * error)) / self.LEARN_SPEED
+    return float(min(0.4, max(0., alpha + correction)))
+
+
+def insight_set_speed(state, hud_control):
+  # The Insight can report 0 for the PCM cruise speed with openpilot longitudinal active.
+  return state.cruiseState.speed if state.cruiseState.speed > 0.0 else hud_control.setSpeed
+
+
+def insight_gas_word(commands):
+  return next((int.from_bytes(data[:2], "big", signed=True) for addr, data, _ in commands if addr == 0x1DF), None)
+
+
+class InsightLearners:
+  """Learn wind and gas bias from the current send and a continuous history of eligible 50 Hz sends."""
+
+  def __init__(self, delay, wind_learn_speed, wind_bounds):
+    self.delay = delay
+    self.wind_learn_speed = wind_learn_speed
+    self.wind_bounds = wind_bounds
+    self.alpha = InsightGasAlphaLearner(delay)
+    self.last_propulsion_frame = -3
+    self.propulsion_start = 0
+
+  def observe(self, frame, CC, state, commands, *, profile_valid, braking, request, force, gas, limited, drag, params, alpha, wind):
+    gas_word = insight_gas_word(commands)
+    set_speed = insight_set_speed(state, CC.hudControl)
+    valid = (profile_valid and CC.enabled and CC.longActive and CC.actuators.longControlState == LongCtrlState.pid and not braking
+             and state.canValid and not state.standstill and not state.gasPressed and not state.brakePressed
+             and not state.stockAeb and not state.brakeHoldActive and not state.parkingBrake
+             and math.isfinite(state.vEgo) and state.vEgo > 0. and math.isfinite(state.aEgo)
+             and len(CC.orientationNED) == 3 and math.isfinite(CC.orientationNED[1])
+             and math.isfinite(request) and math.isfinite(force) and math.isfinite(set_speed))
+    # Both profiles round the gas word before applying the integer offset.
+    at_ceiling = gas >= params.BOSCH_GAS_LOOKUP_V[-1] - .5
+    alpha = self.alpha.update(frame, alpha, request, state.aEgo, force, valid and state.vEgo >= 3.,
+                              limited or at_ceiling, gas_word, state.vEgo >= set_speed)
+
+    # Alpha can learn from coasting. Wind needs sustained propulsion on the wire,
+    # even when a positive force becomes a nonpositive word after the offset.
+    if not valid or force <= 0. or gas_word is None or gas_word <= 0:
+      return alpha, wind
+    if frame != self.last_propulsion_frame + 2:
+      self.propulsion_start = frame
+    self.last_propulsion_frame = frame
+    if state.vEgo >= set_speed - 2. or (frame - self.propulsion_start) * DT_CTRL < self.delay:
+      return alpha, wind
+    error = request - state.aEgo
+    if error == 0. or (error > 0. and (force >= params.BOSCH_ACCEL_MAX or at_ceiling)):
+      return alpha, wind
+    step = 1. + drag / self.wind_learn_speed
+    wind *= step if error > 0. else 1. / step
+    lo, hi = self.wind_bounds
+    return alpha, min(hi, max(lo, wind))

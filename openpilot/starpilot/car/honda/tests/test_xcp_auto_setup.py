@@ -484,9 +484,7 @@ def test_toggles_visible_but_locked_until_unlocked(tmp_path, monkeypatch):
 
   files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
   rows = feature.toggle_rows()
-  assist_row, anchor_row = rows
-  assert assist_row.value == "On" and assist_row.default_value == "On" and assist_row.choices == ("Off", "On")  # default on once unlocked
-  assert anchor_row.value == "Off" and anchor_row.default_value == "Off" and anchor_row.choices == ("Off", "On")  # Anchor-Only stays opt-in
+  assert all(r.value == "On" and r.default_value == "On" and r.choices == ("Off", "On") for r in rows)  # both default on once unlocked
   assert files.LOCK_KEY in [r.key for r in feature.rows()]
 
 

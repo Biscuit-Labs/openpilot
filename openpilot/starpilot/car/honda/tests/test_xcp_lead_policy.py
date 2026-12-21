@@ -1863,7 +1863,7 @@ def test_anchor_only_toggle_arm_and_candidates(monkeypatch, tmp_path):
       return str(self.root / key)
 
   params = _FakeParams(tmp_path)
-  assert anchor_only_enabled(params) is False
+  assert anchor_only_enabled(params) is True  # default on: no saved file
   (tmp_path / ANCHOR_ONLY_KEY).write_bytes(b"1")
   assert anchor_only_enabled(params) is True
   (tmp_path / ANCHOR_ONLY_KEY).write_bytes(b"0")

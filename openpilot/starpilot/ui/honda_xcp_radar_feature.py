@@ -39,7 +39,7 @@ class HondaXcpRadarFeature:
   def _toggle_rows(self, binding):
     return (
       self._row(KEY, LABEL, REASON, binding),
-      self._row(ANCHOR_ONLY_KEY, ANCHOR_ONLY_LABEL, ANCHOR_ONLY_REASON, binding, default_on=False),
+      self._row(ANCHOR_ONLY_KEY, ANCHOR_ONLY_LABEL, ANCHOR_ONLY_REASON, binding),
     )
 
   def _setup_status(self, result=None):

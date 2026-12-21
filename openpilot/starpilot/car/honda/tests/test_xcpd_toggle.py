@@ -70,8 +70,10 @@ def test_rows_and_apply(tmp_path):
   assert params.get_bool(KEY) is True
   assert feature.apply(request("Off", expected=b"1"))
   assert params.get_bool(KEY) is False
+  assert anchor_only_enabled(params) is True  # default on: nothing saved yet
+  assert feature.apply(request("Off", key=ANCHOR_ONLY_KEY))
   assert anchor_only_enabled(params) is False
-  assert feature.apply(request("On", key=ANCHOR_ONLY_KEY))
+  assert feature.apply(request("On", key=ANCHOR_ONLY_KEY, expected=b"0"))
   assert anchor_only_enabled(params) is True
   assert feature.apply(request("Off", key=ANCHOR_ONLY_KEY, expected=b"1"))
   assert anchor_only_enabled(params) is False

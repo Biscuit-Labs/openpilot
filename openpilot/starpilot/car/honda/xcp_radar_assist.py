@@ -86,7 +86,8 @@ def lead_policy_enabled(params, cp=None) -> bool:
 
 
 # Anchor-only lead selection (radar.py XCP_ANCHOR_ONLY): Beta, on top of XCP Radar Assist (the lead policy follows that toggle).
-# Read file-level (read_saved) so the key needs no native rebuild. Missing or unreadable = off. radard reads it once at start-up.
+# Read file-level (read_saved). Default ON (no saved file = on, exact b"1" = on, anything else or unreadable = off), like XCP Radar
+# Assist; it only acts when XCP Radar Assist is on, which needs the XCP unlock. radard reads it once at start-up.
 ANCHOR_ONLY_KEY = "HondaXcpAnchorOnly"
 ANCHOR_ONLY_LABEL = "XCP Anchor-Only Mode (Beta)"
 ANCHOR_ONLY_REASON = (
@@ -96,11 +97,11 @@ ANCHOR_ONLY_REASON = (
 
 
 def anchor_only_enabled(params) -> bool:
-  """True only when the saved anchor-only setting is exactly b'1'."""
+  """Default on: true when no setting is saved or it is exactly b'1'; anything else, or an unreadable file, is off."""
   if params is None:
     return False
   try:
     raw, readable = read_saved(params, ANCHOR_ONLY_KEY, 8)
   except (OSError, TypeError, ValueError, AttributeError):
     return False
-  return bool(readable and raw == b"1")
+  return bool(readable and raw in (None, b"1"))

@@ -54,7 +54,7 @@ def test_rows_and_apply(tmp_path):
   assert setup_row.label == "Set up XCP automatically"
   assert lock_row.label == "Lock XCP (back to stock)"
   assert anchor_row.key == ANCHOR_ONLY_KEY and anchor_row.label == ANCHOR_ONLY_LABEL
-  assert anchor_row.value == "Off" and anchor_row.default_value == "Off" and anchor_row.choices == ("Off", "On") and anchor_row.available
+  assert anchor_row.value == "On" and anchor_row.default_value == "On" and anchor_row.choices == ("Off", "On") and anchor_row.available
   assert row.key == KEY and row.label == LABEL and row.value == "On" and row.default_value == "On"
   assert row.choices == ("Off", "On") and row.available
 
@@ -111,14 +111,14 @@ def test_galaxy_integration(tmp_path):
     for page_name in ("vehicle", "profiles"):
       page = gateway.page(page_name, "sess", b"gen")
       arow = next(r for r in page["rows"] if r["label"] == ANCHOR_ONLY_LABEL)
-      assert arow["value"] == "Off" and arow["choices"] == ["Off", "On"] and arow["available"] is True
+      assert arow["value"] == "On" and arow["choices"] == ["Off", "On"] and arow["available"] is True  # Anchor-Only defaults on too
     page = gateway.page("vehicle", "sess", b"gen")
     aidx = next(i for i, r in enumerate(page["rows"]) if r["label"] == ANCHOR_ONLY_LABEL)
     aintent = gateway.preview(page["view"], aidx, 1, "sess", b"gen")
-    assert aintent["proposed"] == "On"
+    assert aintent["proposed"] == "Off"
     assert "Applies on the next drive" in aintent["question"]
     assert gateway.confirm(aintent["intent"], "sess", b"gen")
-    assert anchor_only_enabled(params) is True
+    assert anchor_only_enabled(params) is False
   finally:
     gateway.close()
   non_galaxy = _owner(params, cp, galaxy=False)

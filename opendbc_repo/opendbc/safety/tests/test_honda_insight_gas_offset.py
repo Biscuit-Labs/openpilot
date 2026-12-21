@@ -3,6 +3,7 @@ import unittest
 from functools import reduce
 from operator import xor
 from pathlib import Path
+from typing import Protocol, cast
 
 from opendbc.can import CANPacker
 from opendbc.car.honda.hondacan import honda_checksum
@@ -15,9 +16,25 @@ PROFILES = ((514, 0), (2594, 32), (12802, 0), (14882, 32))
 MARKER = b"honda-insight-acc-offset/atm-v2:01df-128"
 
 
+class _InsightSafety(Protocol):
+  """CFFI functions used by the Insight tests in both debug and release builds."""
+  def set_alternative_experience(self, mode: int, /) -> None: ...
+  def set_safety_hooks(self, mode: int, param: int, /) -> int: ...
+  def get_current_safety_param(self, /) -> int: ...
+  def init_tests(self, /) -> None: ...
+  def set_timer(self, t: int, /) -> None: ...
+  def set_aol_test_heartbeat(self, engaged: bool, /) -> None: ...
+  def aol_set_host_request(self, axis_mask: int, /) -> None: ...
+  def aol_get_permission_mask(self, /) -> int: ...
+  def safety_rx_hook(self, packet: libsafety_py.CANPacket, /) -> bool: ...
+  def safety_tx_hook(self, packet: libsafety_py.CANPacket, /) -> bool: ...
+  def safety_tick(self, /) -> None: ...
+  def get_relay_malfunction(self, /) -> bool: ...
+
+
 class TestHondaInsightGasOffset(unittest.TestCase):
   def setUp(self):
-    self.safety = libsafety_py.libsafety
+    self.safety = cast(_InsightSafety, libsafety_py.libsafety)
     self.packer = CANPacker("honda_insight_ex_2019_can_generated")
 
   def tearDown(self):
@@ -66,7 +83,7 @@ class TestHondaInsightGasOffset(unittest.TestCase):
     if accepted:
       self.assertEqual(reduce(xor, bytes(buf)), 0)
       self.assertEqual(self.sent[-1] >> 4, raw[-1] >> 4)
-      self.assertEqual(self.sent[-1] & 15, honda_checksum(addr, None, self.sent))
+      self.assertEqual(self.sent[-1] & 15, honda_checksum(addr, None, bytearray(self.sent)))
     return accepted
 
   def test_packed_coast_across_motion_freshness_and_override(self):
@@ -234,7 +251,7 @@ class TestHondaInsightGasOffset(unittest.TestCase):
   def test_release_build_does_not_advertise_or_enable_signed_gas(self):
     path = libsafety_py._build_libsafety(release=True)
     self.assertNotIn(MARKER, Path(path).read_bytes())
-    self.safety = libsafety_py.ffi.dlopen(path)
+    self.safety = cast(_InsightSafety, libsafety_py.ffi.dlopen(path))
     for param, experience in PROFILES:
       self.configure(param, experience)
       self.assertNotEqual(self.safety.get_current_safety_param(), param)

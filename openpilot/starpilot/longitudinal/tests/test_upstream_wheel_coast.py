@@ -242,7 +242,6 @@ class TestPlannerdWheelWiring(unittest.TestCase):
          patch.object(plannerd, 'LongitudinalPlanner', side_effect=planner), \
          patch.object(plannerd, 'LaneDepartureWarning', return_value=SimpleNamespace(update=lambda *a: None, left=False, right=False)), \
          patch.object(plannerd, 'slc_transport_capable', return_value=False), \
-         patch.object(plannerd, 'feature_enabled', return_value=False), \
          patch.object(plannerd.force_stop_port, 'create', return_value=None), \
          patch.object(plannerd, 'TakeoffPreferences', return_value=None), \
          patch.object(plannerd.wheel_coast_port, 'create', return_value=wheel), \

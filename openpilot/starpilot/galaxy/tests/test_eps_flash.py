@@ -60,6 +60,23 @@ def test_upload_lists_valid_image_matching_the_car(flasher):
   assert image["id"] == result["id"] and image["flashable"] and image["matches"] and image["problem"] is None
 
 
+def test_images_from_every_folder_labeled_by_folder(tmp_path, monkeypatch):
+  tools, saved = tmp_path / "eps_tools", tmp_path / "saved"
+  (tools / "rwd").mkdir(parents=True)
+  data = rwd_image()
+  (tools / "rwd" / "copied.rwd").write_bytes(data)
+  (tools / "loose.RWD").write_bytes(data)
+  context = SimpleNamespace(sample=lambda: SimpleNamespace(cp=car(), cp_raw=b"cp", parked=True), close=lambda: None)
+  owner = EpsFlash(context, upload_dir=saved)
+  cli = owner.cli()
+  monkeypatch.setattr(cli, "RWD_DIR", str(tools / "rwd"))
+  monkeypatch.setattr(cli, "HERE", str(tools))
+  monkeypatch.setattr(cli, "SAVED_DIR", str(saved))
+  upload(owner, "uploaded.rwd", data)
+  assert {Path(p).name for p in cli.find_images()} == {"copied.rwd", "loose.RWD", "uploaded.rwd"}  # flash.py sees uploads too
+  assert {i["name"]: i["source"] for i in owner.page()["images"]} == {"copied.rwd": "rwd", "loose.RWD": "eps_tools", "uploaded.rwd": "saved"}
+
+
 @pytest.mark.parametrize("name", ["../x.rwd", ".hidden.rwd", "x.bin", "a/b.rwd", "", "x" * 130 + ".rwd", "naïve.rwd"])
 def test_upload_rejects_unsafe_names(flasher, name):
   owner, _, tmp_path = flasher

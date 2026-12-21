@@ -18,6 +18,7 @@ from openpilot.common.swaglog import cloudlog
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.honda.bosch_longitudinal import corrected_orientation, wheel_speed_grade_for
 from opendbc.car.honda.steer_ratio import vgr_physical_to_linear
+from opendbc.car.honda.values import CAR as HONDA_CAR
 from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
 from opendbc.car.toyota import radar_filter
 from opendbc.car.toyota.values import CAR as TOYOTA_CAR, ToyotaFlags
@@ -265,7 +266,8 @@ class Controls:
       self.crosstrek_grade = CrosstrekGrade(DT_CTRL)
     self.calibrated_pose: Pose | None = None
     # Learns the slow accelerometer pitch bias against the GNSS altitude slope; applied only to CC.orientationNED
-    self.pitch_offset_learner = PitchOffsetLearner(load_pitch_offset(self.params))
+    self.pitch_offset_learner = PitchOffsetLearner(load_pitch_offset(self.params),
+                                                   wheel_travel=self.CP.carFingerprint == HONDA_CAR.HONDA_INSIGHT)
     self.pitch_offset_last_save = time.monotonic()
     self.pitch_offset_last_saved = self.pitch_offset_learner.offset
     # Accord + Bosch-A harness with Coast Before Braking on: the pitch sent to the car controller has the pose filter's
@@ -383,7 +385,10 @@ class Controls:
   def update_pitch_offset(self):
     # external receiver (10 Hz) when it is alive, otherwise the internal one (1 Hz); never both
     gps_service = 'gpsLocationExternal' if self.sm.alive['gpsLocationExternal'] else 'gpsLocation'
-    if self.calibrated_pose is not None and self.sm.updated[gps_service]:
+    if self.pitch_offset_learner.wheel_travel:
+      pitch = float(self.calibrated_pose.orientation.xyz[1]) if self.calibrated_pose is not None else None
+      self.pitch_offset_learner.update_from_motion(self.sm, gps_service, pitch, self.pose_calibrator.calib_valid)
+    elif self.calibrated_pose is not None and self.sm.updated[gps_service]:
       gps = self.sm[gps_service]
       self.pitch_offset_learner.update(self.sm.logMonoTime[gps_service] * 1e-9, float(self.calibrated_pose.orientation.xyz[1]),
                                        float(self.sm['carState'].vEgo), bool(self.sm.valid[gps_service] and gps.hasFix),
@@ -708,6 +713,9 @@ class Controls:
     from opendbc.car.tesla.preap.pedal_profile import accel_limits as preap_pedal_limits
 
     pid_accel_limits = preap_pedal_limits(self.CP, CS.vEgo, getattr(self.sm['selfdriveState'].personality, 'raw', 1), pid_accel_limits)
+    # The 50 Hz Insight sender can sample the first renewed stop while the previous state still says PID.
+    launch_to_stop = (self.CP.carFingerprint == HONDA_CAR.HONDA_INSIGHT and self.CP.openpilotLongitudinalControl and
+                      CC.longActive and long_plan.shouldStop and self.LoC.last_output_accel > 0.)
     longitudinal_output = self.LoC.update(
       CC.longActive or software_cruise_active or tesla_pedal_long, CS, long_plan.aTarget, long_plan.shouldStop, pid_accel_limits,
       context=longitudinal_context, freeze_integrator=tesla_pedal_long
@@ -717,8 +725,8 @@ class Controls:
         longitudinal_output, CS, long_plan, CC.longActive, pause_now_ns,
       )
     actuators.accel = final_output(longitudinal_output)
-    if self.longitudinal_inputs.publish_state or publish_takeoff_state:
-      # Publish the selected launch state to the vehicle controller in this same frame.
+    if self.longitudinal_inputs.publish_state or publish_takeoff_state or launch_to_stop:
+      # Send the selected launch or renewed stop state to the vehicle controller this frame.
       actuators.longControlState = self.LoC.long_control_state
 
     if cycle_timing is not None:

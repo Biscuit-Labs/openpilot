@@ -591,6 +591,7 @@ class BoschLongitudinal:
     if self.coast_enabled:
       self._update_coast_learner(CC, CS, gas_pedal_force)
     self.bosch_last_gas = self.gas
+    assert self.gas_alpha_store is not None
     self.gas_alpha_store.maybe_save(self.gas_alpha)
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 
@@ -621,6 +622,7 @@ class BoschLongitudinal:
     return self.accel, self.gas, force, self.bosch_braking
 
   def reset_insight_propulsion(self):
+    assert self.insight_learners is not None
     self.bosch_last_gas = 0.
     self.insight_learners.last_propulsion_frame = -3
     self.insight_learners.last_factor_frame = -3
@@ -717,6 +719,7 @@ class BoschLongitudinal:
         self.gas_response.reset()
       self._prev_gas_positive = bool(CC.longActive and not self.bosch_braking and not self.coast_withhold and
                                      gas_pedal_force > min_gas and self.gas > 0.0)
+    assert self.gas_alpha_store is not None
     self.gas_alpha_store.maybe_save(self.gas_alpha)
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 

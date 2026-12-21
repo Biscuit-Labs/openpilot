@@ -299,6 +299,7 @@ class CarController(CarControllerBase):
                         and not CS.out.gasPressed and not CS.out.brakePressed and not CS.out.stockAeb
                         and not CS.out.brakeHoldActive and not CS.out.parkingBrake)
       if not insight_active and self.frame % 2:
+        assert self.bosch_longitudinal is not None
         self.bosch_longitudinal.reset_insight_propulsion()
 
     if CC.longActive:
@@ -487,6 +488,7 @@ class CarController(CarControllerBase):
           self.stopping_counter = self.stopping_counter + 1 if stopping else 0
           bl = self.bosch_longitudinal
           if self.insight_gas_offset and not insight_active:
+            assert bl is not None
             bl.reset_insight_propulsion()
             self.gas = self.accel = 0.
           if not self.insight_gas_offset or insight_ready:
@@ -500,6 +502,7 @@ class CarController(CarControllerBase):
               gas_bridge=bool(bl is not None and bl.gas_bridge_active), insight_gas_offset=use_offset)
             can_sends.extend(commands)
             if self.insight_coast_log is not None:
+              assert bl is not None
               # The offset can turn positive pedal demand into a nonpositive wire word.
               gas_word = insight_gas_word(commands) if self.insight_gas_offset else self.gas
               pitch = bl.hill_pitch if self.insight_gas_offset else bl.pitch
@@ -510,6 +513,7 @@ class CarController(CarControllerBase):
               if coast_msg is not None:
                 carlog.info(coast_msg)
             if self.insight_gas_offset:
+              assert bl is not None
               bl.observe_insight_commands(self.frame, CC, state, commands, use_offset)
         else:
           brake_fraction = np.clip(self.brake_last - wind_brake, 0.0, 1.0)

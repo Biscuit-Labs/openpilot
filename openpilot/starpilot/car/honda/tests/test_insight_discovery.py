@@ -38,7 +38,7 @@ def test_insight_cache_is_reused_and_firmware_rematched(monkeypatch, tmp_path, c
 
   monkeypatch.setattr(car_helpers, "get_vin", lambda *a, **kw: pytest.fail("unnecessary firmware scan"))
   monkeypatch.setattr(car_helpers, "can_fingerprint", lambda *a, **kw: (None, fp))
-  ci = car_helpers.get_car(lambda **kw: [], lambda msgs: None, lambda enabled: None, True, False, cached,
+  ci = car_helpers.get_car(lambda wait_for_one=False: [], lambda msgs: None, lambda enabled: None, True, False, cached,
                            pre_create_hook=prepare, forced_candidate=CAR.HONDA_INSIGHT)
   assert ci.CP.carVin == cached.carVin
   assert insight_gas_offset_enabled(ci.CP) == (live_support and match == "exact")

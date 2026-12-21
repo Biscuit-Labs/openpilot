@@ -68,6 +68,7 @@ class InsightGasAlphaLearner:
     self.last_frame = frame
     self.requests.append(request)
     self.in_band = self.in_band + 1 if -0.5 < force - alpha < 0.1 else 0
+    assert self.requests.maxlen is not None
     if self.in_band < self.STABLE_SAMPLES or len(self.requests) < self.requests.maxlen:
       return alpha
 

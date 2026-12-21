@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from opendbc.car import gen_empty_fingerprint, structs
+from opendbc.car.honda.carcontroller import CarController
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR
 from openpilot.cereal import log
@@ -106,6 +107,7 @@ def test_card_adopts_latest_panda_before_publishing_car_state(card, monkeypatch)
     saved.put_bool("OpenpilotEnabledToggle", True, block=True)
     saved.put_bool("AlphaLongitudinalEnabled", True, block=True)
     runtime = module.Car(CI=card.CI, RI=card.CI.RadarInterface(card.CP))
+    assert isinstance(runtime.CI.CC, CarController)
     assert runtime.CI.CC.insight_gas_offset
 
     def receive(timeout):

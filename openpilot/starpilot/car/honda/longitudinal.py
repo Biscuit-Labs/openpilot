@@ -31,7 +31,7 @@ class InsightLearningParams:
 
     def read(key, default, lo, hi):
       value = profile.get(key)
-      return float(value) if type(value) in (float, int) and lo <= value <= hi else default
+      return float(value) if value is not None and type(value) in (float, int) and lo <= value <= hi else default
 
     owner.set_factors(read("HondaGasFactorParams", 1., .01, 3.), read("HondaWindFactorParams", 1., .1, 5.))
     owner.gas_alpha = read("HondaGasAlphaParams", 0., 0., .4)

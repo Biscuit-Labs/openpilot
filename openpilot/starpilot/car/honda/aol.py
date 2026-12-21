@@ -70,7 +70,7 @@ def insight_signed_word(model: int, param: int) -> bool:
 
 def native_profile_supported(model: int, param: int, *, cp=None) -> bool:
   if insight_signed_word(model, param):
-    return insight_gas_offset_enabled(cp) and cp.safetyConfigs[0].safetyParam == param
+    return cp is not None and insight_gas_offset_enabled(cp) and cp.safetyConfigs[0].safetyParam == param
 
   # a Bosch angle car adds the angle bit and its profile (bits 15:13, and bit 8 with the angle bit: angle_param_mask) to
   # the word, as Nidec adds the angle bit; panda

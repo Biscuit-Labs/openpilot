@@ -6,6 +6,8 @@ import pytest
 from opendbc.can import CANPacker, CANParser
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.honda import hondacan
+from opendbc.car.honda.carcontroller import CarController
+from opendbc.car.honda.carstate import CarState
 from opendbc.car.honda.insight_long import insight_gas_word
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.meps.angle_mode import apply_angle_mode
@@ -48,6 +50,7 @@ def test_startup_retains_angle_and_aol(angle, marked):
   assert not aol.native_profile_supported(20, 2594 | 0x3100)
   assert stopping_decel_rate(cp) == 1. and cp.longitudinalActuatorDelay == .25
   ci = CarInterface(cp)
+  assert isinstance(ci.CC, CarController)
   assert ci.CC.insight_gas_offset and ci.CC.params.BOSCH_GAS_LOOKUP_BP == [0., 2.]
 
 
@@ -84,8 +87,10 @@ def test_selection_needs_independent_identification(monkeypatch, exact, discover
     return cp
 
   monkeypatch.setattr(car_helpers, "fingerprint", discover)
-  ci = car_helpers.get_car(None, None, None, True, False, forced_candidate=INSIGHT, pre_create_hook=prepare)
+  ci = car_helpers.get_car(lambda wait_for_one=False: [], lambda msgs: None, lambda enabled: None, True, False,
+                           forced_candidate=INSIGHT, pre_create_hook=prepare)
   assert ci.CP.carFingerprint == INSIGHT
+  assert isinstance(ci.CC, CarController)
   assert ci.CC.insight_gas_offset == selected
 
 
@@ -126,7 +131,7 @@ def motion_source(ci):
   def measure(speed):
     nonlocal tick
     tick += 1
-    signals = {
+    signals: dict[str, dict[str, float]] = {
       "ENGINE_DATA": {"XMISSION_SPEED": speed},
       "WHEEL_SPEEDS": {f"WHEEL_SPEED_{w}": 18 for w in ("FL", "FR", "RL", "RR")},
     }
@@ -143,6 +148,8 @@ def test_before_match_motion_override_and_replacement():
   cp = params()
   assert insight.prepare(cp, {}, lambda: True)
   ci = CarInterface(cp)
+  assert isinstance(ci.CS, CarState) and isinstance(ci.CC, CarController)
+  assert ci.CC.bosch_longitudinal is not None
   measure = motion_source(ci)
   assert not measure(18.).standstill
   cc = structs.CarControl(enabled=True, longActive=True, orientationNED=[0., 0., 0.])
@@ -209,10 +216,11 @@ def test_signed_profile_isolated_and_restored():
     def start():
       ci = CarInterface(cp)
       configure_controller(ci, saved)
+      assert isinstance(ci.CC, CarController)
+      assert isinstance(ci.CC.bosch_learning_params, InsightLearningParams)
       return ci.CC.bosch_learning_params
 
     learning = start()
-    assert isinstance(learning, InsightLearningParams)
     assert learning.saved == {"HondaGasFactorParams": 1., "HondaWindFactorParams": 1., "HondaGasAlphaParams": 0.}
     learning.owner.set_factors(1.3, .7)
     learning.owner.gas_alpha = .2
@@ -244,7 +252,10 @@ def test_periodic_write_cannot_overwrite_shutdown():
 
   cp = params()
   assert insight.prepare(cp, {}, lambda: True)
-  owner = CarInterface(cp).CC.bosch_longitudinal
+  controller = CarInterface(cp).CC
+  assert isinstance(controller, CarController)
+  owner = controller.bosch_longitudinal
+  assert owner is not None
   learning = InsightLearningParams(SimpleNamespace(get=lambda key: None, put=put), owner)
   owner.gas_alpha = .1
   learning.persist(6000)
@@ -297,6 +308,7 @@ def test_card_selects_before_controller_construction(monkeypatch, tmp_path, supp
                        ("IsReleaseBranch", False)):
       saved.put_bool(key, value, block=True)
     car = card.Car()
+    assert isinstance(car.CI.CC, CarController)
     assert car.CI.CC.insight_gas_offset == selected
     assert car.CP.openpilotLongitudinalControl == alpha
     assert car.aol_qualified
@@ -311,6 +323,7 @@ def test_positive_bias_cannot_command_gas_on_a_stop():
   assert insight.prepare(cp, {}, lambda: True)
   ci = CarInterface(cp)
   ci.update([])
+  assert isinstance(ci.CC, CarController) and ci.CC.bosch_longitudinal is not None
   ci.CC.insight_panda_ready = ci.CC.insight_panda_authority = True
   ci.CC.bosch_longitudinal.gas_alpha = .2
   ci.CS.out = structs.CarState(canValid=True, standstill=True)
@@ -328,8 +341,10 @@ def test_reengagement_starts_with_fresh_ramp_and_learning_window(override):
   assert insight.prepare(cp, {}, lambda: True)
   ci = CarInterface(cp)
   motion_source(ci)(18.)
+  assert isinstance(ci.CC, CarController)
   ci.CC.insight_panda_ready = ci.CC.insight_panda_authority = True
   owner = ci.CC.bosch_longitudinal
+  assert owner is not None
   cc = structs.CarControl(enabled=True, longActive=True, orientationNED=[0., 0., 0.])
   cc.actuators.longControlState = "pid"
   cc.actuators.accel = .8
@@ -380,6 +395,7 @@ def test_controller_coast_survives_last_moment_panda_rx():
   assert insight.prepare(cp, {}, lambda: True)
   ci = CarInterface(cp)
   motion_source(ci)(18.)
+  assert isinstance(ci.CC, CarController)
   ci.CC.insight_panda_ready = ci.CC.insight_panda_authority = True
   cc = structs.CarControl(enabled=True, longActive=True, orientationNED=[0., 0., 0.])
   cc.actuators.longControlState = "pid"

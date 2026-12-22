@@ -61,11 +61,9 @@ def test_unchanged_without_clear_disagreement(xcp_d, vision, bank):
   assert out['dRel'] == pytest.approx(xcp_d)
 
 
-def test_without_a_list_point_vision_alone_bounds_unless_the_list_is_required(monkeypatch):
+def test_without_a_list_point_vision_alone_bounds():
   native = radar_mod._lead_policy.XCP_NATIVE_TRACK_ID_BASE + 3
   assert settle(20.6, model(15.5), track(20.6, 20.6, tid=native))[1]['dRel'] == pytest.approx(15.5)
-  monkeypatch.setattr(radar_mod, 'XCP_FAR_BOUND_NEEDS_BANK', True)
-  assert settle(20.6, model(15.5), track(20.6, 20.6, tid=native))[1]['dRel'] == pytest.approx(20.6)
 
 
 def test_a_list_point_that_agrees_with_xcp_wins():

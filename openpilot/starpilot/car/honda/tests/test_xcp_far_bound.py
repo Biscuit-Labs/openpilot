@@ -4,17 +4,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from openpilot.common.realtime import DT_MDL
+from openpilot.selfdrive.controls.radard import KalmanParams
 import openpilot.starpilot.car.honda.radar as radar_mod
 from openpilot.starpilot.car.honda.radar import RADAR_TO_CAMERA, XCP_RANGE_BLEND_FRAMES, Track, XcpRangeAuthority
 
 V_EGO = 8.0
 NO_LEAD = {'present': False}
-
-
-class KalmanParams:
-  A = [[1.0, 0.05], [0.0, 1.0]]
-  C = [1.0, 0.0]
-  K = [[0.1988689], [0.28555364]]
+KALMAN_PARAMS = KalmanParams(DT_MDL)
 
 
 def lead(d, tid=7, y=0.1):
@@ -28,7 +25,7 @@ def model(d, prob=1.0, y=0.1):
 
 
 def track(xcp_d, bank_d, *, tid=7, hold=False):
-  t = Track(tid, V_EGO - 3.0, KalmanParams)
+  t = Track(tid, V_EGO - 3.0, KALMAN_PARAMS)
   t.update(xcp_d, 0.1, -3.0, V_EGO - 3.0, True, True, hist_d_rel=bank_d)
   t.xcp_active = not hold
   t.xcp_hold_age = 0.05 if hold else -1.0

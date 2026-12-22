@@ -8,7 +8,7 @@ VEHICLE_BOOL_KEYS = frozenset((MUTE_CLUSTER_TAKEOVER, "KonaRadarTesting", "Alpha
                               "TeslaCoopSteering", "TeslaAOLDisengageOnBrake", "TeslaSpeedSync", "TeslaParkOffroad",
                               "RemoteStartBootsComma", "HKGRemoteStartBootsComma", "IgnoreIgnitionLine", "TeslaWakeOnCAN",
                               "HondaBcanTurnSignals", "HondaAngleUndersteerCorrection", "HondaBoschLaunchTune", "HondaBoschCoast",
-                              "HondaClearDashFaults"))
+                              "HondaCoastToSetSpeed", "HondaClearDashFaults"))
 
 
 def confirmation_question(request):
@@ -85,4 +85,7 @@ def confirmation_question(request):
   if request.key == "HondaBoschCoast":
     return (f"{verb} coasting before braking after the next startup? The car coasts with the gas off before it uses the brakes, " +
             "with a buffer so it does not flip between gas and coasting. Experimental: tested only in replay.")
+  if request.key == "HondaCoastToSetSpeed":
+    return (f"{verb} coasting to the set speed after the next startup? When you lower the set speed and there is no car close " +
+            "ahead, the car coasts down to the new speed instead of braking.")
   raise ValueError("Unsupported vehicle preference")

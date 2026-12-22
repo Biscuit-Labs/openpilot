@@ -67,6 +67,7 @@
   "HondaBoschCoast",
   "HondaBoschLaunchTune",
   "HondaClearDashFaults",
+  "HondaCoastToSetSpeed",
   "HondaEpsAngleRateLimit",
   "HondaEpsOverrideFollow",
   "HondaMepsAngleMode",

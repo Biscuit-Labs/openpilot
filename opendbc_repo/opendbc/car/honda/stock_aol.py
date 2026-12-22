@@ -1,7 +1,7 @@
 from opendbc.car import structs
 from opendbc.car.honda.cluster_profile import ALT_BRAKE_CLUSTER_WORD, CLUSTER_WORD, cluster_supported, cluster_word
 from opendbc.car.honda.meps.angle_profiles import angle_param_mask, angle_profile, safety_param_bits
-from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags
+from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, insight_gas_offset_enabled
 
 CLASSIC_BOSCH = frozenset((CAR.HONDA_NBOX_2G, CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_BOSCH,
   CAR.HONDA_CIVIC_BOSCH_DIESEL, CAR.HONDA_CRV_5G, CAR.HONDA_CRV_HYBRID, CAR.ACURA_RDX_3G,
@@ -32,7 +32,8 @@ CANFD_STOCK = frozenset((CAR.HONDA_CRV_6G, CAR.HONDA_PILOT_4G,
   CAR.HONDA_PASSPORT_4G, CAR.ACURA_MDX_4G_MMR, CAR.ACURA_TLX_2G_MMR))
 ALT_RADAR_STOCK = frozenset((CAR.ACURA_RDX_3G_MMR, CAR.HONDA_ODYSSEY_5G_MMR,
   CAR.ACURA_TLX_2G, CAR.ACURA_MDX_4G))
-BOSCH_WORDS = frozenset((CLUSTER_WORD, ALT_BRAKE_CLUSTER_WORD, 0, 1, 8, 9, 10, 11, 16, 17, 80, 81, 512, 513, 1058, 1059, 1062, 1063, 1570, 1571, 2082, 2083, 2211))
+BOSCH_WORDS = frozenset((CLUSTER_WORD, ALT_BRAKE_CLUSTER_WORD, 0, 1, 8, 9, 10, 11, 16, 17, 80, 81, 512, 513,
+                         1058, 1059, 1062, 1063, 1570, 1571, 2082, 2083, 2211))
 NIDEC_WORDS = frozenset((0, 4, 260, 544, 548, 804))
 NIDEC_ANGLE_BIT = int(HondaSafetyFlags.ANGLE)
 # Bosch angle mode is always a profile (angle_profiles.py): the angle bit plus the profile (bits 15:13, and bit 8 with the
@@ -57,6 +58,7 @@ _DETECTED |= int(HondaFlags.HYBRID_ALT_BRAKEHOLD | HondaFlags.EPS_ANGLE_LOOP_FW 
 _DETECTED |= int(HondaFlags.MEPS_ANGLE_MODE)
 _ALLOWED_FLAGS = {str(car): int(car.config.flags) | _DETECTED
                   for car in CLASSIC_BOSCH | NIDEC | RADARLESS | CANFD_STOCK | ALT_RADAR_STOCK | {CAR.HONDA_ACCORD_11G}}
+_ALLOWED_FLAGS[str(CAR.HONDA_INSIGHT)] |= int(HondaFlags.INSIGHT_GAS_OFFSET)
 _BOSCH, _BOSCH_RADARLESS, _BOSCH_ALT_BRAKE = int(HondaFlags.BOSCH), int(HondaFlags.BOSCH_RADARLESS), int(HondaFlags.BOSCH_ALT_BRAKE)
 _NIDEC, _NIDEC_ALT_SCM_MESSAGES = int(HondaFlags.NIDEC), int(HondaFlags.NIDEC_ALT_SCM_MESSAGES)
 _UNSUPPORTED = int(HondaFlags.BOSCH_ALT_RADAR)
@@ -145,6 +147,10 @@ def qualified(cp, *, marked_only=False):
             (safety.safetyParam & angle_param_mask(safety.safetyParam)) == angle_bits)
   if fingerprint in CLASSIC_BOSCH and flags & _BOSCH and not flags & _BOSCH_RADARLESS:
     expected = int(bool(flags & _BOSCH_ALT_BRAKE))
+    if flags & int(HondaFlags.INSIGHT_GAS_OFFSET):
+      if not insight_gas_offset_enabled(cp):
+        return False
+      expected |= int(HondaSafetyFlags.INSIGHT_GAS_OFFSET)
     if cp.openpilotLongitudinalControl:
       expected |= int(HondaSafetyFlags.BOSCH_LONG)
       if fingerprint == CAR.ACURA_RDX_3G:

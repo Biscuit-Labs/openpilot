@@ -183,8 +183,9 @@ def configure_controller(CI, params):
     controller.interceptor_learning_params = BoschLearningParams(params, controller.nidec_interceptor)
 
   if controller is not None and cp.brand == "honda" and getattr(controller, "bosch_longitudinal", None) is not None:
-    from openpilot.starpilot.car.honda.longitudinal import BoschCoastPreference, BoschLaunchTunePreference, BoschLearningParams
-    controller.bosch_learning_params = BoschLearningParams(params, controller.bosch_longitudinal)
+    from openpilot.starpilot.car.honda.longitudinal import BoschCoastPreference, BoschLaunchTunePreference, BoschLearningParams, InsightLearningParams
+    learner_store = InsightLearningParams if getattr(controller, "insight_gas_offset", False) else BoschLearningParams
+    controller.bosch_learning_params = learner_store(params, controller.bosch_longitudinal)
     # one settings source for the launch-tune toggle (opendbc/car/honda/bosch_longitudinal.py); read once, next start applies
     controller.bosch_launch_tune = BoschLaunchTunePreference(params, controller.bosch_longitudinal)
     controller.bosch_coast = BoschCoastPreference(params, controller.bosch_longitudinal)

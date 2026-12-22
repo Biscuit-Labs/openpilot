@@ -199,6 +199,8 @@ DESCRIPTIONS = {
                       "gas and coasting. Honda Bosch only; on by default. Experimental: tested only in replay."),
   'HondaCoastToSetSpeed': 'When you lower the set speed and there is no car close ahead, the car coasts down to the new speed ' +
                           'instead of braking.',
+  'HondaLeadCoast': 'When the car ahead is far enough that lifting off is enough, the car coasts instead of braking, and ' +
+                    'brakes normally as soon as more is needed.',
   'HondaAngleLookaheadMs': ('Honda angle mode only: how far ahead (ms) the driving model\'s steering action is taken, in place of the ' +
                             'learned delay. 0 keeps the previous timing. Only models with a timed action output use it. Applies at the next start.'),
   'HondaMepsAngleMode': ("Steers by wheel angle through the EPS's own angle loop. Needs an angle-mode EPS image " +

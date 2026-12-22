@@ -16,6 +16,10 @@ HONDA_COAST_TO_SET_SPEED_REASON = ("When you lower the set speed and there is no
                                    "instead of braking. A close lead, a stop, a curve or the speed limiter keep normal braking. " +
                                    "Honda Bosch with openpilot longitudinal only. Off by default. Applies after the next startup.")
 
+HONDA_LEAD_COAST_REASON = ("When the car ahead is far enough that lifting off is enough, the car coasts instead of braking, and brakes " +
+                           "normally as soon as more is needed. A braking lead, a closing gap, FCW or a stop keep normal braking. " +
+                           "Honda Bosch with openpilot longitudinal only. Off by default. Applies after the next startup.")
+
 
 def vehicle_rows(self, *, parked, configurable, system_long) -> list[FeatureRow]:
   rows = list(self._alpha_long_rows(parked))
@@ -117,6 +121,9 @@ def vehicle_rows(self, *, parked, configurable, system_long) -> list[FeatureRow]
     row = self._bool_row("HondaCoastToSetSpeed", "Coast to Set Speed",
                          configurable and parked and self.authority("parked_preferences"), HONDA_COAST_TO_SET_SPEED_REASON)
     rows.append(replace(row, available=row.available and self._readable("HondaCoastToSetSpeed"), capability=coast_capability))
+    row = self._bool_row("HondaLeadCoast", "Coast Behind Far Cars",
+                         configurable and parked and self.authority("parked_preferences"), HONDA_LEAD_COAST_REASON)
+    rows.append(replace(row, available=row.available and self._readable("HondaLeadCoast"), capability=coast_capability))
   pacifica_eco_capability = self._pacifica_eco_capability()
   if pacifica_eco_capability is not None:
     from opendbc.car.chrysler.pacifica_eco import PACIFICA_HYBRID_ECO_MAX_MPH, PACIFICA_HYBRID_ECO_MIN_MPH

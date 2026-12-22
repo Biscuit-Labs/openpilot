@@ -29,6 +29,7 @@ class SettingsHttpFixture(unittest.TestCase):
     temporary = tempfile.TemporaryDirectory()
     self.addCleanup(temporary.cleanup)
     self.params = Params(temporary.name)
+    self.params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)
     cp = ToyotaInterface.get_non_essential_params(ToyotaCar.TOYOTA_COROLLA_TSS2)
     cp.openpilotLongitudinalControl = True
     cp.pcmCruise = False

@@ -11,6 +11,7 @@ def test_nudge_is_default_on_persistent_and_editable_without_a_vehicle():
   with tempfile.TemporaryDirectory() as directory:
     params = Params(directory)
     assert params.get_type('ConvergeToSetSpeed') == ParamKeyType.BOOL
+    params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)
     assert params.get_default_value('ConvergeToSetSpeed') is True
     params.put_bool('ExperimentalSpeedNudge', True, block=True)
     owner = FeatureSettingsOwner(params, lambda group: group == 'preferences', vehicle_fingerprint=lambda: None)

@@ -68,6 +68,7 @@ def test_toyota_actual_default_plannerd_constructs_requested_hosts(tmp_path):
   params, cp = Params(str(tmp_path)), toyota()
   params.put('CarParams', cp.to_bytes(), block=True)
   params.put_bool('CurveSpeedController', True, block=True)
+  params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)
   class EndLoop(Exception):
     pass
   sm = Mock()
@@ -146,6 +147,7 @@ def test_toyota_galaxy_long_authority_and_native_curve_rows(tmp_path):
   cp = toyota()
   assert _qualified(AuthorityContext(parked=True, cp=cp, cp_raw=cp.to_bytes()), 'long')
   params = Params(str(tmp_path))
+  params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)
   owner = FeatureSettingsOwner(params, lambda group: True, vehicle_fingerprint=lambda: cp.carFingerprint, vehicle_params=lambda: cp)
   snapshot = owner.snapshot('curve', parked=True, system_long=True, lateral_context=True, metric=True)
   master = next(row for row in snapshot.rows if row.key == 'CurveSpeedController')

@@ -167,6 +167,7 @@ def test_repeated_publication_does_not_replay_after_interruption(delivery):
 def test_actual_galaxy_owner_defaults_off_and_persists_exact_saved_choice(tmp_path, key):
   params = Params(str(tmp_path))
   assert params.get_default_value(key) is False
+  params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)
   owner = SoundsOwner(params, lambda: True)
   row = next(r for r in owner.snapshot().rows if r.key == key)
   assert row.value == row.default_value == 'Off'
@@ -279,6 +280,7 @@ def test_galaxy_sounds_page_and_confirmed_save(tmp_path, key, label):
   from openpilot.starpilot.galaxy.settings import SettingsGateway
   from openpilot.starpilot.galaxy.tests.settings_http_fixture import MutableContext
   params = Params(str(tmp_path))
+  params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)
   gateway = SettingsGateway(params, MutableContext(None), clock=lambda: 100.)
   session, generation = 'test-session', b'test-generation'
   page = gateway.page('sounds', session, generation)

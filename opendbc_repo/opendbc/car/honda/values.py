@@ -74,7 +74,7 @@ class CarControllerParams:
     gas_max = {CAR.HONDA_CIVIC_BOSCH: 1200, CAR.HONDA_ODYSSEY_5G_MMR: 2000,
                CAR.ACURA_RDX_3G_MMR: 2000, CAR.ACURA_RDX_3G: 2200}.get(CP.carFingerprint, 1600)
     self.BOSCH_GAS_LOOKUP_V = [0, gas_max]
-    if CP.carFingerprint == CAR.HONDA_ACCORD_11G:
+    if CP.carFingerprint == CAR.HONDA_ACCORD_11G or insight_gas_offset_enabled(CP):
       self.BOSCH_GAS_LOOKUP_BP = [0.0, 2.0]
     if CP.carFingerprint in (CAR.HONDA_CRV, CAR.HONDA_CRV_EU, CAR.HONDA_CRV_SA, CAR.ACURA_RDX):
       self.STEER_MAX = 1000  # TODO: determine if there is a dead zone at the top end
@@ -124,6 +124,7 @@ class HondaSafetyFlags(IntFlag):
   CLASSIC_LONG_AOL = 2048  # Exact marked DEBUG classic Bosch alpha owner.
   ALT_RADAR_AOL = 1024  # Exact marked DEBUG alpha owner; physical EPS/gear token.
   NIDEC_PEDAL_AOL = 512  # Model1 only; distinct from model20 STOCK_TJA.
+  INSIGHT_GAS_OFFSET = 512  # Only in exact classic Bosch Long words 514/2594, optionally with Insight angle bits.
   STOCK_TJA = 512  # Marked MDX4G AOL; EPS status1 is healthy TJA lockout.
 
 
@@ -161,6 +162,39 @@ class HondaFlags(IntFlag):
   # 9th-gen Accord's T2F EPS has no CAN diagnostics. Stands in for the '+' firmware version; the 0x6A4 build interlock
   # still decides whether anything steers.
   EPS_DECLARED = 524288
+  INSIGHT_GAS_OFFSET = 1048576  # Selected once, after identification and before the controller is built.
+
+
+def _insight_profile(cp, offset: bool) -> bool:
+  if (cp.carFingerprint != CAR.HONDA_INSIGHT or cp.brand != "honda" or cp.fingerprintSource == "fixed" or cp.fuzzyFingerprint
+      or not cp.openpilotLongitudinalControl or cp.pcmCruise or cp.dashcamOnly or cp.passive or cp.notCar
+      or not cp.flags & HondaFlags.BOSCH or cp.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD |
+                                                       HondaFlags.BOSCH_ALT_BRAKE | HondaFlags.BOSCH_ALT_RADAR)
+      or len(cp.safetyConfigs) != 1 or cp.alternativeExperience not in (0, 32)):
+    return False
+  config = cp.safetyConfigs[0]
+  expected = int(HondaSafetyFlags.BOSCH_LONG)
+  if cp.flags & HondaFlags.MEPS_ANGLE_MODE:
+    expected |= 0x3000  # ANGLE and profile 1. Bit 8 belongs to the angle profile, unlike sunnypilot.
+  if cp.alternativeExperience == 32:
+    expected |= int(HondaSafetyFlags.CLASSIC_LONG_AOL | HondaSafetyFlags.AOL_BOSCH_LONG)
+  if offset:
+    expected |= int(HondaSafetyFlags.INSIGHT_GAS_OFFSET)
+  return config.safetyModel == "hondaBosch" and config.safetyParam == expected
+
+
+def configure_insight_gas_offset(cp) -> bool:
+  """Select only a confirmed Insight with the original classic Bosch safety configuration."""
+  if not _insight_profile(cp, False):
+    return False
+  cp.flags |= int(HondaFlags.INSIGHT_GAS_OFFSET)
+  cp.safetyConfigs[0].safetyParam |= int(HondaSafetyFlags.INSIGHT_GAS_OFFSET)
+  cp.longitudinalActuatorDelay = 0.25
+  return True
+
+
+def insight_gas_offset_enabled(cp) -> bool:
+  return bool(getattr(cp, "flags", 0) & HondaFlags.INSIGHT_GAS_OFFSET) and _insight_profile(cp, True)
 
 
 # Accord EPS angle-loop firmware families: 39990-TVA,A16 (the A160 compile: A16A, A16B, A16C ...) or 39990-TVA,A34
@@ -172,32 +206,6 @@ ACCORD_EPS_ANGLE_LOOP_FW_FAMILIES = (b"39990-TVA,A16", b"39990-TVA,A34")
 def is_accord_eps_angle_loop_fw(fw_version: bytes) -> bool:
   v = bytes(fw_version).rstrip(b"\x00")  # the EPS pads fwVersion with NULs
   return v[:-1] in ACCORD_EPS_ANGLE_LOOP_FW_FAMILIES and v[-1:].isupper()
-
-
-def _insight_gas_offset_profile(CP, model) -> bool:
-  """The Insight on exact, non-fixed fingerprint with Bosch longitudinal, profile-1 torque or angle steering, one safety config of `model`."""
-  if (CP.brand != "honda" or CP.carFingerprint != CAR.HONDA_INSIGHT or CP.fingerprintSource == structs.CarParams.FingerprintSource.fixed or CP.fuzzyFingerprint
-      or not CP.openpilotLongitudinalControl or CP.pcmCruise or CP.dashcamOnly or CP.passive
-      or not CP.flags & HondaFlags.BOSCH or CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD)
-      or len(CP.safetyConfigs) != 1):
-    return False
-  cfg = CP.safetyConfigs[0]
-  # The Insight ATM geometry is profile 1 (bit 13); torque and angle steering are both supported.
-  # AOL adds exactly CLASSIC_LONG_AOL | AOL_BOSCH_LONG (0x820) after the switch; any other AOL bits leave the offset off.
-  aol_pair = int(HondaSafetyFlags.CLASSIC_LONG_AOL | HondaSafetyFlags.AOL_BOSCH_LONG)
-  aol, base = cfg.safetyParam & aol_pair, cfg.safetyParam & ~aol_pair
-  return cfg.safetyModel == model and aol in (0, aol_pair) and base in (HondaSafetyFlags.BOSCH_LONG,
-                                                                         HondaSafetyFlags.BOSCH_LONG | HondaSafetyFlags.ANGLE | (1 << 13))
-
-
-def insight_gas_offset_eligible(CP) -> bool:
-  """Before the switch: a plain hondaBosch Insight that may be moved to the hondaInsightGasOffset safety model."""
-  return _insight_gas_offset_profile(CP, structs.CarParams.SafetyModel.hondaBosch)
-
-
-def insight_gas_offset_enabled(CP) -> bool:
-  """After the switch: the Insight runs the dedicated hondaInsightGasOffset safety model."""
-  return _insight_gas_offset_profile(CP, structs.CarParams.SafetyModel.hondaInsightGasOffset)
 
 
 # Car button codes

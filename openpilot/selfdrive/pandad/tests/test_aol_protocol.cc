@@ -621,7 +621,7 @@ int main() {
     stock_honda.safety_mode = 20U;
     stock_honda.safety_param = word;
     const bool classic = word == 34U || word == 35U || word == 39U || word == 163U;
-    const bool stock = word == 0U || word == 1U || word == 8U || word == 9U || word == 10U || word == 11U || word == 16U || word == 17U || word == 80U || word == 81U || word == 512U || word == 513U || word == 1058U || word == 1059U || word == 1062U || word == 1063U || word == 1570U || word == 1571U || word == 2082U || word == 2083U || word == 2211U;
+    const bool stock = word == 0U || word == 1U || word == 8U || word == 9U || word == 10U || word == 11U || word == 16U || word == 17U || word == 80U || word == 81U || word == 512U || word == 513U || word == 1058U || word == 1059U || word == 1062U || word == 1063U || word == 1570U || word == 1571U || word == 2082U || word == 2083U || word == 2211U || word == 2594U;
     assert(aol_capable(stock_honda, 20U, VEHICLE_REGISTRY) == (classic || stock));
     assert(aol_runtime_enabled(false, stock_honda, VEHICLE_REGISTRY) == stock);
     stock_honda.safety_mode = 1U;
@@ -665,8 +665,10 @@ int main() {
     for (uint16_t profile = 0U; profile < 8U; ++profile) {
       angle_honda.safety_mode = 20U;
       angle_honda.safety_param = static_cast<uint16_t>(word | 4096U | (profile << 13));
-      assert(aol_capable(angle_honda, 20U, VEHICLE_REGISTRY) == bosch);
-      assert(aol_runtime_enabled(false, angle_honda, VEHICLE_REGISTRY) == bosch);
+      // The marked Insight offset permits exactly profile 1, never profile 9 or a generic angle bit.
+      const bool insight = angle_honda.safety_param == 14882U;
+      assert(aol_capable(angle_honda, 20U, VEHICLE_REGISTRY) == (bosch || insight));
+      assert(aol_runtime_enabled(false, angle_honda, VEHICLE_REGISTRY) == (bosch || insight));
     }
   }
   // the CR-V testers' stock ACC / alpha long; the Accord's row 8; the RDX carry build's row 10 (1 | 256 | 4096 | 2 << 13,
@@ -690,7 +692,7 @@ int main() {
     assert(aol_capable(fit, 1U, VEHICLE_REGISTRY) && aol_runtime_enabled(false, fit, VEHICLE_REGISTRY));
   }
 
-  for (const uint16_t word : {1058U, 1059U, 1062U, 1063U, 1570U, 1571U, 2082U, 2083U, 2211U}) {
+  for (const uint16_t word : {1058U, 1059U, 1062U, 1063U, 1570U, 1571U, 2082U, 2083U, 2211U, 2594U, 14882U}) {
     auto marked_alt_honda = status();
     marked_alt_honda.safety_mode = 20U;
     marked_alt_honda.safety_param = word;

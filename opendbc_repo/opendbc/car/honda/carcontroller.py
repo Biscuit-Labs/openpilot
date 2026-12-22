@@ -16,10 +16,10 @@ from opendbc.car.honda.meps.modified_eps import below_min_steer_speed, current_s
 from opendbc.car.honda.nidec_interceptor import NidecInterceptor, create_command, qualified as interceptor_qualified
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal, qualified as bosch_long_qualified
 from opendbc.car.honda import pcm_acc
-from opendbc.car.honda.insight_long import InsightCoastLog
+from opendbc.car.honda.insight_long import InsightCoastLog, insight_gas_word, insight_set_speed
 from opendbc.car.honda.bosch_longitudinal import get_honda_bosch_wind_brake_mps2
 from opendbc.car.carlog import carlog
-from opendbc.car.honda.values import CAR, CruiseButtons, HondaFlags, CarControllerParams, insight_gas_offset_enabled
+from opendbc.car.honda.values import CAR, CruiseButtons, HondaFlags, CarControllerParams
 from opendbc.car.interfaces import CarControllerBase
 from opendbc.car.lateral import apply_steer_angle_limits_vm, get_max_angle_delta_vm
 from opendbc.car.vehicle_model import VehicleModel
@@ -162,8 +162,9 @@ class CarController(CarControllerBase):
     self.CAN = hondacan.CanBus(CP)
     self.bosch_longitudinal = BoschLongitudinal(CP, self.params) if bosch_long_qualified(CP) else None
     self.bosch_learning_params = None
-    # Insight with the hondaInsightGasOffset safety model only (opt-in, default off); False for every other car and config
-    self.insight_gas_offset = insight_gas_offset_enabled(CP)
+    self.insight_gas_offset = self.bosch_longitudinal is not None and self.bosch_longitudinal.insight_learners is not None
+    self.insight_panda_ready = False
+    self.insight_panda_authority = False
     # Insight only, log only (coast entry/exit); never read back into any command
     self.insight_coast_log = (InsightCoastLog(self.params.BOSCH_GAS_LOOKUP_BP[0])
                               if CP.carFingerprint == CAR.HONDA_INSIGHT and self.bosch_longitudinal is not None else None)
@@ -269,12 +270,6 @@ class CarController(CarControllerBase):
       raw = 0  # the panda blocks a nonzero field here
     return apply_angle, int(np.clip(raw, -p.ANGLE_RAW_MAX, p.ANGLE_RAW_MAX))
 
-  def _insight_gas_offset_allowed(self, CC, CS, actuators) -> bool:
-    """Per-frame conditions for the offset gas word (panda re-checks the same state in honda.h)."""
-    out = CS.out
-    return bool(actuators.longControlState == LongCtrlState.pid and CC.longActive and out.canValid and not out.standstill and
-                not (out.gasPressed or out.brakePressed or out.stockAeb or out.parkingBrake or getattr(out, "brakeHoldActive", False)))
-
   def update(self, CC, CS, now_nanos):
     _projection = self.learning_projection_observer
     if _projection is not None:
@@ -297,6 +292,15 @@ class CarController(CarControllerBase):
       pcm_cancel_cmd = CS.pcm_acc_active and not CC.enabled
     if self.bosch_longitudinal is not None:
       self.bosch_longitudinal.observe_orientation(CC.orientationNED)
+    if self.insight_gas_offset:
+      # Also catch an override on the 100 Hz tick between ACC sends.
+      insight_ready = self.insight_panda_ready and hasattr(CS, "lowspeed_source")
+      insight_active = (insight_ready and self.insight_panda_authority and CC.enabled and CC.longActive and CS.out.canValid
+                        and not CS.out.gasPressed and not CS.out.brakePressed and not CS.out.stockAeb
+                        and not CS.out.brakeHoldActive and not CS.out.parkingBrake)
+      if not insight_active and self.frame % 2:
+        assert self.bosch_longitudinal is not None
+        self.bosch_longitudinal.reset_insight_propulsion()
 
     if CC.longActive:
       accel = actuators.accel
@@ -474,14 +478,6 @@ class CarController(CarControllerBase):
           gas_force = braking = None
           if self.bosch_longitudinal is not None:
             self.accel, self.gas, gas_force, braking = self.bosch_longitudinal.update(CC, CS, accel)
-            if self.insight_coast_log is not None:
-              bl = self.bosch_longitudinal
-              coast_msg = self.insight_coast_log.update(
-                self.frame, CC.longActive, braking, gas_force, self.accel, self.gas,
-                get_honda_bosch_wind_brake_mps2(CS.out.vEgo) * bl.bosch_wind_factor, math.sin(bl.pitch) * ACCELERATION_DUE_TO_GRAVITY,
-                CS.out.vEgo, CS.out.aEgo, bl.pitch, hud_control.setSpeed)
-              if coast_msg is not None:
-                carlog.info(coast_msg)
           else:
             self.accel = float(np.clip(accel, self.params.BOSCH_ACCEL_MIN, ACCEL_MAX_TAKEOFF))
             self.gas = float(np.interp(accel, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
@@ -490,15 +486,35 @@ class CarController(CarControllerBase):
           if self.bosch_longitudinal is not None:
             stopping = self.bosch_longitudinal.stopping_flag(actuators.longControlState)  # MVL 770d31735: accel <= 0
           self.stopping_counter = self.stopping_counter + 1 if stopping else 0
-          acc_commands = hondacan.create_acc_commands(self.packer, self.CAN, CC.enabled, CC.longActive, self.accel, self.gas,
-                                                      self.stopping_counter, self.CP, gas_force=gas_force, braking=braking,
-                                                      coast_hold=bool(self.bosch_longitudinal is not None and
-                                                                      (self.bosch_longitudinal.coast_withhold or self.bosch_longitudinal.guard_withhold)),
-                                                      gas_bridge=bool(self.bosch_longitudinal is not None and self.bosch_longitudinal.gas_bridge_active),
-                                                      use_offset=self.insight_gas_offset and self._insight_gas_offset_allowed(CC, CS, actuators))
-          can_sends.extend(acc_commands)
-          if self.bosch_longitudinal is not None and self.bosch_longitudinal.insight_wind_gate:
-            self.bosch_longitudinal.learn_insight_wind(CC, CS, acc_commands, gas_force, braking, self.frame)
+          bl = self.bosch_longitudinal
+          if self.insight_gas_offset and not insight_active:
+            assert bl is not None
+            bl.reset_insight_propulsion()
+            self.gas = self.accel = 0.
+          if not self.insight_gas_offset or insight_ready:
+            state = CS.out
+            active = insight_active if self.insight_gas_offset else CC.longActive
+            use_offset = (self.insight_gas_offset and active and actuators.longControlState == LongCtrlState.pid
+                          and CS.lowspeed_source > 0 and not state.standstill)
+            commands = hondacan.create_acc_commands(
+              self.packer, self.CAN, CC.enabled, active, self.accel, self.gas, self.stopping_counter, self.CP,
+              gas_force=gas_force, braking=braking, coast_hold=bool(bl is not None and (bl.coast_withhold or bl.guard_withhold)),
+              gas_bridge=bool(bl is not None and bl.gas_bridge_active), insight_gas_offset=use_offset)
+            can_sends.extend(commands)
+            if self.insight_coast_log is not None:
+              assert bl is not None
+              # The offset can turn positive pedal demand into a nonpositive wire word.
+              gas_word = insight_gas_word(commands) if self.insight_gas_offset else self.gas
+              pitch = bl.hill_pitch if self.insight_gas_offset else bl.pitch
+              coast_msg = self.insight_coast_log.update(
+                self.frame, active, braking, gas_force, self.accel, gas_word,
+                get_honda_bosch_wind_brake_mps2(state.vEgo) * bl.bosch_wind_factor, math.sin(pitch) * ACCELERATION_DUE_TO_GRAVITY,
+                state.vEgo, state.aEgo, pitch, insight_set_speed(state, hud_control))
+              if coast_msg is not None:
+                carlog.info(coast_msg)
+            if self.insight_gas_offset:
+              assert bl is not None
+              bl.observe_insight_commands(self.frame, CC, state, commands, use_offset)
         else:
           brake_fraction = np.clip(self.brake_last - wind_brake, 0.0, 1.0)
           if self.CP.flags & HondaFlags.HYBRID:

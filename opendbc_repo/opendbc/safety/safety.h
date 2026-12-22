@@ -318,6 +318,12 @@ bool safety_tx_hook(CANPacket_t *msg) {
 
   bool safety_allowed = false;
   if (whitelisted) {
+    // Only the mutable ingress owns the packet. Run the complete read-only
+    // safety check on the exact bytes which will be queued for transmission.
+    if ((current_hooks == &honda_bosch_hooks) && honda_insight_gas_offset && !relay_malfunction &&
+        msg_matches(msg, 0x1DFU, 1U, 8U)) {
+      honda_insight_clamp_coast(msg);
+    }
     safety_allowed = current_hooks->tx(msg);
   }
 
@@ -498,7 +504,6 @@ int set_safety_hooks(uint16_t mode, uint16_t param) {
     {SAFETY_PSA, &psa_hooks},
     {SAFETY_BYD, &byd_hooks},
     {SAFETY_LEAPMOTOR, &leapmotor_hooks},
-    {SAFETY_HONDA_INSIGHT_GAS_OFFSET, &honda_insight_gas_offset_hooks},
     {SAFETY_VOLKSWAGEN_MLB, &volkswagen_mlb_hooks},
     {SAFETY_VOLKSWAGEN_PQ, &volkswagen_pq_hooks},
     {SAFETY_ALLOUTPUT, &alloutput_hooks},

@@ -16,10 +16,8 @@ A 2018-22 Accord without comma power gives no EPS firmware answer (EPS_FW_UNREAD
 (Force angle-based steering mode, default off, a temporary test aid) takes it as the ATM Apollo angle image, with angle mode on
 only. Unreadable setting -> off.
 """
-from opendbc.car import structs
 from opendbc.car.honda.meps.angle_mode import (ANGLE_MODE_PARAM, DECLARED_EPS_PARAM, FORCE_ANGLE_TEST_PARAM, apply_angle_mode,
                                                declare_angle_eps, force_angle_test)
-from opendbc.car.honda.values import insight_gas_offset_eligible
 
 DEFAULT = True
 
@@ -46,34 +44,6 @@ def forced(params) -> bool:
     return False
 
 
-def insight_gas_offset_requested(params) -> bool:
-  try:
-    return bool(params.get("HondaInsightGasOffset", return_default=True))
-  except Exception:   # unknown key (params library not rebuilt), unreadable file: off (the plain hondaBosch path)
-    return False
-
-
-def apply_insight_gas_offset(cp, requested: bool):
-  """Opt-in, Insight only: move an eligible hondaBosch Insight to the hondaInsightGasOffset safety model (same safety
-  word). Every other car, and the Insight with the setting off, is returned untouched."""
-  if requested and insight_gas_offset_eligible(cp):
-    cp.safetyConfigs[0].safetyModel = structs.CarParams.SafetyModel.hondaInsightGasOffset
-  return cp
-
-
-def reset_insight_gas_offset_learners(cp, params, requested: bool):
-  """Offset off on an eligible Insight: the offset learner dict is dropped, so the next enable starts from defaults."""
-  if not requested and insight_gas_offset_eligible(cp):
-    try:
-      params.remove("HondaInsightGasOffsetLearners")
-    except Exception:  # unknown key (params library not rebuilt)
-      pass
-
-
 def prepare(cp, params):
   angle = requested(params)
-  cp = apply_angle_mode(force_angle_test(declare_angle_eps(cp, declared(params)), forced(params), angle), angle)
-  # The key is read only for an eligible Insight; every other car never touches it.
-  request = insight_gas_offset_requested(params) if insight_gas_offset_eligible(cp) else False
-  reset_insight_gas_offset_learners(cp, params, request)
-  return apply_insight_gas_offset(cp, request)
+  return apply_angle_mode(force_angle_test(declare_angle_eps(cp, declared(params)), forced(params), angle), angle)

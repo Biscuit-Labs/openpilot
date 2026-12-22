@@ -15,6 +15,7 @@ class PandaSafety {
 public:
   PandaSafety(const std::vector<Panda *> &pandas) : pandas_(pandas) {}
   void configureSafetyMode(bool is_onroad);
+  void observeHealth(const health_t &health);
   Panda *aolOwner();
   bool lightningCombinedAol() const { return safety_configured_ && lightning_combined_aol_; }
   bool aolStatusMatches(Panda *owner, const aol_safety_health_t &status) const;
@@ -24,6 +25,10 @@ private:
   std::string fetchCarParams();
   bool setSafetyMode(const std::string &params_string);
 
+  std::optional<uint32_t> last_uptime_;
+  bool early_silent_ = false;
+  bool insight_offset_requested_ = false;
+  bool insight_firmware_refused_ = false;
   bool initialized_ = false;
   bool log_once_ = false;
   bool safety_configured_ = false;

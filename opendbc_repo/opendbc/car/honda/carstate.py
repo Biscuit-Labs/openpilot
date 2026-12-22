@@ -37,6 +37,7 @@ class CarState(CarStateBase):
     self.long_active = False
     self.plan_accel = 0.0
     self.v_ego_prev = 0.0
+    self.lowspeed_source = 0.0
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
     self.eps_cal_status = EpsCalStatus(CP)
     # angle mode: rack-linear from the start (0x6A2); a gateway car (meps/stock_status.py) has no 0x6A2: its linear angle
@@ -148,6 +149,9 @@ class CarState(CarStateBase):
     v_wheel = sum([cp.vl["WHEEL_SPEEDS"][f"WHEEL_SPEED_{s}"] for s in ("FL", "FR", "RL", "RR")]) / 4.0 * CV.KPH_TO_MS
     v_weight = float(np.interp(v_wheel, v_weight_bp, v_weight_v))
     lowspeed_source = cp.vl["CAR_SPEED"]["CAR_SPEED"] if self.CP.carFingerprint == CAR.ACURA_INTEGRA else cp.vl["ENGINE_DATA"]["XMISSION_SPEED"]
+    if self.CP.carFingerprint == CAR.HONDA_INSIGHT:
+      # Signed gas needs measured motion even when the standstill workaround below still predicts rolling.
+      self.lowspeed_source = lowspeed_source
     ret.vEgoRaw = (1. - v_weight) * lowspeed_source * CV.KPH_TO_MS * self.CP.wheelSpeedFactor + v_weight * v_wheel
 
     # workaround Honda snap to zero-speed, by presuming it follows plan accel

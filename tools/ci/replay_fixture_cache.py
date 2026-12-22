@@ -22,9 +22,9 @@ from openpilot.tools.lib.url_file import URLFile
 OPENPILOT_COMMIT = 'ec95db3f1fa19f76940497fedfdb62e09ea19912'
 ARTIFACT_COMMIT = '9ae451c262c7402c9623f3baa1580c6242d6777b'
 OPENDBC_COMMIT = '35f7e0813462607ef1d703e52313e7571e31405d'
-TARGET_CAR_SHA256 = '08a136115454b87608cb634daf52e80e16779afd78c6b000a0dc64eaccb02d46'
+TARGET_CAR_SHA256 = '18bca309ce2c22cbca28b3f7cf119dfee587df4a30ae6826c45333a00cac51bd'
 FIXTURES = json.loads(Path(__file__).with_name('replay-fixture-cache.json').read_text())
-# The reviewed target only adds the Tesla Pre-AP and Leapmotor enum ordinals.
+# The reviewed target only adds the Tesla Pre-AP, Leapmotor and retired hondaInsightGasOffset enum ordinals.
 # All fields and existing ordinals used by the historical adapter remain identical.
 B10_REPLAY_SEGMENT = '8ae32b57e2f9d13c|00000027--618a6de392--8'
 B10_SOURCE_COMMIT = '1a1a4934ce2b1449de365642cdf9dfb169729667'

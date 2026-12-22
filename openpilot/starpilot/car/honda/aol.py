@@ -3,7 +3,7 @@ from opendbc.car.honda.meps.angle_profiles import angle_param_mask
 from opendbc.car.honda.stock_aol import qualified as qualified_stock, BOSCH_WORDS, NIDEC_WORDS, manual_aol, temporary_restriction, \
   ALT_RADAR_STOCK, CLASSIC_BOSCH
 from openpilot.starpilot.car.honda.stock_intent import HondaStockCardIntent
-from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags
+from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, insight_gas_offset_enabled
 from openpilot.starpilot.aol.policy import AolVehiclePolicy
 
 
@@ -66,21 +66,29 @@ def policy_for(CP) -> AolVehiclePolicy:
   )
 
 
-def native_profile_supported(model: int, param: int) -> bool:
+def insight_signed_word(model: int, param: int) -> bool:
+  return model == int(car.CarParams.SafetyModel.hondaBosch) and param in (2594, 14882)
+
+
+def native_profile_supported(model: int, param: int, *, cp=None) -> bool:
+  if insight_signed_word(model, param):
+    return cp is not None and insight_gas_offset_enabled(cp) and cp.safetyConfigs[0].safetyParam == param
+
   # a Bosch angle car adds the angle bit and its profile (bits 15:13, and bit 8 with the angle bit: angle_param_mask) to
   # the word, as Nidec adds the angle bit; panda
   # (honda.h) masks both, and opendbc's stock_aol qualifies the masked word, so the native receipt must too (11-24: every
   # Bosch angle car was refused here, pandad never published aolSafetyWire, and Set raised commIssue). A Nidec angle-profile
   # car carries its profile in bits 15:13 too (12-01: the Fit, 4 | 4096 | 7 << 13 = 61444): masking only the angle bit
   # refused pandad's receipt, AOL went critical and selfdrived raised controlsMismatch (Biscuit-Labs#149).
-  return ((model == int(car.CarParams.SafetyModel.hondaBosch) and (param & ~angle_param_mask(param)) in BOSCH_WORDS | {34, 35, 163}) or
+  return ((model == int(car.CarParams.SafetyModel.hondaBosch) and
+           (param & ~angle_param_mask(param)) in BOSCH_WORDS | {34, 35, 163}) or
           (model == int(car.CarParams.SafetyModel.hondaNidec) and (param & ~angle_param_mask(param)) in NIDEC_WORDS))
 
 
 def native_accepts_cp(CP, model: int, param: int) -> bool:
   # Honda's native receipt checks the safety profile, then the shared exact CP match.
   if qualified_stock(CP, marked_only=True):
-    return (native_profile_supported(model, param) and model == int(CP.safetyConfigs[-1].safetyModel.raw) and
+    return (native_profile_supported(model, param, cp=CP) and model == int(CP.safetyConfigs[-1].safetyModel.raw) and
             param == CP.safetyConfigs[-1].safetyParam)
   return qualified_honda(CP) and param == CP.safetyConfigs[0].safetyParam and param in (34, 35, 163)
 

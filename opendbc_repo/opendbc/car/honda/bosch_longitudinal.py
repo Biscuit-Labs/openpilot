@@ -617,6 +617,7 @@ class BoschLongitudinal:
     return self.accel, self.gas, gas_pedal_force, self.bosch_braking
 
   def _update_insight(self, CC, CS, accel, hill_brake, drag):
+    assert self.insight_guard is not None and self.insight_hill_brake is not None
     # Apply the existing 50 Hz integral brake assist and pitch guard. The renewed
     # stop ramp must never start from a previous positive launch request.
     self.pre_pid_accel = accel

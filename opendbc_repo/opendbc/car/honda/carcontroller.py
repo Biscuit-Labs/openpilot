@@ -294,8 +294,7 @@ class CarController(CarControllerBase):
       self.bosch_longitudinal.observe_orientation(CC.orientationNED)
     if self.insight_gas_offset:
       # Also catch an override on the 100 Hz tick between ACC sends.
-      insight_ready = self.insight_panda_ready and hasattr(CS, "lowspeed_source")
-      insight_active = (insight_ready and self.insight_panda_authority and CC.enabled and CC.longActive and CS.out.canValid
+      insight_active = (self.insight_panda_ready and self.insight_panda_authority and CC.enabled and CC.longActive and CS.out.canValid
                         and not CS.out.gasPressed and not CS.out.brakePressed and not CS.out.stockAeb
                         and not CS.out.brakeHoldActive and not CS.out.parkingBrake)
       if not insight_active and self.frame % 2:
@@ -491,7 +490,7 @@ class CarController(CarControllerBase):
             assert bl is not None
             bl.reset_insight_propulsion()
             self.gas = self.accel = 0.
-          if not self.insight_gas_offset or insight_ready:
+          if not self.insight_gas_offset or self.insight_panda_ready:
             state = CS.out
             active = insight_active if self.insight_gas_offset else CC.longActive
             use_offset = (self.insight_gas_offset and active and actuators.longControlState == LongCtrlState.pid

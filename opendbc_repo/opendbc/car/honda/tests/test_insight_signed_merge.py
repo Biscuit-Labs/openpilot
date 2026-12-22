@@ -70,3 +70,22 @@ def test_gas_word_has_no_step_when_the_car_starts_rolling(drive):
   _, tick = drive
   words = [tick(1.2, 0., standstill=True) for _ in range(5)] + [tick(1.2, .1) for _ in range(5)]
   assert words[4] > 0 and all(0 <= b - a <= 60 for a, b in zip(words, words[1:], strict=False))
+
+
+def test_high_gas_bias_does_not_delay_the_brakes(drive):
+  c, tick = drive
+  for bias in (0., .2, .4):
+    c.gas_alpha, c.bosch_braking = bias, False
+    assert tick(-.4, 8.) == -30000 and c.bosch_braking, bias
+  c.bosch_braking = False
+  assert tick(-.1, 8.) > -30000 and not c.bosch_braking
+  assert c.insight_force == pytest.approx(-.1 + c.insight_drag * c.bosch_wind_factor + .4, abs=1e-3)  # gas keeps the full bias
+
+
+@pytest.mark.parametrize("start, measured, limit", [(1.499, 0., 1.5), (.501, 1., .5)])
+def test_signed_wind_factor_stays_in_bounds(drive, start, measured, limit):
+  c, tick = drive
+  c.bosch_wind_factor = start
+  for _ in range(150):
+    tick(.5, 22., measured)
+  assert c.bosch_wind_factor == limit

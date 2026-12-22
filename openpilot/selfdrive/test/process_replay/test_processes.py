@@ -68,9 +68,14 @@ BASE_URL = f"https://raw.githubusercontent.com/commaai/ci-artifacts/{ARTIFACT_CO
 REF_COMMIT_FN = os.path.join(PROC_REPLAY_DIR, "ref_commit")
 EXCLUDED_PROCS = {"modeld", "dmonitoringmodeld"}
 
+# (name, process, params): every process once, and plannerd again with the default planner. The plain plannerd
+# references were recorded with the StarPilot planner (generate_params_config selects it).
+CASES: list[tuple[str, Any, dict[str, Any]]] = [(cfg.proc_name, cfg, {}) for cfg in CONFIGS]
+CASES += [("plannerd_upstream", cfg, {"UseStarPilotLongitudinalPlanner": False}) for cfg in CONFIGS if cfg.proc_name == "plannerd"]
+
 
 def run_test_process(data):
-  segment, cfg, args, cur_log_fn, ref_log_path, lr_dat, custom_params = data
+  segment, name, cfg, args, cur_log_fn, ref_log_path, lr_dat, custom_params = data
   ref_error = None
   try:
     ref_log_msgs = list(LogReader(ref_log_path))
@@ -83,12 +88,12 @@ def run_test_process(data):
   # save logs so we can update refs
   save_log(cur_log_fn, log_msgs)
   if ref_error is not None:
-    return (segment, cfg.proc_name, ref_error, ref_error)
+    return (segment, name, ref_error, ref_error)
   try:
     diff_data = diff_process(cfg, ref_log_msgs, log_msgs)
   except Exception:
     diff_data = traceback.format_exc()
-  return (segment, cfg.proc_name, res, diff_data)
+  return (segment, name, res, diff_data)
 
 
 def get_log_data(segment):
@@ -209,7 +214,7 @@ if __name__ == "__main__":
       if car_brand not in tested_cars:
         continue
 
-      for cfg in CONFIGS:
+      for name, cfg, case_params in CASES:
         if cfg.proc_name not in tested_procs:
           continue
 
@@ -219,22 +224,23 @@ if __name__ == "__main__":
         if cfg.proc_name == 'card' and car_brand in SHARED_PROCESS_INPUTS:
           continue
 
-        cur_log_fn = os.path.join(FAKEDATA, f"{segment}_{cfg.proc_name}_{cur_commit}.zst".replace("|", "_"))
+        cur_log_fn = os.path.join(FAKEDATA, f"{segment}_{name}_{cur_commit}.zst".replace("|", "_"))
         if args.update_refs:  # reference logs will not exist if routes were just regenerated
           route, seg_num = segment.rsplit("--", 1)
           ref_log_path = Route(route).log_paths()[int(seg_num)] if segment == B10_REPLAY_SEGMENT else get_url(route, seg_num, "rlog.zst")
         else:
-          ref_log_fn = os.path.join(FAKEDATA, f"{segment}_{cfg.proc_name}_{ref_commit}.zst".replace("|", "_"))
+          ref_log_fn = os.path.join(FAKEDATA, f"{segment}_{name}_{ref_commit}.zst".replace("|", "_"))
           if ref_commit == OPENPILOT_COMMIT:
             ref_log_path = reviewed_reference(segment, cfg, log_data[segment], official_commit=OPENPILOT_COMMIT,
-                                             artifact_commit=ARTIFACT_COMMIT) or BASE_URL + os.path.basename(ref_log_fn)
+                                             artifact_commit=ARTIFACT_COMMIT, name=name) or BASE_URL + os.path.basename(ref_log_fn)
           else:
             ref_log_path = ref_log_fn if os.path.exists(ref_log_fn) else BASE_URL + os.path.basename(ref_log_fn)
 
-        pool_args.append((segment, cfg, args, cur_log_fn, ref_log_path, log_data[segment], fixture_params[segment]))
+        custom_params = {**(fixture_params[segment] or {}), **case_params} or None
+        pool_args.append((segment, name, cfg, args, cur_log_fn, ref_log_path, log_data[segment], custom_params))
 
-        log_paths[segment][cfg.proc_name]['ref'] = ref_log_path
-        log_paths[segment][cfg.proc_name]['new'] = cur_log_fn
+        log_paths[segment][name]['ref'] = ref_log_path
+        log_paths[segment][name]['new'] = cur_log_fn
 
     results: Any = defaultdict(dict)
     diffs: list = []

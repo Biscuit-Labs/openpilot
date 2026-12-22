@@ -10,7 +10,7 @@ from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, clamp_decel
 from opendbc.car.honda.bosch_launch import LaunchGainLearner, LaunchWindow
 from opendbc.car.honda.brake_onset import BRAKE_ONSET_CALIB, BrakeOnsetCompensation, OVERSHOOT_GAIN, OVERSHOOT_TAU_S
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
-from opendbc.car.honda.insight_long import INSIGHT_BRAKE_HILL_TAU_S, InsightLearners, InsightLongGuard, update_insight_braking
+from opendbc.car.honda.insight_long import INSIGHT_BRAKE_ALPHA_MAX, INSIGHT_BRAKE_HILL_TAU_S, InsightLearners, InsightLongGuard, update_insight_braking
 from opendbc.car.honda import odyssey_gas_response
 from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, ODYSSEY_CALIB, CivicGasLearner, LEARN_VERSION, gas_lookup_accel
 from opendbc.car.honda.values import CAR, HondaFlags, insight_gas_offset_enabled
@@ -627,8 +627,8 @@ class BoschLongitudinal:
     self.last_applied_brake = target
     self.accel = float(np.clip(target, self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
 
-    # Alpha is the learned 0..0.4 force bias in this profile. Include it once,
-    # before both the brake hysteresis and the zero-based gas lookup.
+    # Alpha is the learned 0..0.4 force bias in this profile. The zero-based gas
+    # lookup gets all of it, the brake hysteresis at most INSIGHT_BRAKE_ALPHA_MAX.
     force = target + drag * self.bosch_wind_factor + hill_brake + self.gas_alpha
     lookup = float(np.interp(force * self.bosch_gas_factor, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     self.gas = min(lookup, max(60.0, self.bosch_last_gas + 60.0))
@@ -638,7 +638,8 @@ class BoschLongitudinal:
     if not CC.enabled or not CC.longActive or CS.out.gasPressed or CS.out.brakePressed or self.guard_withhold:
       self.gas = 0.
     self.bosch_last_gas = self.gas
-    self.bosch_braking = update_insight_braking(self.bosch_braking, force - hill_brake + self.insight_hill_brake, CC.longActive)
+    brake_force = force - hill_brake + self.insight_hill_brake - max(0., self.gas_alpha - INSIGHT_BRAKE_ALPHA_MAX)
+    self.bosch_braking = update_insight_braking(self.bosch_braking, brake_force, CC.longActive)
     self.insight_force = force
     self.insight_drag = drag
     self.insight_limited = self.gas < lookup or target != accel or self.accel != target

@@ -169,8 +169,6 @@ def test_before_match_motion_override_and_replacement():
   assert -128 <= send() < 0
   measure(0.)
   assert send() == 0
-  del ci.CS.lowspeed_source
-  assert send() is None
   measure(18.)
   assert send() < 0
   ci.CS.out.standstill = True

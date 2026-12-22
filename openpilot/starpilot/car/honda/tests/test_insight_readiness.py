@@ -64,7 +64,7 @@ def test_no_entry_until_panda_match_and_preserve_factory_fault(card):
   assert log.OnroadEvent.EventName.accFaulted in events_for(card, accFaulted=True).names
 
 
-@pytest.mark.parametrize("loss", ["mismatch", "firmware", "extra", "missing", "invalid", "stale", "future", "motion"])
+@pytest.mark.parametrize("loss", ["mismatch", "firmware", "extra", "missing", "invalid", "stale", "future"])
 def test_profile_loss_immediately_disengages(card, loss):
   ps = panda()
   card.sm["pandaStates"] = [ps]
@@ -85,8 +85,6 @@ def test_profile_loss_immediately_disengages(card, loss):
     card.sm.logMonoTime["pandaStates"] -= insight.MAX_AGE_NS + 1
   elif loss == "future":
     card.sm.logMonoTime["pandaStates"] += insight.MAX_AGE_NS
-  elif loss == "motion":
-    del card.CI.CS.lowspeed_source
   lost = events_for(card)
   assert not card.CI.CC.insight_panda_ready and not card.CI.CC.insight_panda_authority
   assert log.OnroadEvent.EventName.accFaulted in lost.names

@@ -23,6 +23,7 @@ class LongProfileFeatureTests(unittest.TestCase):
     self.temp = tempfile.TemporaryDirectory()
     self.addCleanup(self.temp.cleanup)
     self.params = Params(self.temp.name)
+    self.params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)
     self.cp = SimpleNamespace(carFingerprint="TEST MODEL", openpilotLongitudinalControl=True,
                               pcmCruise=False, passive=False, notCar=False, dashcamOnly=False, carVin="VIN1")
     self.allowed = True

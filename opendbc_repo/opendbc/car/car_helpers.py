@@ -422,7 +422,11 @@ def get_car(can_recv: CanRecvCallable, can_send: CanSendCallable, set_obd_multip
                      exact_match and all(fingerprints[0].get(address) == length for address, length in
                        ((0x45, 8), (0x108, 8), (0x118, 6), (0x155, 8), (0x201, 5),
                         (0x20A, 8), (0x318, 8), (0x368, 8), (0x370, 8))))
-  if forced_candidate is not None and not confirmed_preap:
+  # fingerprint() re-matches cached ECU responses, even for a previously unsigned
+  # Insight. Never use the saved profile or a forced/fuzzy result to enable signed gas.
+  confirmed_insight = (alpha_long_allowed and not is_release and forced_candidate == candidate == HONDA.HONDA_INSIGHT
+                       and exact_match and source != CarParams.FingerprintSource.fixed)
+  if forced_candidate is not None and not confirmed_preap and not confirmed_insight:
     candidate = forced_candidate
     source = CarParams.FingerprintSource.fixed
     exact_match = True

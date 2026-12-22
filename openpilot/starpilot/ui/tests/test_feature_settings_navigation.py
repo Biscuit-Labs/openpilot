@@ -548,6 +548,7 @@ class FeatureNavigationTests(unittest.TestCase):
   def test_curve_page_uses_shared_large_input_rows(self):
     with tempfile.TemporaryDirectory() as directory:
       params = Params(directory)
+      params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)
       owner = FeatureSettingsOwner(params, lambda group: group in ("long", "curve"), vehicle_fingerprint=lambda: "TOYOTA COROLLA TSS2")
       hub = owner.snapshot("hub", parked=True, system_long=True, lateral_context=True, metric=False)
       self.assertIn("curve", [row.page for row in hub.rows])

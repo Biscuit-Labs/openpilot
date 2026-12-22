@@ -42,6 +42,7 @@ class TestGlobalFeaturePresentation(unittest.TestCase):
     directory = tempfile.TemporaryDirectory()
     self.addCleanup(directory.cleanup)
     self.params = Params(directory.name)
+    self.params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)
 
   def traffic_ui(self, cp, *, controller_source):
     ui = ui_fake()

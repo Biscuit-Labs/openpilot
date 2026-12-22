@@ -740,6 +740,8 @@ def generate_params_config(lr=None, CP=None, fingerprint=None, custom_params=Non
     "DisableLogging": False,
     # Reviewed historical replays predate the new-install AOL default. Explicit scenarios override this below.
     "AlwaysOnLateral": False,
+    # The plannerd references were recorded with the StarPilot planner, which was the default until 2026-12-22.
+    "UseStarPilotLongitudinalPlanner": True,
   }
 
   if custom_params is not None:

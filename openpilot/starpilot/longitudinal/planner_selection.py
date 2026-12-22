@@ -18,9 +18,9 @@ class PlannerSelection:
 def read_selection(params):
   raw, readable = read_saved(params, KEY, 8)
   valid = readable and raw in (None, b'0', b'1')
-  # Invalid/unreadable preference preserves the default planner. Only an exact
-  # saved Off selects upstream; no malformed prefix silently changes a drive.
-  return PlannerSelection(raw != b'0' or not readable, valid, raw)
+  # Off is the default (2026-12-22). Only an exact saved On selects the StarPilot
+  # planner; a missing, invalid or unreadable preference uses the default.
+  return PlannerSelection(readable and raw == b'1', valid, raw)
 
 
 def run_selected(params, starpilot_main, *, importer=import_module):

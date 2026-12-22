@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from opendbc.car.structs import car
 from openpilot.starpilot.aol.panda_faults import blocking_fault_mask
-from openpilot.starpilot.aol.vehicle import native_admission_key, native_matches_cp, native_profile_supported
+from openpilot.starpilot.aol.vehicle import monitoring_profile_supported, native_admission_key, native_matches_cp
 from openpilot.starpilot.aol.wire import INTENT_SERVICE, SAFETY_SERVICE, IntentState, decode_intent, decode_safety
 
 INTENT_MAX_AGE_NS = 30_000_000
@@ -285,7 +285,7 @@ def monitoring_lateral_engaged(sm, *, now_ns: int) -> bool:
     return False
   return bool(native.compatible and int(native.protocolVersion) == 1 and
               native.axisSessionId == axis.sessionId and
-              native_profile_supported(int(native.safetyModel), int(native.safetyParam)) and
+              monitoring_profile_supported(int(native.safetyModel), int(native.safetyParam)) and
               int(sm.logMonoTime[SAFETY_SERVICE]) <= now_ns and
               now_ns - int(sm.logMonoTime[SAFETY_SERVICE]) <= SAFETY_MAX_AGE_NS and
               int(native.observedMonoTime) <= now_ns <= int(native.validUntilMonoTime) and

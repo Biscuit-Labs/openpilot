@@ -1,6 +1,7 @@
 import json
 import math
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 from openpilot.starpilot.car.honda.bcan_turn_signals import _flag
 
@@ -17,47 +18,69 @@ def _meta_matches(path, version):
     return False
 
 
-INSIGHT_OFFSET_KEY = "HondaInsightGasOffsetLearners"
-INSIGHT_OFFSET_DEFAULTS = {"gasfactor": 1.0, "gasalpha": 0.0, "windfactor": 1.0}
+class InsightLearningParams:
+  """Keep the signed gas map's three corrections together and out of the shared Bosch profile."""
+  KEY = "HondaInsightGasOffsetLearners"
 
+  def __init__(self, params, owner):
+    self.params = params
+    self.owner = owner
+    profile = params.get(self.KEY)
+    if not isinstance(profile, dict):
+      profile = {}
 
-def _finite(value, default):
-  try:
-    value = float(value)
-  except (TypeError, ValueError, OverflowError):
-    return default
-  return value if math.isfinite(value) else default
+    def read(key, default, lo, hi):
+      value = profile.get(key)
+      return float(value) if value is not None and type(value) in (float, int) and lo <= value <= hi else default
+
+    owner.set_factors(read("HondaGasFactorParams", 1., .01, 3.), read("HondaWindFactorParams", 1., .1, 5.))
+    owner.gas_alpha = read("HondaGasAlphaParams", 0., 0., .4)
+    self.saved = profile
+    self.writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="insight-params")
+    self.pending = None
+    self.flush()
+
+  def flush(self, *, block=True):
+    values = {"HondaGasFactorParams": float(self.owner.bosch_gas_factor),
+              "HondaWindFactorParams": float(self.owner.bosch_wind_factor),
+              "HondaGasAlphaParams": float(self.owner.gas_alpha)}
+    # Serialize the final write behind the last periodic snapshot. A queued
+    # Params.put(block=False) could otherwise overwrite the final values later.
+    if block and self.pending is not None:
+      self.pending.result()
+      self.pending = None
+    if values != self.saved and all(math.isfinite(v) for v in values.values()):
+      if block:
+        self.params.put(self.KEY, values, block=True)
+      else:
+        self.pending = self.writer.submit(self.params.put, self.KEY, values, block=True)
+      self.saved = values
+
+  def persist(self, frame):
+    if frame > 0 and frame % 6000 == 0:
+      self.flush(block=False)
 
 
 class BoschLearningParams:
-  def __init__(self, params, owner, meta_path=LEARNER_META_PATH, insight_offset=False):
+  def __init__(self, params, owner, meta_path=LEARNER_META_PATH):
     self.params = params
     self.owner = owner
-    # Insight gas offset ON reads and writes only its own dict key; OFF (every other car, the default) only the legacy keys.
-    self.insight_offset = bool(insight_offset)
     factors = []
-    if self.insight_offset:
+    for key in ("HondaGasFactorParams", "HondaWindFactorParams"):
       try:
-        stored = params.get(INSIGHT_OFFSET_KEY, return_default=True)
-      except Exception:  # unregistered key (stale artifact), unreadable: defaults
-        stored = None
-      stored = stored if isinstance(stored, dict) else {}
-      factors = [_finite(stored.get("gasfactor"), 1.0), _finite(stored.get("windfactor"), 1.0)]
-    else:
-      for key in ("HondaGasFactorParams", "HondaWindFactorParams"):
-        try:
-          value = float(params.get(key, return_default=True))
-          if not math.isfinite(value):
-            value = 1.0
-        except (TypeError, ValueError, OverflowError, RuntimeError):
+        value = float(params.get(key, return_default=True))
+        if not math.isfinite(value):
           value = 1.0
-        factors.append(value)
+      except (TypeError, ValueError, OverflowError, RuntimeError):
+        value = 1.0
+      factors.append(value)
     version = getattr(owner, "learner_version", None)
     if version is not None and not _meta_matches(meta_path, version):
       # Saved factors came from different learner math: start this learner from its start value once and record it.
       start_gas = float(getattr(owner, "learner_start_gas", 1.0))
       factors = [start_gas, 1.0]
-      self._put_factors(start_gas, 1.0)
+      params.put("HondaGasFactorParams", start_gas)
+      params.put("HondaWindFactorParams", 1.0)
       try:
         tmp = meta_path + ".tmp"
         with open(tmp, "w") as f:
@@ -88,13 +111,6 @@ class BoschLearningParams:
         stored = None
       self.launch_learner.load(stored)
       self.launch_saved = self.launch_learner.gain
-
-  def _put_factors(self, gas, wind):
-    if self.insight_offset:
-      self.params.put(INSIGHT_OFFSET_KEY, {**INSIGHT_OFFSET_DEFAULTS, "gasfactor": gas, "windfactor": wind})
-    else:
-      self.params.put("HondaGasFactorParams", gas)
-      self.params.put("HondaWindFactorParams", wind)
 
   def _persist_launch(self, frame):
     """Slot 400 of the 6000-frame cycle (1 s after the last coast slot, clear of the factor write at 0); skips unchanged values."""
@@ -130,7 +146,8 @@ class BoschLearningParams:
       factors = (self.owner.bosch_gas_factor, self.owner.bosch_wind_factor)
       if factors == self.saved:
         return
-      self._put_factors(factors[0], factors[1])
+      self.params.put("HondaGasFactorParams", factors[0])
+      self.params.put("HondaWindFactorParams", factors[1])
       self.saved = factors
 
 

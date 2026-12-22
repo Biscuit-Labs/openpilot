@@ -169,6 +169,7 @@ def test_gm_distance_configuration_is_exact_and_preserves_other_actions(tmp_path
   from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
   from openpilot.starpilot.ui.feature_settings_state import FeaturePage
   params = Params(str(tmp_path))
+  params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)
   for cp in [*(pedal_params(car, setting=True, pedal=True) for car in PEDAL_BOLT_CAR),
              ascm_params(CAR.CHEVROLET_BOLT_EUV, alpha=True), ascm_params(CAR.CHEVROLET_VOLT, radar=True),
              ascm_params(CAR.CHEVROLET_VOLT_ASCM, sascm=True, alpha=True)]:

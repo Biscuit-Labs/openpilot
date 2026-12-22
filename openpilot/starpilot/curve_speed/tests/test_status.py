@@ -163,7 +163,7 @@ class TestCurveStatus(unittest.TestCase):
         stack.enter_context(patch.object(messaging, 'sub_sock', side_effect=sub_sock))
         stack.enter_context(patch.object(messaging, 'recv_one_or_none', return_value=None))
         with self.assertRaises(StopIteration):
-          plannerd.main()
+          plannerd.starpilot_main()
         counts = Counter(name for name, _raw in sent)
         self.assertEqual(counts['longitudinalPlan'], 2)
         self.assertEqual(counts['slcState'], 2)  # Shared optional status still publishes with both controllers off.

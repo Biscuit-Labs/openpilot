@@ -36,6 +36,7 @@ class FeatureSettingsOwnerFixture(unittest.TestCase):
     self.addCleanup(self.temp.cleanup)
     self.params = Params(self.temp.name)
     self.allowed = True
+    self.params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)
     self.groups = []
     self.fingerprint = "TOYOTA COROLLA TSS2"
     self.owner = FeatureSettingsOwner(self.params, self._authority, vehicle_fingerprint=lambda: self.fingerprint)

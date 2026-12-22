@@ -16,8 +16,7 @@ from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR, DBC, CarControllerParams
 
 OTHERS = (CAR.HONDA_CIVIC_BOSCH, CAR.HONDA_CRV_5G, CAR.HONDA_ACCORD, CAR.HONDA_ODYSSEY_5G_MMR)
-# INSIGHT_GAS_COMMAND_OFFSET is a DBC alias of the same 16 bits as GAS_COMMAND, so it moves whenever GAS_COMMAND does.
-INSIGHT_GAS_BRAKE_SIGNALS = {"GAS_COMMAND", "INSIGHT_GAS_COMMAND_OFFSET", "BRAKE_LIGHTS", "BRAKE_REQUEST"}
+INSIGHT_GAS_BRAKE_SIGNALS = {"GAS_COMMAND", "BRAKE_LIGHTS", "BRAKE_REQUEST"}
 STEPS = 96
 
 

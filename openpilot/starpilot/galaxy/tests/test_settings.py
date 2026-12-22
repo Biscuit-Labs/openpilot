@@ -31,6 +31,7 @@ class SettingsGatewayFixture(unittest.TestCase):
     temporary = tempfile.TemporaryDirectory()
     self.addCleanup(temporary.cleanup)
     self.params = Params(temporary.name)
+    self.params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)  # StarPilot-only rows are locked with the default planner
     native = ToyotaInterface.get_non_essential_params(ToyotaCar.TOYOTA_COROLLA_TSS2)
     cp = SimpleNamespace(carFingerprint="TOYOTA_COROLLA_TSS2", openpilotLongitudinalControl=True,
       pcmCruise=False, notCar=False, dashcamOnly=False, passive=False,

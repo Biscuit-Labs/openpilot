@@ -26,6 +26,7 @@ from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
 ])
 def setup(tmp_path, request):
   params = Params(str(tmp_path))
+  params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)
   cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
   assert cp.openpilotLongitudinalControl and cp.pcmCruise
   key, label, default = request.param
@@ -152,6 +153,7 @@ def test_galaxy_boost_slider_round_trip_and_planner_preference(tmp_path):
   from openpilot.starpilot.longitudinal.encouragement import BOOST_KEYS, BOOST_STRENGTH_KEYS, NudgePreferences
 
   params = Params(str(tmp_path))
+  params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)
   cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
   context = SimpleNamespace(sample=lambda: AuthorityContext(True, cp, b"current-honda-cp"))
   gateway = SettingsGateway(params, Mock(wraps=context), clock=lambda: 10.0)

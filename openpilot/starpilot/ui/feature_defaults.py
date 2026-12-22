@@ -33,7 +33,7 @@ BOOL_DEFAULTS = {
   WHEEL_OVERRIDE_KEY: False,
   "PauseLateralOnSignal": False,
   "LaneCentering": False, "LaneCenteringPauseOnSignal": True,
-  "CustomPersonalities": False, PLANNER_SELECTION_KEY: True,
+  "CustomPersonalities": False, PLANNER_SELECTION_KEY: False,
   LEAD_APPROACH_KEY: False,
   LEAD_TAKEOFF_KEY: False,
   DOWNHILL_KEY: False,

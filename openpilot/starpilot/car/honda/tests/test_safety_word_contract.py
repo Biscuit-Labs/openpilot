@@ -43,7 +43,7 @@ def c_words():
 def test_the_c_sources_still_compare_exact_words():
   words = c_words()
   # the parse found the lists it is meant to guard (a rename of `param` would otherwise pass this file silently)
-  assert {10, 8202, 8203, 260, 804, 544, 4096} <= set(words)
+  assert {10, 8202, 8203, 260, 804, 544, 1028, 4096} <= set(words)
 
 
 @pytest.mark.parametrize('word', sorted(BOSCH_WORDS | NIDEC_WORDS | set(c_words())))

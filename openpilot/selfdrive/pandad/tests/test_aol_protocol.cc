@@ -625,7 +625,7 @@ int main() {
     assert(aol_capable(stock_honda, 20U, VEHICLE_REGISTRY) == (classic || stock));
     assert(aol_runtime_enabled(false, stock_honda, VEHICLE_REGISTRY) == stock);
     stock_honda.safety_mode = 1U;
-    const bool nidec = word == 0U || word == 4U || word == 260U || word == 544U || word == 548U || word == 804U;
+    const bool nidec = word == 0U || word == 4U || word == 260U || word == 544U || word == 548U || word == 804U || word == 1028U;
     assert(aol_capable(stock_honda, 1U, VEHICLE_REGISTRY) == nidec);
     assert(aol_runtime_enabled(false, stock_honda, VEHICLE_REGISTRY) == nidec);
     stock_honda.capability_flags = 0U;
@@ -649,7 +649,7 @@ int main() {
     angle_honda.safety_mode = 1U;
     angle_honda.safety_param = static_cast<uint16_t>(word | 4096U);
     const uint16_t base = static_cast<uint16_t>(word & ~256U);
-    const bool nidec = base == 0U || base == 4U || base == 544U || base == 548U;   // 260 / 804 = 4 / 548 + profile bit 3
+    const bool nidec = base == 0U || base == 4U || base == 544U || base == 548U || base == 1028U;   // 260 / 804 = 4 / 548 + profile bit 3
     assert(aol_capable(angle_honda, 1U, VEHICLE_REGISTRY) == nidec);
     assert(aol_runtime_enabled(false, angle_honda, VEHICLE_REGISTRY) == nidec);
     // a Nidec angle-profile car (the Fit, profile 7) adds its profile in bits 15:13; Nidec accepts it exactly as the word

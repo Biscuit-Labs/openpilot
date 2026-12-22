@@ -36,7 +36,8 @@ inline bool honda_stock_aol_param(uint16_t param_raw) {
 // published aolSafetyWire and selfdrived raised commIssue from boot, Biscuit-Labs#149).
 inline bool honda_nidec_aol_param(uint16_t param_raw) {
   const uint16_t param = honda_param_without_angle(param_raw);
-  return (param == 0U) || (param == 4U) || (param == 260U) || (param == 544U) || (param == 548U) || (param == 804U);
+  return (param == 0U) || (param == 4U) || (param == 260U) || (param == 544U) || (param == 548U) || (param == 804U) ||
+         (param == 1028U);  // the manual Fit: 4 | NIDEC_MANUAL (1024)
 }
 
 inline constexpr AolSafetyProfile HONDA_STOCK_AOL_PROFILE{20U, honda_stock_aol_param, true};

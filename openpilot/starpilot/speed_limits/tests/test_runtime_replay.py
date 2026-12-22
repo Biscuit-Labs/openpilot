@@ -649,7 +649,7 @@ class RuntimeReplayTests(unittest.TestCase):
             mock.patch.object(plannerd.messaging, 'recv_one_or_none', return_value=None),
             mock.patch.dict('os.environ', {'SLC_REPLAY_RUNTIME': '1', 'REPLAY': '1'})):
         with self.assertRaises(StopReplay):
-          plannerd.main()
+          plannerd.starpilot_main()
     services = [service for service, _ in publisher.sent]
     self.assertIn('slcState', services)
     self.assertIn('longitudinalPlan', services)

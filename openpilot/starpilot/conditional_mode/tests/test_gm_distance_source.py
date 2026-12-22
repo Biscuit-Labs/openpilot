@@ -128,7 +128,7 @@ def test_gm_traffic_planner_lifecycle_starts_factory_conditional_owner(tmp_path)
         patch.object(plannerd.messaging, 'PubMaster') as publisher,
         patch.dict('os.environ', {}, clear=True)):
     try:
-      plannerd.main()
+      plannerd.starpilot_main()
     except EndLoop:
       pass
     else:

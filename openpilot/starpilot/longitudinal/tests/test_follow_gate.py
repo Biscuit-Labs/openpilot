@@ -145,6 +145,9 @@ CLOSING_CASES = {
   'speed_7p9': {"sm": {"v_ego": 7.9, "plan_drop": 0.0}},
   'no_lead': {"sm": {"lead": False}},
   'lead_vision_only': {"sm": {"radar": False}},
+  'lead_model_low_prob': {"sm": {"model_prob": 0.49}},
+  'lead_model_range_disagrees': {"sm": {"model_d": D_REL + 4.5}},
+  'lead_no_leads_v3': {"sm": {"leads_v3": False}},
   'cruise_binds': {"kw": {"a_cruise": MPC}},
   'cruise_lower': {"kw": {"a_cruise": MPC - 0.1}},
   'should_stop': {"sm": {"should_stop": True}},
@@ -183,6 +186,7 @@ def test_each_condition_closes_the_gate_alone(tmp_path, name):
   ('model_-0.3', {}, {"a_model": -0.3, "a_e2e": -0.3}),
   ('plan_1.9', {"plan_drop": 1.9}, {}),
   ('lat_0.55', {"curvature": 0.55 / V ** 2}, {}),
+  ('model_range_within_10pct', {"model_d": D_REL + 3.9}, {}),
 ])
 def test_boundaries_are_open(tmp_path, name, sm, kw):
   assert step(gate(tmp_path), make_sm(**sm), **kw) is not None

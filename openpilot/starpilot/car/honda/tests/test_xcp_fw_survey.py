@@ -13,6 +13,7 @@ from opendbc.car.honda.values import HondaFlags
 from opendbc.car.structs import car
 from openpilot.cereal import log as capnp_log
 from openpilot.selfdrive.pandad import can_list_to_can_capnp
+from openpilot.starpilot.car.honda import xcp_auto_setup
 from openpilot.starpilot.car.honda.extract_xcp_survey_from_rlog import extract_survey_from_targets
 import openpilot.starpilot.car.honda.xcp_fw_survey as survey_mod
 from openpilot.starpilot.car.honda.xcp_fw_survey import (
@@ -136,11 +137,13 @@ class _SurveyResponder:
 
 
 def test_fw_layout_resolution_and_fail_closed_gate():
-  assert len(_ARRAY_B_LAYOUT_BY_FW) == 18
+  assert len(_ARRAY_B_LAYOUT_BY_FW) == 19
   thr = _ARRAY_B_LAYOUT_BY_FW["36802-THR-A220"]
   assert (thr.array_b_base, thr.rec0, thr.kin_offset, thr.lat_offset) == (0x4003928C, 0x4003929C, 16, 22)
   tny = _ARRAY_B_LAYOUT_BY_FW["36802-TNY-A030"]
   assert (tny.array_b_base, tny.rec0, tny.kin_offset, tny.lat_offset) == (0x400360FC, 0x4003610C, 16, 22)
+  a050 = _ARRAY_B_LAYOUT_BY_FW["36802-TLA-A050"]
+  assert (a050.array_b_base, a050.rec0, a050.kin_offset, a050.lat_offset) == (0x40034478, 0x40034480, 18, 24)
   a080 = _ARRAY_B_LAYOUT_BY_FW["36802-TLA-A080"]
   assert (a080.array_b_base, a080.rec0, a080.kin_offset, a080.lat_offset) == (0x400333E8, 0x400333F0, 18, 24)
   twa080 = _ARRAY_B_LAYOUT_BY_FW["36802-TWA-A080"]
@@ -314,6 +317,7 @@ def test_run_xcpd_invokes_survey_for_unknown_fw(monkeypatch, tmp_path):
   events: list[tuple[str, dict]] = []
   monkeypatch.setattr(survey_mod.cloudlog, "event", lambda name, **kw: events.append((name, kw)))
   monkeypatch.setattr(survey_mod, "SURVEY_CTOR_PAGES", (0xA8000, 0xA9000))
+  xcp_auto_setup.write_state(xcp_auto_setup.DIR, fw="36802-TVA-A199", unlocked=True, survey="needed")  # the connected radar's unlock
 
   blob = bytes(_make_fake_flash_window(array_b_base=0x40034FA0, total_size=5456, anchor_off=0x0900))
   banner = (b"\xd5\x7f\xfe{SYSB_PLUS_HONDA_MY18_ACCORD_A199_XCPD").ljust(BANNER_LEN, b"\x00")

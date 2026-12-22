@@ -47,6 +47,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.controls.lib.accel_boost import lead_slowing
 from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.starpilot.car.honda.radar_camera_witness import RADAR_TO_CAMERA
 
 LaneChangeState = log.LaneChangeState
 
@@ -84,6 +85,10 @@ FULL_SPEED = 8.0  # m/s
 # there, so the lift comes in at any speed, up to the same floor. Not while the model asks for a
 # stop or a blinker is on. zoompilot's docs/zoompilot/e2e-set-speed.md, "Launch".
 LAUNCH_PROB = 0.5  # modelProb of the lead
+# lead_confirmed: the model lead (modelV2.leadsV3[0]) must be this sure and within this range of leadOne.dRel
+CONFIRM_MODEL_PROB = 0.5
+CONFIRM_DIST_TOL_M = 2.5  # m, or CONFIRM_DIST_TOL_FRAC of the range if more
+CONFIRM_DIST_TOL_FRAC = 0.10
 LAUNCH_V_LEAD_BP = [1.0, 2.0]  # m/s, under way
 LAUNCH_V_REL_BP = [0.3, 1.0]  # m/s, pulling away
 LAUNCH_A_LEAD_BP = [-0.3, 0.]  # m/s^2, not slowing
@@ -149,14 +154,26 @@ def lateral_accel_ahead(vel: np.ndarray, yaw_rate: np.ndarray, v_ego: float, ste
 
 
 def lead_confirmed(sm, lead) -> bool:
-  """Our "confirmed lead": leadOne is present and came from the radar bank (leadOne.radar), the Bosch-A 0x280-0x2FF object list.
-  That list is the windshield camera's (docs/BOSCH_A_OBJECT_LIST_IS_CAMERA.md), and `radar` is also True for a lead the XCP bridge
-  carries over a list dropout (starpilot/car/honda/radar.py:1082); a vision-only lead is `radar=False` (radar.py:1286).
-  zoompilot trusts the same flag (their radar is a Mazda radar).
+  """Our "confirmed lead": leadOne is present and came from the radar bank (leadOne.radar), the Bosch-A 0x280-0x2FF object list,
+  and comma vision agrees: modelV2.leadsV3[0] has prob >= CONFIRM_MODEL_PROB and its range (x - RADAR_TO_CAMERA, as radard publishes
+  the vision lead) is within max(CONFIRM_DIST_TOL_M, CONFIRM_DIST_TOL_FRAC * dRel) of leadOne.dRel.
+  The object list is the windshield camera's (docs/BOSCH_A_OBJECT_LIST_IS_CAMERA.md), and `radar` is also True for a lead the XCP bridge
+  carries over a list dropout (starpilot/car/honda/radar.py:1082); a vision-only lead is `radar=False` (radar.py:1286). The model is a
+  second camera-side opinion, so a lead the camera list and the model disagree on is not confirmed.
   """
-  # ATMv3 has no XCP-pairing flag yet, so radar=True is looser than the XCP check (about 88% of leads confirmed vs 42% with the XCP
-  # check on replay); porting the xcpLeadAccel publisher is a later change.
-  return bool(lead.present and lead.radar)
+  # Testing confirms with the camera bank plus model agreement, stricter than the radar flag alone. The replay figures (about 88% of
+  # leads confirmed by radar=True alone vs 42% with bob-unify-car's XCP check) are for the radar flag alone, not this combined check.
+  if not (lead.present and lead.radar):
+    return False
+  try:
+    model_lead = sm['modelV2'].leadsV3[0]
+    if model_lead.prob < CONFIRM_MODEL_PROB or len(model_lead.x) < 1:
+      return False
+    model_d = float(model_lead.x[0]) - RADAR_TO_CAMERA
+    return bool(math.isfinite(model_d) and math.isfinite(lead.dRel) and
+                abs(model_d - lead.dRel) <= max(CONFIRM_DIST_TOL_M, CONFIRM_DIST_TOL_FRAC * lead.dRel))
+  except (KeyError, IndexError, AttributeError, TypeError, ValueError):
+    return False
 
 
 def lead_launch(lead, v_ego: float, confirmed: bool) -> float:

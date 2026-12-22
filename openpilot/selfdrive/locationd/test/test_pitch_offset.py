@@ -201,7 +201,7 @@ class MotionSamples(dict):
 @pytest.mark.parametrize('fault', ['deviceMotion', 'carState', 'extrinsicsCalibration', 'orientation', 'inputsOK',
                                   'sensorsOK', 'posenetOK', 'canValid', 'speed', 'pitch', 'calibration'])
 def test_invalid_motion_between_fixes_discards_window_only(fault):
-  learner = PitchOffsetLearner(-.01)
+  learner = PitchOffsetLearner(-.01, wheel_travel=True)
   for second in (0, 1):
     learner.update_from_motion(MotionSamples(second), 'gpsLocation', -.02, True)
   sm = MotionSamples(1)
@@ -226,7 +226,7 @@ def test_invalid_motion_between_fixes_discards_window_only(fault):
 
 @pytest.mark.parametrize('service', ['deviceMotion', 'carState', 'extrinsicsCalibration', 'gpsLocation'])
 def test_stale_motion_cannot_teach_from_a_valid_fix(service):
-  learner = PitchOffsetLearner(-.01)
+  learner = PitchOffsetLearner(-.01, wheel_travel=True)
   for second in range(8):
     sm = MotionSamples(second)
     sm.logMonoTime[service] -= 2_000_000_000
@@ -236,7 +236,7 @@ def test_stale_motion_cannot_teach_from_a_valid_fix(service):
 
 @pytest.mark.parametrize('bias', [-0.01, 0.0, 0.01])
 def test_distance_weighted_pitch_on_changing_slopes(bias):
-  learner = PitchOffsetLearner()
+  learner = PitchOffsetLearner(wheel_travel=True)
   angles = [-.08, -.07, .02, .045, .065]
   speeds = [10., 15., 15., 25., 25.]
   altitude = 100.
@@ -251,7 +251,7 @@ def test_distance_weighted_pitch_on_changing_slopes(bias):
 
 @pytest.mark.parametrize('slope', [-.12, .12])
 def test_wheel_distance_is_distance_along_road(slope):
-  learner = PitchOffsetLearner()
+  learner = PitchOffsetLearner(wheel_travel=True)
   for i in range(3):
     # At 12% grade a 25 m interval along the road projects to less than 25 m horizontally.
     rise = 25. * slope / math.hypot(1., slope)
@@ -262,7 +262,7 @@ def test_wheel_distance_is_distance_along_road(slope):
 
 @pytest.mark.parametrize('accuracy', [0., -1., math.inf, math.nan])
 def test_missing_or_invalid_accuracy_cancels_partial_window(accuracy):
-  learner = PitchOffsetLearner(-.01)
+  learner = PitchOffsetLearner(-.01, wheel_travel=True)
   for i in range(5):
     learner.update(float(i), -.02, 25., True, 100., accuracy if i == 2 else 1.)
   assert learner.windows_used == 0 and learner.offset == -.01
@@ -271,7 +271,7 @@ def test_missing_or_invalid_accuracy_cancels_partial_window(accuracy):
 
 
 def test_receiver_change_cannot_bridge_two_altitude_references():
-  learner = PitchOffsetLearner(-.01)
+  learner = PitchOffsetLearner(-.01, wheel_travel=True)
   for second in (0, 1):
     learner.update_from_motion(MotionSamples(second), 'gpsLocation', -.02, True)
   for second in (2, 3, 4):
@@ -287,7 +287,16 @@ def test_receiver_change_cannot_bridge_two_altitude_references():
 
 @pytest.mark.parametrize('pitch', [0., math.pi])
 def test_infeasible_rise_or_reversed_projection_cannot_update(pitch):
-  learner = PitchOffsetLearner(-.01)
+  learner = PitchOffsetLearner(-.01, wheel_travel=True)
   for i in range(3):
     learner.update(float(i), pitch, 25., True, 100. + (0. if pitch else 30. * i), 1.)
   assert learner.windows_used == 0 and learner.offset == -.01
+
+
+def test_default_still_uses_sample_average_and_end_speed():
+  learner = PitchOffsetLearner()
+  angles = [-.05, .02, .04]
+  for i, speed in enumerate((10., 25., 25.)):
+    learner.update(float(i), angles[i], speed, True, 100., 1.)
+  assert learner.windows_used == 1
+  assert learner.offset == pytest.approx(sum(map(math.tan, angles)) / 3 * 2. / 1800., abs=1e-12)

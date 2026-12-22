@@ -532,7 +532,9 @@ class BoschLongitudinal:
       self.accel = self._update_brake_pid(CC, CS, self.accel)
     if self.low_speed_brake is None and actuators.longControlState == LongCtrlState.stopping:
       # MVL 87cbbd552: while stopping the request may fall at most 0.1 m/s^2 per s (Bosch-A: LowSpeedBrakeAssist has its own)
-      self.accel = max(self.accel, self.last_applied_brake - BOSCH_STOPPING_DECEL_RATE * 2 * DT_CTRL)
+      # A renewed Insight stop must not inherit the previous positive launch demand.
+      previous = min(self.last_applied_brake, 0.0) if self.CP.carFingerprint == CAR.HONDA_INSIGHT else self.last_applied_brake
+      self.accel = max(self.accel, previous - BOSCH_STOPPING_DECEL_RATE * 2 * DT_CTRL)
     self.last_applied_brake = self.accel
     self.accel = float(np.clip(self.accel, self.params.BOSCH_ACCEL_MIN, ACCEL_MAX_TAKEOFF))
     self.pre_pid_accel = pre_pid_accel

@@ -1,4 +1,4 @@
-"""Tests for the Alpha XCP lead policy (radar.py XCP_LEAD_POLICY, setting HondaXcpLeadPolicy), XcpRadarLogger shm export,
+"""Tests for the Alpha XCP lead policy (radar.py XCP_LEAD_POLICY, combined toggle AlphaHondaXcpRadarAssist), XcpRadarLogger shm export,
 and BoschALeadPolicy fusion with the policy armed. Grown from the maintainer's XCP assist test (commit 86bac14fef).
 """
 from __future__ import annotations
@@ -144,12 +144,12 @@ def _make_point(track_id: int = 22, d_rel: float = 28.0, y_rel: float = 0.2, v_r
 
 @pytest.fixture(autouse=True)
 def _armed_lead_policy(monkeypatch):
-  """These tests cover the Alpha lead policy, which radard arms only when the XCP Lead Policy (Alpha) setting is on."""
+  """These tests cover the Alpha lead policy, which radard arms only when the combined XCP Radar Assist toggle is on."""
   from openpilot.starpilot.car.honda import radar as _radar
   monkeypatch.setattr(_radar, "XCP_LEAD_POLICY", True)
 
 
-def test_assist_flag_file_gate(tmp_path):
+def test_assist_flag_file_gate(tmp_path, monkeypatch):
   # capability: supported Civic Bosch; hidden for unsupported vehicles (unchanged upstream gate).
   cp = _civic_cp()
   assert capability(cp) is not None
@@ -157,20 +157,32 @@ def test_assist_flag_file_gate(tmp_path):
   other = SimpleNamespace(brand="toyota", carFingerprint="TOYOTA_RAV4_TSS2_2023", radarUnavailable=False, notCar=False,
                           passive=False, dashcamOnly=False)
   assert capability(other) is None
-  # the lead policy follows its own saved setting, file-level like the other StarPilot rows; missing = off
-  from openpilot.starpilot.car.honda.xcp_radar_assist import LEAD_POLICY_KEY, lead_policy_enabled
+  # the lead policy follows the combined XCP Radar Assist toggle (file-level like the other StarPilot rows); default on
+  from openpilot.starpilot.car.honda import xcp_radar_assist as assist_mod
+  from openpilot.starpilot.car.honda.xcp_radar_assist import KEY, LEAD_POLICY_KEY, lead_policy_enabled
 
   class SavedParams:
     def get_param_path(self, key=""):
       return str(tmp_path / key)
 
   params = SavedParams()
+  from openpilot.starpilot.car.honda.tests.conftest import cp_with_radar_fw
+  cp = cp_with_radar_fw(_civic_cp())
   assert lead_policy_enabled(None) is False
-  assert lead_policy_enabled(params) is False
-  (tmp_path / LEAD_POLICY_KEY).write_bytes(b"1")
-  assert lead_policy_enabled(params) is True
-  (tmp_path / LEAD_POLICY_KEY).write_bytes(b"0")
-  assert lead_policy_enabled(params) is False
+  assert lead_policy_enabled(params) is False  # no CarParams = no connected radar FW to match: off
+  reads = []
+  with monkeypatch.context() as m:
+    m.setattr(assist_mod, "read_saved", lambda *a, **k: reads.append(a) or (None, True))
+    m.setattr(assist_mod, "runtime_unlocked", lambda *a, **k: reads.append(a) or True)
+    assert lead_policy_enabled(params) is False and reads == []  # no CarParams: off before any state read
+  assert lead_policy_enabled(params, cp) is True  # nothing saved = the default, on (conftest provides the unlock)
+  (tmp_path / KEY).write_bytes(b"1")
+  assert lead_policy_enabled(params, cp) is True
+  (tmp_path / KEY).write_bytes(b"0")
+  assert lead_policy_enabled(params, cp) is False
+  (tmp_path / KEY).write_bytes(b"1")
+  (tmp_path / LEAD_POLICY_KEY).write_bytes(b"0")  # the deprecated key is ignored
+  assert lead_policy_enabled(params, cp) is True
   # arm_lead_policy is the only switch radard flips
   radar_mod.arm_lead_policy(False)
   assert radar_mod.XCP_LEAD_POLICY is False
@@ -249,8 +261,8 @@ def test_policy_gates_reject_stale_coasting_ghost_lowconf_and_clutter():
                       "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False}, -2.0),
     ("ghost", t0, {"stage": "measured", "kin_age_ms": 20.0, "ghost": True, "flags": 0xE0E0, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1,
                    "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False}, -2.0),
-    ("low_conf", t0, {"stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xF040, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1,
-                      "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False}, -2.0),
+    ("ghost_flag_bit", t0, {"stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xF060, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1,
+                            "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False}, -2.0),
     ("immature_age", t0, {"stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xE0C0, "age": 4, "dRel_m": 28.0, "yRel_m": 0.1,
                           "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": False}, -2.0),
     ("stationary_clutter", t0, {"stage": "measured", "kin_age_ms": 20.0, "ghost": False, "flags": 0xE0C0, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1,
@@ -263,6 +275,17 @@ def test_policy_gates_reject_stale_coasting_ghost_lowconf_and_clutter():
     rr = SimpleNamespace(points=[_make_point(22, 28.0, 0.1, op_vrel, measured=True)])
     pol.update_tracks(_make_sm(t0, frame=1), rr, rad)
     assert rad.tracks[22].vRel == op_vrel, f"{name} should have been rejected"
+
+  # Bit 0x1000 (low cls_conf band, 0xF040) without ghost bit 0x0020 is accepted under XCP_LEAD_POLICY.
+  pol_lc = BoschALeadPolicy(xcp_assist=True, xcp_path=None)
+  rad_lc = _dummy_radar()
+  low_conf_ok = {"stage": "measured", "kin_age_ms": 20.0, "kin_updated_ns": t0, "kin_changed_ns": t0,
+                 "ghost": False, "flags": 0xF040, "age": 30, "dRel_m": 28.0, "yRel_m": 0.1,
+                 "lat_valid": True, "vRel_mps": -4.0, "ax_mps2": -2.0, "trust_accel": True}
+  pol_lc.set_xcp_snapshot({"mono_ns": t0, "tracks_by_op_id": {"22": low_conf_ok}, "targets": [low_conf_ok]})
+  pol_lc.update_tracks(_make_sm(t0, frame=1), SimpleNamespace(points=[_make_point(22, 28.0, 0.1, -2.0, measured=True)]), rad_lc)
+  assert rad_lc.tracks[22].xcp_active is True
+  assert rad_lc.tracks[22].vRel == -4.0
 
 
 def test_xcp_logger_shm_export_and_trailer_fallback_replay(tmp_path):
@@ -1685,7 +1708,10 @@ def test_t1b_model_witnessed_low_side_gate_accepts_up_to_10_lower_only_with_mode
   assert q(model=((58.0, -1.5),)) is False              # model lead does not read more closing than the camera
   assert q(model=((58.0, -3.0),)) is False              # XCP reads 5.5 more closing than the model: contradicts it
   assert q(vx=-11.5, model=((58.0, -11.0),)) is False   # 10.5 m/s below the list point: past the new limit
-  assert q(d=75.0, x=76.0, model=((73.0, -8.0),)) is False  # outside 70 m: stock gate
+  assert q(d=75.0, x=76.0, model=((73.0, -8.0),)) is True   # outside 70 m: T1c (on by default) extends T1b past 70 m
+  monkeypatch.setattr(radar_mod, "XCP_LOW_SIDE_MODEL_FAR", False)
+  assert q(d=75.0, x=76.0, model=((73.0, -8.0),)) is False  # outside 70 m with T1c off: stock gate
+  monkeypatch.setattr(radar_mod, "XCP_LOW_SIDE_MODEL_FAR", True)
   assert q(vx=-5.5, model=None) is True                 # inside the old T1 limit nothing changed
 
 
@@ -1769,3 +1795,368 @@ def test_lead_policy_key_is_a_listed_param():
   from openpilot.starpilot.car.honda.xcp_radar_assist import LEAD_POLICY_KEY
   listed = set(re.findall(r'\{"([A-Za-z0-9_]+)",\s*\{', (Path(__file__).resolve().parents[4] / 'common' / 'params_keys.h').read_text()))
   assert KEY in listed and LEAD_POLICY_KEY in listed
+
+
+def test_r2_far_cluster_upper_bound_16m():
+  assert radar_mod.XCP_R2_FAR_HI_M == 16.0
+  pt = _make_point(22, 40.0, 0.1, -2.0, measured=True)
+  # X - d_cam = +15.5 m with |Vx - v_ref| = 0.5 <= 2.0 -> accepted
+  assert _qual(_target(x=55.5, y=0.1, vx=-2.5), pt)[0] is True
+  # X - d_cam = +16.5 m -> rejected (past far-cluster upper bound)
+  assert _qual(_target(x=56.5, y=0.1, vx=-2.5), pt)[0] is False
+  # X - d_cam = +12.0 m with |Vx - v_ref| = 3.5 > 2.0 -> rejected (speed check still enforced)
+  assert _qual(_target(x=52.0, y=0.1, vx=1.5), pt)[0] is False
+
+
+def test_snapshot_drops_emptied_slot():
+  # Emptied radar slot reading dRel/vRel/ax all zero while still flagged "measured" must not enter the XCP snapshot.
+  def row(d, v, a):
+    return SimpleNamespace(
+      stage="measured", ghost=False, latUpdatedNs=1, opTrackId=47, slot=9, radarTrackId=2273, age=80, flags=0xE0D0,
+      dRelM=d, yRelM=0.2, vRelMps=v, axMps2=a, kinAgeMs=6.0, kinUpdatedNs=1, kinChangedNs=1, kinValueChanges=3,
+      trustAccel=True,
+    )
+  snap = radar_mod._snapshot_from_xcp_radar_msg(SimpleNamespace(targets=[row(0.0, 0.0, 0.0)]), 1)
+  assert snap["targets"] == [] and snap["tracks_by_op_id"] == {}
+  snap = radar_mod._snapshot_from_xcp_radar_msg(SimpleNamespace(targets=[row(4.3, -0.1, 0.26)]), 1)
+  assert len(snap["targets"]) == 1 and "47" in snap["tracks_by_op_id"]
+
+
+def test_t1c_low_side_model_far_allows_witnessed_beyond_70m(monkeypatch):
+  monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)  # _stock_rules switches the tweaks off; T1c/T1d live inside them
+  # Beyond 70 m, unwitnessed low-side dv=5 m/s stays rejected, while model-witnessed dv=7 m/s is accepted under T1c.
+  pt = _make_point(22, 85.0, 0.1, -1.0, measured=True)
+  tgt_unwitnessed = _target(x=85.0, y=0.1, vx=-6.0)
+  assert _qual(tgt_unwitnessed, pt)[0] is False
+  tgt_far_closing = _target(x=85.0, y=0.1, vx=-8.0)
+  model_leads = [(86.0, -7.0)]
+  assert _qual(tgt_far_closing, pt, model_leads=model_leads)[0] is True
+  monkeypatch.setattr(radar_mod, "XCP_LOW_SIDE_MODEL_FAR", False)
+  assert _qual(tgt_far_closing, pt, model_leads=model_leads)[0] is False
+
+
+def test_t1d_high_side_newborn_requires_young_non_urgent_and_model_witness(monkeypatch):
+  monkeypatch.setattr(radar_mod, "XCP_LEAD_TWEAKS", True)  # _stock_rules switches the tweaks off; T1c/T1d live inside them
+  # Newborn non-urgent track (d=45 m, pv=-2.0 -> TTC=22.5 s) with XCP +4.5 m/s faster and model agreeing.
+  pt = _make_point(22, 45.0, 0.1, -2.0, measured=True)
+  tgt = _target(x=45.0, y=0.1, vx=2.5)
+  model_leads = [(45.5, 2.0)]
+  assert _qual(tgt, pt, model_leads=model_leads, track_age_s=1.0)[0] is True
+  # Rejected once track is older than 4 s, without model witness, when urgent (close range or short TTC), or when T1d is off.
+  assert _qual(tgt, pt, model_leads=model_leads, track_age_s=5.0)[0] is False
+  assert _qual(tgt, pt, model_leads=None, track_age_s=1.0)[0] is False
+  pt_close = _make_point(22, 20.0, 0.1, -2.0, measured=True)
+  assert _qual(_target(x=20.0, y=0.1, vx=2.5), pt_close, model_leads=[(20.5, 2.0)], track_age_s=1.0)[0] is False
+  pt_ttc = _make_point(22, 32.0, 0.1, -10.0, measured=True)  # TTC = 3.2 s < 4.0 s
+  assert _qual(_target(x=32.0, y=0.1, vx=-5.5), pt_ttc, model_leads=[(32.5, -6.0)], track_age_s=1.0)[0] is False
+  monkeypatch.setattr(radar_mod, "XCP_HIGH_SIDE_NEWBORN", False)
+  assert _qual(tgt, pt, model_leads=model_leads, track_age_s=1.0)[0] is False
+
+
+def test_anchor_only_toggle_arm_and_candidates(monkeypatch, tmp_path):
+  from openpilot.starpilot.car.honda.xcp_radar_assist import ANCHOR_ONLY_KEY, anchor_only_enabled
+
+  class _FakeParams:
+    def __init__(self, root):
+      self.root = root
+    def get_param_path(self, key):
+      return str(self.root / key)
+
+  params = _FakeParams(tmp_path)
+  assert anchor_only_enabled(params) is True  # default on: no saved file
+  (tmp_path / ANCHOR_ONLY_KEY).write_bytes(b"1")
+  assert anchor_only_enabled(params) is True
+  (tmp_path / ANCHOR_ONLY_KEY).write_bytes(b"0")
+  assert anchor_only_enabled(params) is False
+
+  assert radar_mod.XCP_ANCHOR_ONLY is False
+  radar_mod.arm_anchor_only(True)
+  try:
+    assert radar_mod.XCP_ANCHOR_ONLY is True
+    rd = radar_mod.BoschALeadPolicy.__new__(radar_mod.BoschALeadPolicy)
+    rd.xcp_assist = True
+    rd.v_ego = 20.0
+    t_active = SimpleNamespace(xcp_active=True, xcp_hold_age=-1.0, vLead=22.0)
+    t_hold_ok = SimpleNamespace(xcp_active=False, xcp_hold_age=0.4, vLead=19.0)
+    t_hold_fast = SimpleNamespace(xcp_active=False, xcp_hold_age=0.4, vLead=22.0)
+    t_unanchored = SimpleNamespace(xcp_active=False, xcp_hold_age=-1.0, vLead=18.0)
+    rd.tracks = {1: t_active, 2: t_hold_ok, 3: t_hold_fast, 4: t_unanchored}
+    leads = [SimpleNamespace(prob=0.9, v=[18.0]), SimpleNamespace(prob=0.1, v=[10.0])]
+    # cam_floor = 20 + 18 - 20 + 1.5 = 19.5 -> t_active (active) and t_hold_ok (19.0 <= 19.5) pass; t_hold_fast & t_unanchored filtered out.
+    cands = rd._lead_policy_candidates(leads, 20.0)
+    assert set(cands) == {1, 2}
+    # Without a confident vision lead, only actively XCP-paired tracks remain eligible.
+    low_prob_leads = [SimpleNamespace(prob=0.1, v=[18.0])]
+    assert set(rd._lead_policy_candidates(low_prob_leads, 20.0)) == {1}
+  finally:
+    radar_mod.arm_anchor_only(False)
+  assert radar_mod.XCP_ANCHOR_ONLY is False
+
+
+def test_anchor_only_handoff_and_kinematic_hold(monkeypatch):
+  monkeypatch.setattr(radar_mod, "XCP_ANCHOR_ONLY", True)
+  rd = radar_mod.BoschALeadPolicy.__new__(radar_mod.BoschALeadPolicy)
+  rd.xcp_assist = True
+  rd.v_ego = 20.0
+  rd.tracks = {}
+  radar = SimpleNamespace(kalman_params=_DummyKalman(radar_mod.DT_MDL), v_ego_hist=[20.0])
+  t0 = 100_000_000_000
+  pt = _make_point(7, 30.0, 0.1, -2.0, measured=True)
+  # Seed an existing track with non-zero camera accel in base_kf.
+  tr = radar_mod.Track(7, 18.0, radar.kalman_params)
+  tr.cnt = 5
+  tr.base_cnt = 5
+  tr.base_kf.set_x([[18.0], [-1.8]])
+  rd.tracks[7] = tr
+  # Handoff in anchor-only mode must seed accel = 0.0 (ignoring camera base_kf accel).
+  m = _target(x=31.0, y=0.1, vx=-1.0, kin_upd=t0, kin_chg=t0)
+  tr = rd._lead_policy_update_track(7, pt, radar, t0, {7: m}, tr, 18.0, True, -2.0, 18.0)
+  assert tr.xcp_active is True
+  assert abs(tr.aLeadK) < 1e-6
+  assert abs(tr.dRel - 31.0) < 1e-6
+  # Pairing drop starts a 1.0 s kinematic hold (aLeadK = 0.0, dRel advances kinematically, no ramp into camera).
+  t1 = t0 + 50_000_000
+  pt_drop = _make_point(7, 25.0, 0.1, -5.0, measured=True)
+  tr = rd._lead_policy_update_track(7, pt_drop, radar, t1, {}, tr, 15.0, True, -5.0, 15.0)
+  assert tr.xcp_active is False
+  assert 0.0 < tr.xcp_hold_age < radar_mod.XCP_ANCHOR_HOLD_S
+  assert abs(tr.vLead - 19.0) < 1e-6
+  assert abs(tr.aLeadK) < 1e-6
+  assert abs(tr.dRel - (31.0 + (-1.0) * radar_mod.DT_MDL)) < 1e-6
+  # R3 shadow cap must NOT pull down a held track in anchor-only mode.
+  rd._shadow_published = [{"vRel": -5.0, "vLead": 15.0, "present": True, "radar": True}, None]
+  lead_out = [{"vRel": -1.0, "vLead": 19.0, "present": True, "radar": True}, {"present": False}]
+  applied = rd._lead_policy_apply_shadow(lead_out, [tr, None])
+  assert applied[0]["vRel"] == -1.0
+
+
+def test_anchor_only_stale_bit14_and_coasting_grace(monkeypatch):
+  pt = _make_point(14, 45.0, 0.1, -2.0, measured=True)
+  locked_key = (18, 100)
+  # Stale with bit 14 set (0xe240) and kin_age=250 ms: rejected when anchor-only is off, accepted when on.
+  tgt_stale = {**_target(x=45.5, y=0.1, vx=-2.1, slot=18, rtid=100, op=14, stage="stale", kin_age=250.0), "flags": 0xE240}
+  assert _qual(tgt_stale, pt)[0] is False
+  monkeypatch.setattr(radar_mod, "XCP_ANCHOR_ONLY", True)
+  assert _qual(tgt_stale, pt)[0] is True
+  # Exceeding 300 ms or clearing bit 14 still rejects.
+  assert _qual({**_target(x=45.5, y=0.1, vx=-2.1, slot=18, rtid=100, op=14, stage="stale", kin_age=320.0), "flags": 0xE240}, pt)[0] is False
+  assert _qual({**_target(x=45.5, y=0.1, vx=-2.1, slot=18, rtid=100, op=14, stage="stale", kin_age=250.0), "flags": 0xA240}, pt)[0] is False
+  # Coasting (0xb040): never acquired unlocked, bridged <=0.35 s when locked, dropped >0.35 s.
+  tgt_coast = {**_target(x=45.5, y=0.1, vx=-2.1, slot=18, rtid=100, op=14, stage="coasting", kin_age=20.0), "flags": 0xB040}
+  assert _qual(tgt_coast, pt, locked_slot_key=None, coast_elapsed_s=0.0)[0] is False
+  assert _qual(tgt_coast, pt, locked_slot_key=locked_key, coast_elapsed_s=0.20)[0] is True
+  assert _qual(tgt_coast, pt, locked_slot_key=locked_key, coast_elapsed_s=0.40)[0] is False
+  # Snapshot parser preserves stale/coasting under anchor-only (non-ghost, latUpdatedNs > 0) while keeping tracks_by_op_id measured-only.
+  row = SimpleNamespace(
+    slot=18, radarTrackId=100, age=10, stage="coasting", ghost=False, flags=0xB040, latUpdatedNs=1, opTrackId=14,
+    dRelM=45.5, yRelM=0.1, vRelMps=-2.1, axMps2=0.0, kinAgeMs=20.0, kinUpdatedNs=1, kinChangedNs=1, kinValueChanges=3, trustAccel=False,
+  )
+  snap = radar_mod._snapshot_from_xcp_radar_msg(SimpleNamespace(targets=[row]), 1)
+  assert len(snap["targets"]) == 1 and snap["tracks_by_op_id"] == {}
+
+
+def test_anchor_only_native_xcp_track_lifecycle(monkeypatch):
+  from openpilot.starpilot.car.honda import radar_lead_policy as lp
+
+  monkeypatch.setattr(radar_mod, "XCP_ANCHOR_ONLY", True)
+  rd = radar_mod.BoschALeadPolicy.__new__(radar_mod.BoschALeadPolicy)
+  rd.xcp_assist = True
+  rd.v_ego = 20.0
+  rd.tracks = {}
+  radar = SimpleNamespace(kalman_params=_DummyKalman(radar_mod.DT_MDL), v_ego_hist=[20.0])
+  t0 = 100_000_000_000
+
+  # Start with a camera-bank track (tid=14) anchored to slot 18.
+  pt = _make_point(14, 40.0, 0.2, -3.0, measured=True)
+  m = _target(x=40.5, y=0.1, vx=-3.0, slot=18, rtid=100, op=14, kin_upd=t0, kin_chg=t0, kin_age=10.0)
+  tr_cam = rd._lead_policy_update_track(14, pt, radar, t0, {14: m}, None, 17.0, True, -3.0, 17.0)
+  assert tr_cam.xcp_active is True
+
+  # Next cycle: camera bank drifts away (unmatched -> enters hold), while XCP slot 18 is still measured.
+  t1 = t0 + 50_000_000
+  prev_slots = rd._lead_policy_capture_prev_slots()
+  pt_drift = _make_point(14, 33.0, 0.2, 0.2, measured=True)
+  rd._lead_policy_update_track(14, pt_drift, radar, t1, {}, tr_cam, 20.2, True, 0.2, 20.2)
+  m1 = _target(x=40.3, y=0.1, vx=-3.2, slot=18, rtid=100, op=14, kin_upd=t1, kin_chg=t1, kin_age=12.0)
+  rd._lead_policy_sync_native_xcp_tracks({"targets": [m1]}, {}, radar, t1, prev_slots)
+
+  native_id = lp.XCP_NATIVE_TRACK_ID_BASE + 18
+  assert native_id in rd.tracks
+  assert rd.tracks[native_id].xcp_active is True
+  assert abs(rd.tracks[native_id].dRel - 40.3) < 1e-6
+  assert abs(rd.tracks[native_id].vRel - (-3.2)) < 1e-6
+  # Stale hold on tid=14 must be cleared so only the native track is exposed in candidates.
+  assert rd.tracks[14].xcp_hold_age < 0.0
+  leads = [SimpleNamespace(prob=0.9, v=[17.0])]
+  assert set(rd._lead_policy_candidates(leads, 20.0)) == {native_id}
+
+  # When XCP drops slot 18, native track enters kinematic hold and is pruned after XCP_ANCHOR_HOLD_S.
+  t2 = t1 + 50_000_000
+  prev_slots = rd._lead_policy_capture_prev_slots()
+  rd._lead_policy_sync_native_xcp_tracks({"targets": []}, {}, radar, t2, prev_slots)
+  assert native_id in rd.tracks and rd.tracks[native_id].xcp_active is False and rd.tracks[native_id].xcp_hold_age > 0.0
+  for step in range(25):
+    rd._lead_policy_sync_native_xcp_tracks({"targets": []}, {}, radar, t2 + (step + 1) * 50_000_000, {})
+  assert native_id not in rd.tracks
+
+  # When camera bank re-acquires slot 18, native track is immediately removed (no duplicates).
+  t3 = t2 + 2_000_000_000
+  m3 = _target(x=35.0, y=0.1, vx=-2.0, slot=18, rtid=100, op=14, kin_upd=t3, kin_chg=t3, kin_age=10.0)
+  rd._lead_policy_sync_native_xcp_tracks({"targets": [m3]}, {}, radar, t3, {})
+  assert native_id in rd.tracks
+  rd._lead_policy_sync_native_xcp_tracks({"targets": [m3]}, {14: m3}, radar, t3 + 50_000_000, {})
+  assert native_id not in rd.tracks
+
+
+def _native_gate_policy(v_ego: float):
+  rd = radar_mod.BoschALeadPolicy.__new__(radar_mod.BoschALeadPolicy)
+  rd.v_ego = v_ego
+  rd._native_release_cnt = {}
+  return rd
+
+
+def test_native_lead_gate_blocks_stopped_native_vs_moving_vision():
+  from openpilot.starpilot.car.honda import radar_lead_policy as lp
+
+  # Route 000001d0 seg 20 t=1253.6: stopped roadside native track (cnt=1) vs confident vision at 7.06 m/s.
+  rd = _native_gate_policy(13.08)
+  nid = lp.XCP_NATIVE_TRACK_ID_BASE + 5
+  cam = SimpleNamespace(dRel=48.48, vLead=14.6, cnt=40)
+  stopped = SimpleNamespace(dRel=48.48, vLead=0.0, cnt=1)
+  vision = SimpleNamespace(x=[50.0], prob=0.62, v=[7.06])
+  assert set(rd._lead_policy_native_gate({59: cam, nid: stopped}, vision, 13.08, -1)) == {59}
+  # The stopped rule also releases a native track that is already the lead (held), even when it is well established.
+  assert rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=48.48, vLead=0.0, cnt=30)}, vision, 13.08, nid) == {}
+  # A genuinely stopped lead that vision also reads as (nearly) stopped is not blocked.
+  slow_vision = SimpleNamespace(x=[50.0], prob=0.9, v=[0.5])
+  assert set(rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=48.48, vLead=0.0, cnt=30)}, slow_vision, 13.08, nid)) == {nid}
+
+
+def test_native_lead_gate_takeover_needs_count_and_speed_agreement():
+  from openpilot.starpilot.car.honda import radar_lead_policy as lp
+
+  rd = _native_gate_policy(20.0)
+  nid = lp.XCP_NATIVE_TRACK_ID_BASE + 7
+  vision = SimpleNamespace(x=[50.0], prob=0.9, v=[18.0])  # vision vLead 18.0 m/s
+  gate = rd._lead_policy_native_gate
+  assert gate({nid: SimpleNamespace(dRel=48.48, vLead=18.5, cnt=1)}, vision, 20.0, -1) == {}          # too new to take over
+  assert set(gate({nid: SimpleNamespace(dRel=48.48, vLead=18.5, cnt=2)}, vision, 20.0, -1)) == {nid}  # old enough, speeds agree
+  assert gate({nid: SimpleNamespace(dRel=48.48, vLead=14.5, cnt=9)}, vision, 20.0, -1) == {}          # 3.5 m/s off vision
+  # Once it is the lead, the count and takeover-speed rules no longer apply (only the stopped rule does).
+  assert set(gate({nid: SimpleNamespace(dRel=48.48, vLead=14.5, cnt=1)}, vision, 20.0, nid)) == {nid}
+
+
+def test_native_lead_gate_without_confident_vision_and_when_off(monkeypatch):
+  from openpilot.starpilot.car.honda import radar_lead_policy as lp
+
+  rd = _native_gate_policy(13.0)
+  nid = lp.XCP_NATIVE_TRACK_ID_BASE + 3
+  weak = SimpleNamespace(x=[50.0], prob=0.2, v=[9.0])
+  # Below the lead-detection probability the speed rules do not apply; the count rule still does.
+  assert set(rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=48.48, vLead=9.0, cnt=4)}, weak, 13.0, -1)) == {nid}
+  assert rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=48.48, vLead=9.0, cnt=1)}, weak, 13.0, -1) == {}
+  # Gate off: candidates pass through untouched.
+  monkeypatch.setattr(lp, "XCP_NATIVE_GATE", False)
+  cands = {nid: SimpleNamespace(dRel=48.48, vLead=0.0, cnt=1)}
+  assert rd._lead_policy_native_gate(cands, SimpleNamespace(x=[50.0], prob=0.9, v=[9.0]), 13.0, -1) is cands
+
+
+def test_native_lead_gate_novision_stopped_far_needs_ego_slowing():
+  from openpilot.starpilot.car.honda import radar_lead_policy as lp
+
+  # Route 000001cf seg 5 t=283.4: stopped native 10003 at 25 -> 17 m, model prob 0.03, ego accelerating 3 -> 6.5 m/s.
+  nid = lp.XCP_NATIVE_TRACK_ID_BASE + 3
+  weak = SimpleNamespace(x=[50.0], prob=0.03, v=[3.0])
+  far = SimpleNamespace(dRel=24.2, vLead=0.1, cnt=4)
+  rd = _native_gate_policy(3.0)
+  for v in (3.0, 3.1, 3.2, 3.3, 3.4, 3.5, 3.6, 3.7, 3.8, 3.9, 4.0):  # ego speeding up: far stopped native cannot take
+    rd.v_ego = v
+    rd._lead_policy_note_v_ego()
+  assert rd._lead_policy_native_gate({nid: far}, weak, rd.v_ego, -1) == {}
+  # Already the lead: not released by this rule.
+  assert set(rd._lead_policy_native_gate({nid: far}, weak, rd.v_ego, nid)) == {nid}
+  # Closer than NOVISION_MIN_D_M: allowed (000001c0 s20 t=1234.8, stopped object 3.8 m ahead at 1.5 m/s).
+  near = SimpleNamespace(dRel=lp.XCP_NATIVE_GATE_NOVISION_MIN_D_M - 0.1, vLead=0.1, cnt=4)
+  assert set(rd._lead_policy_native_gate({nid: near}, weak, rd.v_ego, -1)) == {nid}
+  # Far but the ego is slowing (000001cb s13 t=819.7, 21 m while braking 4 -> 1 m/s): allowed.
+  rd = _native_gate_policy(4.1)
+  for i in range(lp.XCP_NATIVE_GATE_NOVISION_SLOW_FRAMES + 1):
+    rd.v_ego = 4.1 - 0.1 * i
+    rd._lead_policy_note_v_ego()
+  assert set(rd._lead_policy_native_gate({nid: far}, weak, rd.v_ego, -1)) == {nid}
+  # A moving native is never touched by this rule.
+  rd = _native_gate_policy(4.0)
+  assert set(rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=24.2, vLead=5.0, cnt=4)}, weak, 4.0, -1)) == {nid}
+
+
+def test_native_lead_gate_ego_history_fed_once_per_frame():
+  src = Path(radar_mod.__file__).read_text()
+  assert src.count("self._lead_policy_note_v_ego()") == 1
+
+
+def test_native_lead_gate_wired_into_lead_selection():
+  # leads() must pass the gated candidates (per lead index, with that index's preferred id) to get_lead.
+  src = Path(radar_mod.__file__).read_text()
+  assert "self._lead_policy_native_gate(lead_candidates, leads[index], model_v_ego, self.prev_lead_track_ids[index], index)," in src
+
+
+def test_native_lead_gate_releases_held_native_on_other_object_after_debounce():
+  from openpilot.starpilot.car.honda import radar_lead_policy as lp
+
+  # Route 000001cc seg 7 t=470.5: held native track on an adjacent-lane car pacing at 39 m, +5 m/s over a slowing
+  # vision lead at ~55 m. Released after XCP_NATIVE_GATE_RELEASE_FRAMES consecutive frames, not before.
+  rd = _native_gate_policy(13.9)
+  nid = lp.XCP_NATIVE_TRACK_ID_BASE + 21
+  tr = SimpleNamespace(dRel=39.2, vLead=13.5, cnt=20)
+  vision = SimpleNamespace(x=[57.0], prob=0.84, v=[8.3])
+  for _ in range(lp.XCP_NATIVE_GATE_RELEASE_FRAMES - 1):
+    assert set(rd._lead_policy_native_gate({nid: tr}, vision, 13.9, nid)) == {nid}
+  assert rd._lead_policy_native_gate({nid: tr}, vision, 13.9, nid) == {}
+  # One frame where the condition fails resets the count.
+  rd._lead_policy_native_gate({nid: tr}, SimpleNamespace(x=[57.0], prob=0.84, v=[12.0]), 13.9, nid)
+  assert set(rd._lead_policy_native_gate({nid: tr}, vision, 13.9, nid)) == {nid}
+
+
+def test_native_lead_gate_release_needs_range_disagreement_and_faster():
+  from openpilot.starpilot.car.honda import radar_lead_policy as lp
+
+  n = lp.XCP_NATIVE_GATE_RELEASE_FRAMES + 2
+  nid = lp.XCP_NATIVE_TRACK_ID_BASE + 30
+  # Route 000001ca seg 37 t=2235: creeping, ranges agree within a few meters, native +4 m/s over a vision lead that
+  # reads stopped (vision is the one that is wrong there). Not released.
+  rd = _native_gate_policy(1.5)
+  for _ in range(n):
+    out = rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=7.4, vLead=3.6, cnt=110)},
+                                      SimpleNamespace(x=[10.4], prob=0.6, v=[-0.5]), 1.5, nid)
+  assert set(out) == {nid}
+  # Ranges disagree but the native track is SLOWER than vision (the conservative direction): not released.
+  rd = _native_gate_policy(19.0)
+  for _ in range(n):
+    out = rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=40.0, vLead=12.0, cnt=50)},
+                                      SimpleNamespace(x=[60.0], prob=0.99, v=[16.0]), 19.0, nid)
+  assert set(out) == {nid}
+  # Without confident vision nothing is compared.
+  rd = _native_gate_policy(13.9)
+  for _ in range(n):
+    out = rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=39.2, vLead=13.5, cnt=20)},
+                                      SimpleNamespace(x=[57.0], prob=0.2, v=[8.3]), 13.9, nid)
+  assert set(out) == {nid}
+
+
+def test_native_lead_gate_release_counts_per_lead_index_and_can_be_turned_off(monkeypatch):
+  from openpilot.starpilot.car.honda import radar_lead_policy as lp
+
+  nid = lp.XCP_NATIVE_TRACK_ID_BASE + 21
+  tr = SimpleNamespace(dRel=39.2, vLead=13.5, cnt=20)
+  vision = SimpleNamespace(x=[57.0], prob=0.84, v=[8.3])
+  rd = _native_gate_policy(13.9)
+  for _ in range(lp.XCP_NATIVE_GATE_RELEASE_FRAMES - 1):
+    rd._lead_policy_native_gate({nid: tr}, vision, 13.9, nid, 0)
+    rd._lead_policy_native_gate({nid: tr}, SimpleNamespace(x=[57.0], prob=0.84, v=[12.0]), 13.9, nid, 1)
+  assert rd._lead_policy_native_gate({nid: tr}, vision, 13.9, nid, 0) == {}
+  assert set(rd._lead_policy_native_gate({nid: tr}, vision, 13.9, nid, 1)) == {nid}
+  monkeypatch.setattr(lp, "XCP_NATIVE_GATE_RELEASE", False)
+  rd = _native_gate_policy(13.9)
+  for _ in range(lp.XCP_NATIVE_GATE_RELEASE_FRAMES + 2):
+    out = rd._lead_policy_native_gate({nid: tr}, vision, 13.9, nid)
+  assert set(out) == {nid}

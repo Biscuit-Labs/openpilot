@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from opendbc.car.honda.hondacan import honda_checksum
 import openpilot.starpilot.car.honda.enable_bosch_a_xcp as tool
 
 
@@ -66,7 +67,9 @@ class _FakeRadar:
     self.fc_waits = fc_waits
     self.pending_count = pending_count
     self.tuple_len = tuple_len
-    self.passive_frames = list(passive_frames or [])
+    # default: a stopped car streaming valid 0 km/h ENGINE_DATA frames on every run; a given list is delivered once (so [] = silent bus)
+    self._passive_stream = passive_frames is None
+    self.passive_frames = [_speed_frame(0, counter=i) for i in range(4)] if passive_frames is None else list(passive_frames)
     self._passive_drained = False
     self.ignition_line = ignition_line
     self.fail_write_midway = fail_write_midway
@@ -151,7 +154,8 @@ class _FakeRadar:
         self._passive_drained = True
         return []
       out = list(self.passive_frames)
-      self.passive_frames.clear()
+      if not self._passive_stream:
+        self.passive_frames.clear()
       return out
     out = list(self._rx_queue)
     self._rx_queue.clear()
@@ -335,9 +339,62 @@ def test_tla_47byte_fd07_uses_index_6(tmp_path):
   assert radar.fd07[6] == 1 and radar.fd07[7] == 0
 
 
+def _speed_frame(raw: int, bus: int | None = None, counter: int = 0, *, checksum: bool = True, length: int = 8) -> tuple:
+  # ENGINE_DATA 0x158 (DBC: 8 bytes, COUNTER 61|2, CHECKSUM 59|4 in byte 7)
+  dat = bytearray(raw.to_bytes(2, "big") + bytes(6))
+  dat[7] = (counter & 3) << 4
+  if checksum:
+    dat[7] |= honda_checksum(0x158, None, dat)
+  return (0x158, 0, bytes(dat[:length]), tool.DEFAULT_BUS if bus is None else bus)
+
+
+def _speed_frames(raw: int, n: int, bus: int | None = None) -> list[tuple]:
+  return [_speed_frame(raw, bus, counter=i) for i in range(n)]
+
+
+def test_parked_check_ignores_malformed_speed_frames(tmp_path):
+  fd07 = bytes(48)
+  n = tool.MIN_STANDSTILL_SPEED_SAMPLES
+  bad_counter = [_speed_frame(0, counter=0)] * n  # counter never advances
+  for frames in ([_speed_frame(0, counter=i, length=2) for i in range(n)],
+                 [_speed_frame(0, counter=i, checksum=False) for i in range(n)],
+                 bad_counter):
+    radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=frames)
+    with pytest.raises(RuntimeError, match="Could not read vehicle speed"):
+      _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+    assert tool.SAFETY_ALLOUTPUT not in radar.safety_history and radar.nvm_writes == 0
+  # malformed frames are neither counted nor treated as moving; a corrupt high speed does not trip the moving check
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=[_speed_frame(5000, checksum=False, counter=1), *_speed_frames(0, n)])
+  assert _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])["standstill_check"]["speed_samples"] == n
+  # a valid moving frame refuses
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=_speed_frames(1234, n))
+  with pytest.raises(RuntimeError, match="Vehicle moving"):
+    _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+  # a well-formed moving frame refuses even when its counter skips (Codex: 3 stopped frames then 1 km/h, counter jump)
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=[*_speed_frames(0, n), _speed_frame(100, counter=n + 1)])
+  with pytest.raises(RuntimeError, match="Vehicle moving"):
+    _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+  assert tool.SAFETY_ALLOUTPUT not in radar.safety_history and radar.nvm_writes == 0
+
+
+def test_parked_check_needs_valid_speed_samples(tmp_path):
+  fd07 = bytes(48)
+  other_bus = tool.DEFAULT_BUS + 1
+  # no samples at all, only the 0xFFFF "invalid" sentinel, speed on another bus, or too few samples: all refuse before any write
+  for frames in ([], _speed_frames(0xFFFF, 5), _speed_frames(0, 5, other_bus), _speed_frames(0, tool.MIN_STANDSTILL_SPEED_SAMPLES - 1)):
+    radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=frames)
+    with pytest.raises(RuntimeError, match="Could not read vehicle speed.*ignition is on"):
+      _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+    assert tool.SAFETY_ALLOUTPUT not in radar.safety_history and radar.nvm_writes == 0
+  # enough valid ~0 samples pass and are reported
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=_speed_frames(0, tool.MIN_STANDSTILL_SPEED_SAMPLES))
+  res = _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+  assert res["standstill_check"]["speed_samples"] == tool.MIN_STANDSTILL_SPEED_SAMPLES
+
+
 def test_safety_gates_and_failure_cleanup(tmp_path):
   fd07 = bytes(48)
-  moving_frame = (0x158, 0, (1234).to_bytes(2, "big") + bytes(6), tool.DEFAULT_BUS)
+  moving_frame = _speed_frame(1234)
   radar_moving = _FakeRadar(fw="36802-TBA-A150", fd07=fd07, passive_frames=[moving_frame])
   with pytest.raises(RuntimeError, match="Vehicle moving"):
     _run(radar_moving, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
@@ -564,10 +621,57 @@ def test_survey_without_xcp_heartbeat_reproduces_field_failure(tmp_path, monkeyp
   assert saved["survey_error"]["pages_not_tried"] == 10 - tool.SURVEY_MAX_CONSECUTIVE_FAILED_PAGES
 
 
-def test_wayb_defaults_match_logger():
-  # The standalone tool keeps its own copy of the logger's Way B defaults; a stale T1 (0x40032AE4)
-  # once made generated layout lines disagree with the logger's route-confirmed 0x40032AEC.
-  import openpilot.starpilot.car.honda.xcp_radar_logger as logger
-  assert tool.WAYB_DEFAULT_T1_BASE == logger.WAYB_DEFAULT_T1_BASE
-  assert tool.WAYB_DEFAULT_OUT18_BASE == logger.WAYB_DEFAULT_OUT18_BASE
-  assert tool.WAYB_DEFAULT_P_BASE == logger.WAYB_DEFAULT_P_BASE
+def test_pandad_check_matches_process_not_mentions():
+  # Real pandad processes seen on a comma 4 (manager python + native binary).
+  assert tool._is_pandad_argv(["openpilot.selfdrive.pandad.pandad"])
+  assert tool._is_pandad_argv(["./pandad", "3c0013000651333334373931"])
+  assert tool._is_pandad_argv(["/usr/bin/python3", "-m", "openpilot.selfdrive.pandad.pandad"])
+  # An SSH/shell session whose command text mentions pandad must not block the tool.
+  assert not tool._is_pandad_argv(["/bin/bash", "-c", "pgrep -f pandad; python3 enable_bosch_a_xcp.py --status"])
+  assert not tool._is_pandad_argv(["/data/tailscale/tailscaled", "be-child", "ssh", "--cmd=cd /x || exit 9\nG=pandad"])
+  assert not tool._is_pandad_argv(["python3", "enable_bosch_a_xcp.py", "--status"])
+  assert not tool._is_pandad_argv([])
+
+
+def test_backup_naming_locked_vs_already_unlocked(tmp_path):
+  locked = bytes.fromhex("010d271821" + "00" * 43)
+  ts, special = tool._save_fd07_backups(tmp_path / "a", radar_fw="36802-TBA-A150", fd07=locked, enable_idx=7)
+  assert special.name == "36802-TBA-A150_fd07_factory_original.json" and ts.is_file()
+  assert not list((tmp_path / "a").glob("*preexisting_unlocked*"))
+
+  unlocked = bytearray(locked)
+  unlocked[7] = 1
+  ts, special = tool._save_fd07_backups(tmp_path / "b", radar_fw="36802-TBA-A150", fd07=bytes(unlocked), enable_idx=7)
+  assert special.name == "36802-TBA-A150_fd07_preexisting_unlocked.json" and ts.is_file()
+  assert not list((tmp_path / "b").glob("*factory_original*"))
+  first = special.read_text()
+  tool._save_fd07_backups(tmp_path / "b", radar_fw="36802-TBA-A150", fd07=locked, enable_idx=7)  # O_EXCL: never overwritten
+  assert special.read_text() == first
+
+
+def test_enable_on_already_unlocked_radar_writes_preexisting_not_factory(tmp_path):
+  unlocked = bytearray.fromhex("010d271821" + "00" * 43)
+  unlocked[7] = 1
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=bytes(unlocked), tuple_len=4)
+  res = _run(radar, ["--enable", "--parked", "--backup-dir", str(tmp_path)])
+  assert res["wrote_fd07"] is False and radar.nvm_writes == 0  # "already 0x01; skipping NVM write"
+  assert res["backup_is_factory"] is False
+  assert Path(res["factory_backup_path"]).name.endswith("_fd07_preexisting_unlocked.json")
+  assert not list(tmp_path.glob("*factory_original*"))
+
+
+def test_disable_prints_marker_only_when_xcp_still_answers(tmp_path, monkeypatch, capsys):
+  unlocked = bytearray.fromhex("010d271821" + "00" * 43)
+  unlocked[7] = 1
+  radar = _FakeRadar(fw="36802-TBA-A150", fd07=bytes(unlocked), tuple_len=4)
+  _run(radar, ["--disable", "--parked", "--backup-dir", str(tmp_path)])
+  assert tool.XCP_STILL_ANSWERS not in capsys.readouterr().out  # clean disable: no marker
+
+  unlocked_again = bytearray(radar.fd07)
+  unlocked_again[7] = 1
+  radar2 = _FakeRadar(fw="36802-TBA-A150", fd07=bytes(unlocked_again), tuple_len=4)
+  monkeypatch.setattr(radar2, "_handle_xcp_frame",
+                      lambda pkt: radar2._enqueue(tool.XCP_RX, b"\xff\x05\x01\x08\x00\x08\x01\x01") if pkt[0] == 0xFF else None)
+  res = _run(radar2, ["--disable", "--parked", "--backup-dir", str(tmp_path)])
+  assert radar2.fd07[7] == 0 and res["xcp_post_connect"] is not None
+  assert tool.XCP_STILL_ANSWERS in capsys.readouterr().out

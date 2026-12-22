@@ -34,7 +34,8 @@ Contact sunnypilot Support for permission requests.
 ### Where we differ from zoompilot in `lead_launch`
 
 zoompilot trusts `lead.radar` (a Mazda radar). On Honda Bosch-A that flag only says the lead came from the 0x280-0x2FF object list, which is the
-camera's (docs/BOSCH_A_OBJECT_LIST_IS_CAMERA.md). Our "confirmed" lead is `leadOne.present and leadOne.radar`; a lead the XCP bridge carries over a list dropout also counts. ATMv3 has no
-XCP-pairing flag yet, so this is looser than an XCP check; porting the `xcpLeadAccel` publisher is a later change.
+camera's (docs/BOSCH_A_OBJECT_LIST_IS_CAMERA.md). Our "confirmed" lead is `leadOne.present and leadOne.radar` AND comma vision agreeing: `modelV2.leadsV3[0]` has prob >= `CONFIRM_MODEL_PROB` and its range
+(x - `RADAR_TO_CAMERA`) is within max(`CONFIRM_DIST_TOL_M`, `CONFIRM_DIST_TOL_FRAC` x dRel) of `leadOne.dRel`. A lead the XCP bridge carries over a list
+dropout also counts. There is no XCP-pairing flag on this base yet; porting the `xcpLeadAccel` publisher is a later change.
 The lead's acceleration is `aLeadK`. `lead_launch` also needs the Honda lead gate (`lead_gate`) and never runs while `lead_slowing` holds. See
 `lead_confirmed` in controller.py.

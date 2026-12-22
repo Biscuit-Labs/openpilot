@@ -52,9 +52,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"VoltOnePedalMode", {PERSISTENT, BOOL, "0"}},
     {"RadarRecoveryAlert", {PERSISTENT, BOOL, "0"}},
     {"HondaBoschARadar", {PERSISTENT, BOOL, "1"}},
-    {"AlphaHondaXcpRadarAssist", {PERSISTENT, BOOL, "0"}},  // Honda Bosch-A XCP radar assist
+    {"AlphaHondaXcpRadarAssist", {PERSISTENT, BOOL, "1"}},  // Honda Bosch-A XCP radar assist + lead policy; default on, inert until XCP unlock
     {"AlphaHondaXcpDaemon", {PERSISTENT, BOOL, "0"}},  // Honda Bosch-A XCP Array B radar logger daemon (xcpd)
-    {"HondaXcpLeadPolicy", {PERSISTENT, BOOL, "0"}},  // Honda Bosch-A XCP Lead Policy (Alpha), read file-level by radard at start
+    {"HondaXcpLeadPolicy", {PERSISTENT, BOOL, "0"}},  // DEPRECATED 2026-12-18: merged into AlphaHondaXcpRadarAssist; kept so old params files load, nothing reads it
+    {"HondaXcpAnchorOnly", {PERSISTENT, BOOL, "1"}},
     {"HondaCivicCluster", {PERSISTENT, BOOL, "0"}},
     {"HondaGasFactorParams", {PERSISTENT, FLOAT, "1.0"}},
     {"HondaWindFactorParams", {PERSISTENT, FLOAT, "1.0"}},
@@ -386,11 +387,14 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ShowDebugInfo", {PERSISTENT, BOOL}},
     {"DeveloperSidebar", {PERSISTENT, BOOL, "0"}},
     {"ShowBrakeStatus", {PERSISTENT, BOOL, "0"}},
+    {"BrakeLightVehicles", {PERSISTENT, BYTES}},
+    {"WheelBrakeLights", {PERSISTENT, BOOL, "0"}},
     {"HideDMIcon", {PERSISTENT, BOOL, "0"}},
     {"HidePersonalityAlerts", {PERSISTENT, BOOL, "0"}},
     {"ShowSpeedLimits", {PERSISTENT, BOOL, "1"}},
     {"SLCOnEngage", {PERSISTENT, BOOL, "0"}},
     {"SLCConfirmation", {PERSISTENT, INT, "0"}},
+    {"SLCVisionMinimumMPH", {PERSISTENT, INT, "0"}},
     {"SLCAdvanceHigherSeconds", {PERSISTENT, INT, "0"}},
     {"SLCAdvanceLowerSeconds", {PERSISTENT, INT, "0"}},
     {"SLCOverrideMode", {PERSISTENT, INT, "1"}},

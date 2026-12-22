@@ -52,6 +52,16 @@ class TestReviewedReferences(unittest.TestCase):
     self.cfg.proc_name = "controlsd"
     self.assertIsNone(self.select())
 
+  def test_named_case_uses_its_own_reference(self):
+    def named(name):
+      return reviewed_reference("known", self.cfg, self.input, official_commit="official", artifact_commit="artifact",
+                                reference_dir=self.root, name=name)
+    self.assertIsNone(named("card_other"))
+    self.record["process"] = "card_other"
+    self.write_manifest()
+    self.assertEqual(named("card_other"), str(self.root / "card.zst"))
+    self.assertIsNone(self.select())
+
   def test_modified_reference_is_rejected(self):
     (self.root / "card.zst").write_bytes(b"unreviewed")
     with self.assertRaisesRegex(ValueError, "reference changed"):

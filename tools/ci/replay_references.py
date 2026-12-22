@@ -27,12 +27,12 @@ def config_signature(cfg):
   return hashlib.sha256(json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def reviewed_reference(segment, cfg, raw_input, *, official_commit, artifact_commit, reference_dir=REFERENCE_DIR):
+def reviewed_reference(segment, cfg, raw_input, *, official_commit, artifact_commit, reference_dir=REFERENCE_DIR, name=None):
   manifest = json.loads((reference_dir / "manifest.json").read_text())
   if (manifest.get("version") != 1 or manifest.get("official_baseline_commit") != official_commit
       or manifest.get("official_artifact_commit") != artifact_commit):
     raise ValueError("Reviewed replay manifest baseline changed")
-  records = [record for record in manifest["references"] if record["segment"] == segment and record["process"] == cfg.proc_name]
+  records = [record for record in manifest["references"] if record["segment"] == segment and record["process"] == (name or cfg.proc_name)]
   if not records:
     return None
   if len(records) != 1:

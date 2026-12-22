@@ -57,10 +57,8 @@ def update_authority(controller, cp, sm, now_ns):
 def update_state(card, state):
   # Use the same receipt for the state we publish and the ensuing controller apply.
   # controlsAllowed can be false before engagement or during a pedal override.
-  # Only loss of the profile or its motion source is a cruise fault here.
+  # Only loss of the profile is a cruise fault here.
   controller = card.CI.CC
   update_authority(controller, card.CP, card.sm, time.clock_gettime_ns(time.CLOCK_BOOTTIME))
-  if not hasattr(card.CI.CS, "lowspeed_source"):
-    controller.insight_panda_ready = controller.insight_panda_authority = False
   if not controller.insight_panda_ready:
     state.accFaulted = True  # CarEvents blocks entry and immediately disengages active control.

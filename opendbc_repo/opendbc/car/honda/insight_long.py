@@ -12,6 +12,9 @@ INSIGHT_BRAKE_FORCE_RELEASE = -0.02
 # steady speed do not flicker BRAKE_REQUEST (39:57-40:12 replay: 16 -> 4 transitions; 14-segment short holds < 1 s: 6 -> 1),
 # while leaving accel itself unfiltered.
 INSIGHT_BRAKE_HILL_TAU_S = 0.5
+# Most of the learned gas bias (0..0.4) the brake latch may count. A higher bias delays BRAKE_REQUEST: at 8 m/s a steady
+# -0.4 m/s^2 request never braked in 8 s with 0.4, and braked at once with 0.2, the bias limit before #400 (simulation only).
+INSIGHT_BRAKE_ALPHA_MAX = 0.2
 
 
 def update_insight_braking(braking: bool, gas_pedal_force: float, long_active: bool) -> bool:

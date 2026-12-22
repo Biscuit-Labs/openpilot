@@ -7,6 +7,7 @@
 #include "common/tests/native_test.h"
 #include "openpilot/cereal/messaging/messaging.h"
 #include "selfdrive/pandad/panda.h"
+#include "opendbc/safety/modes/honda_insight_gas_offset.h"
 
 struct PandaTest : public Panda {
   PandaTest(int can_list_size, cereal::PandaState::PandaType hw_type, uint32_t offset=0);
@@ -126,6 +127,29 @@ public:
     : Panda(std::make_unique<FirmwareHandle>(signature), type) {}
 };
 
+void test_firmware_capability() {
+  using Board = cereal::PandaState::PandaType;
+  using Match = Panda::FirmwareMatch;
+  const char *file = "panda_h7.bin.signed";
+  const std::string signature(128, 'x');
+  const std::string marker(HONDA_INSIGHT_GAS_OFFSET_CAPABILITY, sizeof(HONDA_INSIGHT_GAS_OFFSET_CAPABILITY));
+  const std::string image = "signed body" + marker + signature;
+
+  CHECK(Panda::match_firmware(Board::CUATRO, file, image, signature) == Match::insightGasOffset);
+  // The previous image could reject a whole ACC frame on a late RX update.
+  constexpr char previous[] = "honda-insight-acc-offset/atm-v1:01df-128";
+  CHECK(Panda::match_firmware(Board::CUATRO, file, std::string(previous, sizeof(previous)) + signature, signature) == Match::baseline);
+  CHECK(Panda::match_firmware(Board::TRES, file, image, signature) == Match::baseline);
+  CHECK(Panda::match_firmware(Board::CUATRO, "panda.bin.signed", image, signature) == Match::baseline);
+  CHECK(Panda::match_firmware(Board::CUATRO, file, "older image" + signature, signature) == Match::baseline);
+  CHECK(Panda::match_firmware(Board::CUATRO, file, marker.substr(0, marker.size() - 1) + "0" + signature, signature) == Match::baseline);
+  CHECK(Panda::match_firmware(Board::CUATRO, file, image, std::string(128, 'y')) == Match::mismatch);
+  CHECK(Panda::match_firmware(Board::CUATRO, file, signature, signature) == Match::mismatch);
+  CHECK(Panda::match_firmware(Board::CUATRO, file, image, signature.substr(1)) == Match::mismatch);
+  const std::string sig_with_marker = marker + std::string(128 - marker.size(), 'z');
+  CHECK(Panda::match_firmware(Board::CUATRO, file, "older image" + sig_with_marker, sig_with_marker) == Match::baseline);
+}
+
 void test_firmware_selection() {
   namespace fs = std::filesystem;
   char directory[] = "/tmp/pandad-firmware-XXXXXX";
@@ -191,6 +215,16 @@ void test_firmware_selection() {
     CHECK(!FirmwarePanda(type, 0x22).up_to_date());
   }
   unsetenv("STARPILOT_PANDA_FIRMWARE_MAP");
+  // Verify the actual selected image, then remove it. The previous capability must not survive.
+  const auto h7 = fs::path(directory) / "panda/board/obj/panda_h7.bin.signed";
+  {
+    std::ofstream file(h7, std::ios::binary);
+    file << HONDA_INSIGHT_GAS_OFFSET_CAPABILITY << '\0' << std::string(128, 0x22);
+  }
+  FirmwarePanda board(Type::CUATRO, 0x22);
+  CHECK(board.up_to_date() && board.insight_gas_offset_supported);
+  fs::remove(h7);
+  CHECK(!board.up_to_date() && !board.insight_gas_offset_supported);
   fs::remove(fs::path(directory) / "panda/board/obj/panda.bin.signed");
   CHECK(!FirmwarePanda(Type::DOS, 0x11).up_to_date());
 }
@@ -251,6 +285,7 @@ void test_disjoint_bus_blocks_and_return_flags() {
 
 void test_can_protocol() {
   test_disjoint_bus_blocks_and_return_flags();
+  test_firmware_capability();
   test_firmware_selection();
   for (auto hw_type : {cereal::PandaState::PandaType::DOS, cereal::PandaState::PandaType::RED_PANDA}) {
     for (uint32_t offset : {0U, 4U, 8U}) {

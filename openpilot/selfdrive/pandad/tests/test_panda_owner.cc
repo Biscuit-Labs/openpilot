@@ -15,6 +15,7 @@ public:
   health_t health{};
   aol_safety_health_t aol{};
   std::vector<uint16_t> requests;
+  unsigned mode_writes = 0;
   explicit OwnerHandle(std::string serial) {
     hw_serial = serial;
     aol.magic = AOL_SAFETY_PROTOCOL_MAGIC;
@@ -22,6 +23,7 @@ public:
   }
   int control_write(uint8_t request, uint16_t p1, uint16_t p2, unsigned int) override {
     if (request == 0xdc) {
+      ++mode_writes;
       health.safety_mode_pkt = p1; health.safety_param_pkt = p2;
       aol.safety_mode = p1; aol.safety_param = p2;
     } else if (request == 0xdf) {
@@ -143,7 +145,129 @@ void test_actual_config_slots_and_owner_handle(cereal::CarParams::SafetyModel mo
   PandaSafety single({&primary}); CHECK(single.aolOwner() == &primary);
 }
 
+void test_insight_startup() {
+  using Mode = cereal::CarParams::SafetyModel;
+  const std::string prefix = "test-insight-owner-" + std::to_string(getpid());
+  const char *old = getenv("OPENPILOT_PREFIX");
+  const std::string old_prefix = old ? old : "";
+  setenv("OPENPILOT_PREFIX", prefix.c_str(), 1);
+  Params params;
+  params.putBool("FirmwareQueryDone", true);
+  params.putBool("ControlsReady", true);
+  auto handle = std::make_unique<OwnerHandle>("owner");
+  auto &health = handle->health;
+  const auto &mode_writes = handle->mode_writes;
+  OwnerPanda board(std::move(handle), 0);
+  board.hw_type = cereal::PandaState::PandaType::CUATRO;
+  PandaSafety safety({&board});
+  capnp::MallocMessageBuilder message;
+  auto cp = message.initRoot<cereal::CarParams>();
+  cp.setBrand("honda");
+  cp.setCarFingerprint("HONDA_INSIGHT");
+  cp.setOpenpilotLongitudinalControl(true);
+  auto slot = cp.initSafetyConfigs(1)[0];
+  slot.setSafetyModel(Mode::HONDA_BOSCH);
+  auto configure = [&](bool accepted) {
+    const auto words = capnp::messageToFlatArray(message);
+    const auto bytes = words.asBytes();
+    params.put("CarParams", reinterpret_cast<const char *>(bytes.begin()), bytes.size());
+    safety.configureSafetyMode(false);
+    safety.configureSafetyMode(true);
+    CHECK(health.safety_mode_pkt == static_cast<uint8_t>(accepted ? Mode::HONDA_BOSCH : Mode::NO_OUTPUT));
+    CHECK(health.safety_param_pkt == (accepted ? slot.getSafetyParam() : 0U));
+    if (accepted) CHECK(health.alternative_experience_pkt == cp.getAlternativeExperience());
+  };
+
+  for (const uint16_t word : {514U, 2594U, 12802U, 14882U}) {
+    const uint16_t experience = (word & 32U) != 0U ? 32U : 0U;
+    const uint32_t flags = 4U | 1048576U | ((word & 4096U) != 0U ? 262144U : 0U);
+    slot.setSafetyParam(word);
+    cp.setAlternativeExperience(experience);
+    cp.setFlags(flags);
+    board.insight_gas_offset_supported = false;
+    configure(false);
+    board.insight_gas_offset_supported = true;
+    configure(true);
+    cp.setAlternativeExperience(experience ^ 32U);
+    configure(false);
+    cp.setAlternativeExperience(experience);
+    cp.setFlags(flags ^ 262144U);
+    configure(false);
+    cp.setFlags(flags & ~1048576U);
+    configure(false);
+    cp.setFlags(flags);
+    cp.setCarFingerprint("HONDA_CIVIC_BOSCH");
+    configure(false);
+    cp.setCarFingerprint("HONDA_INSIGHT");
+    cp.setFuzzyFingerprint(true);
+    configure(false);
+    cp.setFuzzyFingerprint(false);
+    slot.setSafetyParam(word | 256U);
+    configure(false);
+    slot.setSafetyParam(word);
+    configure(true);
+    // A board reboot invalidates the cached capability. This fake has no firmware readback.
+    health.uptime_pkt = 90U;
+    safety.observeHealth(health);
+    health.uptime_pkt = experience == 0U ? 0U : 1U;
+    safety.observeHealth(health);
+    safety.configureSafetyMode(true);
+    CHECK(!board.insight_gas_offset_supported && health.safety_mode_pkt == static_cast<uint8_t>(Mode::NO_OUTPUT));
+    auto writes = mode_writes;
+    for (int i = 0; i < 20; ++i) {
+      safety.observeHealth(health);
+      safety.configureSafetyMode(true);
+    }
+    CHECK(mode_writes == writes);
+    // A dropped NO_OUTPUT write still gets retried without restaging ELM327.
+    health.safety_mode_pkt = static_cast<uint8_t>(Mode::ELM327);
+    safety.observeHealth(health);
+    safety.configureSafetyMode(true);
+    CHECK(mode_writes == writes + 1 && health.safety_mode_pkt == static_cast<uint8_t>(Mode::NO_OUTPUT));
+
+    board.insight_gas_offset_supported = true;
+    configure(true);
+    writes = mode_writes;
+    for (int i = 0; i < 5; ++i) {
+      safety.observeHealth(health);
+      safety.configureSafetyMode(true);
+    }
+    CHECK(mode_writes == writes && board.insight_gas_offset_supported);
+    // A fault or heartbeat-driven SILENT is not a fresh boot.
+    health.safety_mode_pkt = static_cast<uint8_t>(Mode::SILENT);
+    health.safety_param_pkt = 0U;
+    health.flags_pkt = HEALTH_FLAG_HEARTBEAT_LOST;
+    safety.observeHealth(health);
+    safety.configureSafetyMode(true);
+    CHECK(mode_writes == writes);
+    health.flags_pkt = 0U;
+    health.faults_pkt = 1U;
+    safety.observeHealth(health);
+    safety.configureSafetyMode(true);
+    CHECK(mode_writes == writes);
+    health.faults_pkt = 0U;
+    safety.observeHealth(health);
+    safety.configureSafetyMode(true);
+    CHECK(mode_writes == writes);
+    // An early reboot resumes in SILENT with uptime still at 0 or 1 s.
+    configure(true);
+    safety.observeHealth(health);
+    health.safety_mode_pkt = static_cast<uint8_t>(Mode::SILENT);
+    health.safety_param_pkt = 0U;
+    safety.observeHealth(health);
+    safety.configureSafetyMode(true);
+    CHECK(!board.insight_gas_offset_supported && health.safety_mode_pkt == static_cast<uint8_t>(Mode::NO_OUTPUT));
+  }
+  cp.setFlags(4U);
+  cp.setCarFingerprint("ACURA_MDX_4G");
+  slot.setSafetyParam(1570U);  // unrelated TJA bit 9
+  configure(true);
+  for (auto key : {"CarParams", "FirmwareQueryDone", "ControlsReady", "ObdMultiplexingChanged"}) params.remove(key);
+  if (old_prefix.empty()) unsetenv("OPENPILOT_PREFIX"); else setenv("OPENPILOT_PREFIX", old_prefix.c_str(), 1);
+}
+
 void test_registered_owners() {
+  test_insight_startup();
   test_actual_config_slots_and_owner_handle(cereal::CarParams::SafetyModel::HYUNDAI_CANFD, 0x809);
   for (uint16_t word : {0U, 1U, 2U, 3U, 8U, 9U, 10U, 11U, 12U, 13U}) {
     for (uint16_t bp : {0U, 0x4000U}) {

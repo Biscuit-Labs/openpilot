@@ -23,6 +23,9 @@ STATE_NAME = "xcp_auto_state.json"
 SESSION_NAME = "drive_session"  # ignition-session id the manager writes when the device goes onroad (xcpd's drive id)
 KEY = "xcp_auto_setup"
 LABEL = "Set up XCP automatically"
+SETUP_QUESTION = ("Set up XCP automatically? This writes one setting in your radar after saving a backup of it. It also turns XCP Radar Assist on. "
+                  + "The car must be parked in accessory mode or with the engine on, with Drive Mode set to Offroad. "
+                  + "openpilot pauses its car connection for about a minute while it runs. Undo it later with Lock XCP (back to stock).")
 LOCK_KEY = "xcp_auto_lock"
 LOCK_LABEL = "Lock XCP (back to stock)"
 RUN_TIMEOUT_S = 180  # hard timeout of the child script (the manager one-shot uses this)

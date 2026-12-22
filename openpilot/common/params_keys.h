@@ -84,7 +84,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"OnroadCustomizations", {PERSISTENT | DONT_LOG, JSON}},
     {"StarPilotFavoriteSlots", {PERSISTENT, JSON, R"([{"enabled":false,"show_onroad":false,"key":null,"label":""},{"enabled":false,"show_onroad":false,"key":null,"label":""},{"enabled":false,"show_onroad":false,"key":null,"label":""}])"}},
     {"StarPilotControllerBindings", {PERSISTENT | DONT_LOG, JSON}},
-    {"UseStarPilotLongitudinalPlanner", {PERSISTENT, BOOL, "1"}},
+    {"UseStarPilotLongitudinalPlanner", {PERSISTENT, BOOL, "0"}},
     {"BoschAStockBrakeFeel", {PERSISTENT, BOOL, "0"}},  // Bosch-A Honda stock ACC brake feel, either planner
     {"BoschAHumanFollowing", {PERSISTENT, BOOL, "0"}},  // Bosch-A HumanFollowing + HumanAcceleration, either planner
     {"BoschACameraCapHold", {PERSISTENT, BOOL, "1"}},  // Bosch-A camera cap mode: 1 = D+E (default), 0 = VA (radard)

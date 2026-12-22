@@ -39,14 +39,14 @@ class TestSpPlannerOnlySettings(unittest.TestCase):
     self.path = Path(self.params.get_param_path('UseStarPilotLongitudinalPlanner'))
 
   def test_planner_selected_for_unset_off_and_on(self):
-    self.assertTrue(starpilot_planner_selected(self.params))  # unset -> the default planner
+    self.assertFalse(starpilot_planner_selected(self.params))  # unset -> the default (upstream) planner
     self.path.write_bytes(b'0')
     self.assertFalse(starpilot_planner_selected(self.params))
     self.path.write_bytes(b'1')
     self.assertTrue(starpilot_planner_selected(self.params))
     self.path.unlink()
     self.path.mkdir()  # not a regular file: unreadable -> the default planner
-    self.assertTrue(starpilot_planner_selected(self.params))
+    self.assertFalse(starpilot_planner_selected(self.params))
 
   def test_post_pass_greys_sp_only_rows_only(self):
     state = FeatureSettingsState('profiles', 'Long Planner', '',

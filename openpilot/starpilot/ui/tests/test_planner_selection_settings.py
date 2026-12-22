@@ -19,7 +19,7 @@ class TestPlannerSelectionSettings(unittest.TestCase):
       def get_param_path(self, key):
         return str(root / key)
       def get_default_value(self, key):
-        return True if key == KEY else registered.get_default_value(key)
+        return registered.get_default_value(key)
     self.params = Files()
     self.parked = True
     self.preferences = True
@@ -37,7 +37,7 @@ class TestPlannerSelectionSettings(unittest.TestCase):
   def test_default_row_available_without_vehicle_or_long_enable(self):
     row = self.row()
     self.assertEqual(row.label, 'Use StarPilot Longitudinal Planner')
-    self.assertEqual(row.value, 'On')
+    self.assertEqual(row.value, 'Off')
     self.assertTrue(row.available)
     self.assertIsNone(row.vehicle_fingerprint)
     self.assertIn('next drive', row.reason)
@@ -45,6 +45,7 @@ class TestPlannerSelectionSettings(unittest.TestCase):
     self.assertTrue(self.row(system_long=True).available)
 
   def test_saved_switch_uses_preferences_authority_and_exact_source_only(self):
+    Path(self.params.get_param_path(KEY)).write_bytes(b'1')
     row = self.row()
     request = FeatureSettingsRequest(KEY, row.source, 'Off')
     self.assertTrue(self.owner.apply(request))
@@ -59,6 +60,7 @@ class TestPlannerSelectionSettings(unittest.TestCase):
 
   def test_onroad_save_changes_persistent_choice_without_replacing_active_selection(self):
     self.parked = False
+    Path(self.params.get_param_path(KEY)).write_bytes(b'1')
     active = read_selection(self.params)
     self.assertTrue(active.starpilot)
     row = self.row()

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from opendbc.car.honda.values import CAR, HondaFlags
 import openpilot.starpilot.car.honda.xcp_radar_logger as xcp_mod
 from openpilot.starpilot.car.honda.tests.conftest import cp_with_radar_fw
@@ -2065,3 +2067,91 @@ def test_emptied_slot_is_not_published_as_a_target():
     _, _, targets, _ = logger._collect_targets_locked(t0)
   assert sorted(t["slot"] for t in targets) == [20, 21]
   logger.close()
+
+
+def _bank_sim(monkeypatch, *, ram_fn, fw="36802-TVA-A160", depth=2, secs=25, camera_from_s=None, refuse=None):
+  """Fake radar answering in send order every 10 ms. Returns (logger, bank check events, warnings, requested (addr, size))."""
+  rows, warns = _capture_all(monkeypatch), []
+  monkeypatch.setattr(xcp_mod.cloudlog, "warning", lambda msg, *a, **k: warns.append(msg))
+  lg = XcpRadarLogger(cp_with_radar_fw(SimpleNamespace(brand="honda", flags=int(HondaFlags.BOSCH), passive=False), fw), pipeline_depth=depth)
+  t = _unlock_logger(lg, 1_000_000_000)
+  q, asked = [], []
+  for i in range(secs * 200):
+    t += 5_000_000
+    if camera_from_s is not None and i >= camera_from_s * 200:
+      lg.observe_radar_tracks(SimpleNamespace(points=[SimpleNamespace(trackId=1, dRel=30.0, yRel=0.0, vRel=0.0)]), t)
+    with lg._lock:
+      lg._reads_buf.clear()
+      if i % 2 == 0 and q:
+        pkt = q.pop(0)
+        addr, size = int.from_bytes(pkt[4:8], "big"), pkt[1]
+        if pkt[0] != 0xF4:  # handshake after a refused read; already unlocked
+          lg._process_dto_locked(b"\xFF" + bytes(7), t)
+        elif addr == refuse:
+          lg._process_dto_locked(b"\xFE\x22", t)
+          q.clear()
+        else:
+          lg._process_dto_locked(b"\xFF" + bytes(ram_fn(addr + k) for k in range(size)), t)
+      for pkt in lg._build_ctos_locked(t):
+        q.append(pkt)
+        if pkt[0] == 0xF4:
+          asked.append((int.from_bytes(pkt[4:8], "big"), pkt[1]))
+      wire = [lg._wire_size(e) for e in ([lg.in_flight] if lg.in_flight else []) + list(lg._inflight_tail)]
+      assert len(wire) == len(set(wire))
+  return lg, [kw for n, kw in rows if n == "xcp_bank_check"], warns, asked
+
+
+_A160_REC0 = 0x40034F9C
+
+
+def _numbered_empty_list(addr):
+  slot, off = divmod(addr - _A160_REC0, STRIDE)
+  if 0 <= slot < NUM_SLOTS:
+    return slot if off == 8 else 0x80 if off == 26 else 0
+  if 0x40017950 <= addr < 0x40017954:
+    return (0x40034F94).to_bytes(4, "big")[addr - 0x40017950]
+  return 0
+
+
+@pytest.mark.parametrize("depth", [1, 2])
+def test_bank_check_tells_an_all_zero_list_from_an_empty_one(monkeypatch, depth):
+  _, ev, warns, asked = _bank_sim(monkeypatch, ram_fn=lambda a: 0, depth=depth)
+  assert [e["verdict"] for e in ev] == ["all_zero"]  # no camera points: only the first check runs
+  assert ev[0]["base_pointer_at"] == [] and len(ev[0]["extra"]) == 65
+  assert warns == []  # zeros with nothing on the camera either: logged, not warned about
+  assert {(_A160_REC0 + STRIDE * s + o, 4) for s in range(NUM_SLOTS) for o in (8, 24)} <= set(asked)
+
+  _, ev, warns, _ = _bank_sim(monkeypatch, ram_fn=_numbered_empty_list, depth=depth)
+  assert [e["verdict"] for e in ev] == ["slots_numbered"]
+  assert ev[0]["base_pointer_at"] == ["0x40017950"] and ev[0]["slots"][2:4] == ["01000000", "00008000"]
+  assert warns == []
+
+
+def test_bank_check_runs_once_more_with_camera_points_then_stops(monkeypatch):
+  _, ev, warns, asked = _bank_sim(monkeypatch, ram_fn=lambda a: 0, secs=60, camera_from_s=30)
+  assert [(e["run"], e["camera_points"]) for e in ev] == [(0, 0), (1, 1)]
+  assert len(warns) == 1 and "all zeros" in warns[0]
+  assert sum(size == 4 for _, size in asked) == 2 * (2 * NUM_SLOTS + 65)
+
+
+def test_bank_check_never_runs_once_a_slot_held_a_target(monkeypatch):
+  image = bytearray(NUM_SLOTS * STRIDE)
+  _write_slot(image, 0, {"x": 45.0, "vx": -1.0, "ax": 0.0, "y": 0.2, "vy": 0.0, "flags": 0xE0C0, "sub": 0x0400, "age": 40, "qual": 25, "cls": 82})
+
+  def ram(addr):
+    return image[addr - _A160_REC0] if 0 <= addr - _A160_REC0 < len(image) else 0
+  lg, ev, warns, asked = _bank_sim(monkeypatch, ram_fn=ram, camera_from_s=5)
+  assert 0 in lg.active_slots and ev == [] and warns == []
+  assert not [a for a in asked if a[1] == 4]
+
+
+def test_bank_check_refused_read_is_not_retried(monkeypatch):
+  lg, ev, warns, asked = _bank_sim(monkeypatch, ram_fn=lambda a: 0, refuse=0xA871C, camera_from_s=5)
+  assert [e["verdict"] for e in ev] == ["all_zero"] * 2 and ev[0]["extra"] == {}  # the slot result survives the refusal
+  assert sum(a == 0xA871C for a, _ in asked) == 1 and "refused" in warns[0]
+  assert lg.state == "READY"  # reconnected and reading slots again
+
+
+def test_bank_check_extra_reads_are_a160_only(monkeypatch):
+  _, ev, _, asked = _bank_sim(monkeypatch, ram_fn=lambda a: 0, fw="36802-TVA-A180")
+  assert ev[0]["extra"] == {} and sum(size == 4 for _, size in asked) == 2 * NUM_SLOTS

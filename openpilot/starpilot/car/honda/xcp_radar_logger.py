@@ -97,6 +97,16 @@ STATIONARY_MAX_STALE_NS = 3_000_000_000
 INACTIVE_PROBE_PERIOD_WITH_LEAD = 10
 INACTIVE_PROBE_PERIOD_NO_LEAD = 3
 OP_TRACKS_MAX_AGE_NS = 500_000_000
+# Bank check (read-only diagnostic): XCP is READY but no slot has ever held a target, so read what the list memory
+# holds: the slot number (rec +8) and the Y/init-marker word of all 40 slots. Runs once BANK_CHECK_DELAY_NS after READY
+# and once more when the camera list has points on a moving car. Result: one "xcp_bank_check" event.
+BANK_CHECK_DELAY_NS = 10_000_000_000
+BANK_CHECK_MIN_V_EGO = 3.0
+# Extra reads per firmware. A160: a flash word known from its survey (do reads return real bytes?), then the RAM around
+# 0x40017960, where A180 keeps its pointer to the list (r13-0x7910). A160's r13 is unknown, so search +-0x80 for the base.
+BANK_CHECK_EXTRA = {
+  "36802-TVA-A160": (0xA871C, *range(0x400178E0, 0x400179E0, 4)),
+}
 MEASURED_MAX_KIN_AGE_NS = 200_000_000  # 200 ms freshness ceiling for stage=='measured'
 UI_EXTRAP_CAP_NS = 600_000_000  # UI dots: extrapolate a point by vRel/vyRel for at most this long since its last read
 ASSIST_SHM_MIN_INTERVAL_NS = 20_000_000  # 50 Hz max assist-only SHM publish on primary-lead kin arrival
@@ -189,7 +199,7 @@ _ARRAY_B_LAYOUT_BY_FW: dict[str, _ArrayBLayout] = {
   ),
   # Accord 10G A160. From a flash survey (2026-12-17, 2 ctor pages, no failed pages): anchor e_li r4,5456 at
   # 0xa871c clears the 0x1550 B bank at 0x40034F94 (3 flash refs; next candidate 2), same base as A170.
-  # Read live on a drive and verified.
+  # NOT verified live: on one 44 min drive (2026-12-22) every sampled read here succeeded but returned zeros.
   "36802-TVA-A160": _ArrayBLayout(
     0x40034F94, 0x40034F9C, 18, 24,
   ),
@@ -494,6 +504,12 @@ class XcpRadarLogger:
     self._stationary_init_skip_count = 0
     self._protect_hist: deque = deque(maxlen=CUTIN_PROTECT_WINDOW)
     self._next_radar_track_id = 1
+    self._bank_ready_ns = 0  # first READY time, 0 = not READY yet
+    self._bank_runs = 0  # finished or dropped bank checks: 0 = first one due, 1 = the one with camera points, 2 = done
+    self._bank_reads: list[int] = []  # addresses (4 B each) of the running check, empty = none running
+    self._bank_i = 0
+    self._bank_data: dict[int, bytes] = {}
+    self._bank_extra = BANK_CHECK_EXTRA.get(_extract_fwd_radar_fw(CP) or "", ())
 
     self.last_handshake_tx_ns = -HANDSHAKE_RETRY_NS
     self.last_log_ns = 0
@@ -672,6 +688,8 @@ class XcpRadarLogger:
     self.slot_cache[slot] = _empty_slot_record()
 
   def _handle_f4_reply_locked(self, slot: int, offset: int, size: int, payload: bytes, now_ns: int, sent_ns: int) -> None:
+    if slot == -1 and len(payload) >= 1 + size:
+      self._bank_data[self._entry_addr(("F4", slot, offset))] = bytes(payload[1 : 1 + size])
     if len(payload) < 1 + size or not (0 <= slot < NUM_SLOTS):
       return
     data = payload[1 : 1 + size]
@@ -805,6 +823,10 @@ class XcpRadarLogger:
     self._last_done_wire = size + strip if cmd_type == "F4" else None
     self._last_done_ns = now_ns
     if pid == 0xFE:
+      if slot == -1 and cmd_type == "F4":  # check read refused: report what was read and drop the unread extras for good
+        cloudlog.warning(f"xcp_radar_logger: bank check read {hex(self._entry_addr((cmd_type, slot, offset)))} refused")
+        self._bank_i = len(self._bank_reads)
+        self._bank_extra = tuple(a for a in self._bank_extra if a in self._bank_data)
       self._last_done_wire = None
       if self._inflight_tail:  # tail replies are still coming: discard them in the quiet drain
         self._timeout_drain_until_ns = now_ns + F4_TIMEOUT_DRAIN_NS
@@ -1150,6 +1172,11 @@ class XcpRadarLogger:
 
     self._read_seq += 1
 
+    if self._bank_i < len(self._bank_reads) and self._read_seq % 2 == 0:  # every other read, so slot probing goes on
+      addr = self._bank_reads[self._bank_i]
+      self._bank_i += 1
+      return (-1, addr - (self._rec0 - STRIDE), 4)
+
     prio_slots = self._select_priority_slots_locked()
     prio_set = set(prio_slots)
 
@@ -1392,7 +1419,7 @@ class XcpRadarLogger:
   # Scheduler fields that the READY task selectors mutate as a side effect of choosing a task.
   # A pipelined (tail) pick that is rejected for targeting an outstanding address is rolled back
   # over exactly these, so the rejection leaves no trace (no lost init task, no cursor drift).
-  _SCHED_SCALARS = ("_read_seq", "_last_probe_seq", "scan_cursor", "_stationary_init_skip_count")
+  _SCHED_SCALARS = ("_read_seq", "_bank_i", "_last_probe_seq", "scan_cursor", "_stationary_init_skip_count")
   _SCHED_CONTAINERS = ("_protect_hist", "_init_queue", "_init_queued", "_init_stamp")
 
   def _sched_snapshot_locked(self) -> tuple[dict, dict]:
@@ -1419,6 +1446,50 @@ class XcpRadarLogger:
     """Absolute start address of an outstanding F4 request entry (slot/offset)."""
     return self._rec0 + STRIDE * entry[1] + entry[2]
 
+  def _bank_check_update_locked(self, now_ns: int) -> None:
+    """Start, drop or report the bank check (see BANK_CHECK_DELAY_NS). Diagnostic only."""
+    if self._bank_runs >= 2:
+      return
+    if self._next_radar_track_id > 1:  # a slot has held a target: the list works
+      self._bank_reads = []
+      self._bank_runs = 2
+      return
+    if self._bank_ready_ns == 0:
+      self._bank_ready_ns = now_ns
+    camera_points = len(self._op_tracks) if now_ns - self._op_tracks_ns <= OP_TRACKS_MAX_AGE_NS else 0
+    if not self._bank_reads:
+      if now_ns - self._bank_ready_ns >= BANK_CHECK_DELAY_NS and (
+        self._bank_runs == 0 or (camera_points > 0 and self.last_v_ego > BANK_CHECK_MIN_V_EGO)
+      ):
+        self._bank_reads = [self._rec0 + STRIDE * s + off for s in range(NUM_SLOTS) for off in (8, self._lat_offset)]
+        self._bank_reads += self._bank_extra
+        self._bank_i = 0
+        self._bank_data = {}
+      return
+    if self._bank_i < len(self._bank_reads) or any(e[1] == -1 for e in (self.in_flight, *self._inflight_tail) if e):
+      return
+    slots = [self._bank_data.get(a) for a in self._bank_reads[:2 * NUM_SLOTS]]
+    if None in slots:
+      verdict = "incomplete"
+    elif not any(any(d) for d in slots):
+      verdict = "all_zero"  # nothing ever wrote the list (or this is not the list)
+    elif [d[0] for d in slots[::2]] == list(range(NUM_SLOTS)):
+      verdict = "slots_numbered"  # the list is set up but holds no target
+    else:
+      verdict = "other"
+    base = self._array_b_base.to_bytes(4, "big")
+    cloudlog.event(
+      "xcp_bank_check", verdict=verdict, run=self._bank_runs, v_ego=self.last_v_ego, camera_points=camera_points,
+      base=hex(self._array_b_base), base_pointer_at=[hex(a) for a in self._bank_extra if self._bank_data.get(a) == base],
+      slots=["-" if d is None else d.hex() for d in slots],
+      extra={hex(a): self._bank_data[a].hex() for a in self._bank_extra if a in self._bank_data},
+    )
+    if verdict == "all_zero" and camera_points > 0:
+      cloudlog.warning(f"xcp_radar_logger: XCP is connected but the target list at {hex(self._array_b_base)} is all zeros "
+                       + f"({camera_points} camera points, {self.last_v_ego:.1f} m/s)")
+    self._bank_reads = []
+    self._bank_runs += 1
+
   def _build_ready_cto_locked(self, now_ns: int) -> bytes | None:
     """Pick and arm the next READY-state SHORT_UPLOAD.
 
@@ -1427,6 +1498,7 @@ class XcpRadarLogger:
     i.e. a different start address, than every outstanding request. SHORT_UPLOAD replies do not echo
     the address, so two outstanding reads of one field cannot be told apart if the radar overwrites
     or drops a queued CTO. A colliding (or empty) pick is rolled back and nothing is sent this call."""
+    self._bank_check_update_locked(now_ns)
     if self.in_flight is None:
       self._strip_entries.clear()
       if self._last_done_wire is not None and now_ns - self._last_done_ns >= F4_TIMEOUT_DRAIN_NS:

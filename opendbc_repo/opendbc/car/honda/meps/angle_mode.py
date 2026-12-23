@@ -60,6 +60,10 @@ _V = [0., 5., 8., 10., 12., 15., 20., 25., 30.]
 EPS_JUMP_DEG = [4.0, 4.0, 3.1, 2.5, 1.9, 1.0, 1.0, 1.0, 1.0]                     # per 10 ms
 EPS_SLEW_DEG_S = [170.0, 170.0, 170.0, 143.9, 103.1, 69.7, 43.8, 31.8, 25.3]
 ANGLE_STEP_DEG = [min(0.6 * j, 0.9 * s * DT_CTRL) for j, s in zip(EPS_JUMP_DEG, EPS_SLEW_DEG_S, strict=True)]
+# While the target follows the driver's wheel it asks for no motion, so the EPS reference slew does not bound it: only the
+# jump threshold does (12-23 drives: hands unwinding at 230-550 deg/s left the target up to 81 deg behind at the release,
+# and the EPS pulled the wheel back 6-13 deg toward it)
+FOLLOW_STEP_DEG = [0.6 * j for j in EPS_JUMP_DEG]
 # target trajectory (v2): rate and acceleration limits by speed, engage fade
 _VT = [0., 5., 10., 15., 20., 30.]
 TARGET_RATE_DEG_S = [150., 150., 100., 60., 40., 25.]
@@ -230,7 +234,7 @@ class AngleModeSender:
       # Driver override. The EPS lets go by itself, but a plan target that keeps moving trails the driver's wheel by up
       # to ~300 deg in a tight turn, and the EPS pulls against the hand (or back onto the stale target at the release)
       # whenever its own override latch drops (12-15 drives: grinding at parking speed with a 220-300 deg gap). While
-      # pressed the trajectory is the wheel and the sent angle follows it within the per-frame step; the frames stay
+      # pressed the trajectory is the wheel and the sent angle follows it within FOLLOW_STEP_DEG per frame; the frames stay
       # DRIVE (STANDBY would lose the EPS's damping of the spring-back at the release: emulator, highway J5 6.7 -> 19.8).
       # The trajectory is at rest at the wheel: with the wheel's own rate it would leave the release at the spring-back
       # speed and run past the plan. Presses that stay within FOLLOW_GATE_DEG, and all presses from
@@ -241,7 +245,8 @@ class AngleModeSender:
       self.active_frames, self.from_press, self.handback = 0, True, True
       if not self.sent_active:
         self.out_angle = float(measured_deg)   # panda: the first target within one step of the measured angle
-      self.out_angle = float(np.clip(self.out_angle + np.clip(float(measured_deg) - self.out_angle, -step, step), -std_lim, std_lim))
+      follow_step = min(float(np.interp(v_ego, _V, FOLLOW_STEP_DEG)), std_angle_step(v_ego, self.profile))
+      self.out_angle = float(np.clip(self.out_angle + np.clip(float(measured_deg) - self.out_angle, -follow_step, follow_step), -std_lim, std_lim))
       self.sent_active = True
       return angle_to_raw(self.out_angle), True
     if self.from_press and engage_s > 0.0:

@@ -299,7 +299,7 @@ void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const 
   cs.setCanCoreResetCnt(can_health.can_core_reset_cnt);
 }
 
-std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> &pandas, bool is_onroad, bool spoofing_started,
+std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> &pandas, PandaSafety &safety, bool is_onroad, bool spoofing_started,
                                       AolPandaStateSnapshot *snapshot = nullptr) {
   if (snapshot) *snapshot = {};
   bool ignition_local = false;
@@ -366,7 +366,9 @@ std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> 
     }
 
     auto ps = pss[i];
+    if (pandas.size() == 1) safety.observeHealth(health);
     fill_panda_state(ps, panda->hw_type, health);
+    ps.setHondaInsightGasOffsetSupported(panda->insight_gas_offset_supported);
 
     auto cs = std::array{ps.initCanState0(), ps.initCanState1(), ps.initCanState2()};
     for (uint32_t j = 0; j < PANDA_CAN_CNT; j++) {
@@ -418,7 +420,7 @@ void send_peripheral_state(Panda *panda, PubMaster *pm) {
   pm->send("peripheralState", msg);
 }
 
-void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, bool engaged, bool is_onroad,
+void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, PandaSafety &safety, bool engaged, bool is_onroad,
                          bool spoofing_started, AolPandaStateSnapshot *snapshot = nullptr) {
   if (snapshot) *snapshot = {};
   std::vector<std::string> connected_serials;
@@ -427,7 +429,7 @@ void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, bool engag
   }
 
   {
-    auto ignition_opt = send_panda_states(pm, pandas, is_onroad, spoofing_started, snapshot);
+    auto ignition_opt = send_panda_states(pm, pandas, safety, is_onroad, spoofing_started, snapshot);
     if (!ignition_opt) {
       LOGE("Failed to get ignition_opt");
       return;
@@ -642,7 +644,7 @@ void pandad_run(std::vector<Panda *> &pandas) {
         engaged = engaged || (plan.request_mask & 0x3U) != 0U || plan.retain_lateral_arm;
       }
       AolPandaStateSnapshot inventory;
-      { process_panda_state(pandas, &pm, engaged, is_onroad, spoofing_started, &inventory); }
+      { process_panda_state(pandas, &pm, panda_safety, engaged, is_onroad, spoofing_started, &inventory); }
       std::optional<aol_safety_health_t> aol_after;
       { aol_after = (aol_write_ok && panda_safety.aolOwner() == panda) ? panda->get_aol_safety_state() : std::nullopt; }
       if (aol_after && !panda_safety.aolStatusMatches(panda, *aol_after)) aol_after.reset();

@@ -74,7 +74,7 @@ class CarControllerParams:
     gas_max = {CAR.HONDA_CIVIC_BOSCH: 1200, CAR.HONDA_ODYSSEY_5G_MMR: 2000,
                CAR.ACURA_RDX_3G_MMR: 2000, CAR.ACURA_RDX_3G: 2200}.get(CP.carFingerprint, 1600)
     self.BOSCH_GAS_LOOKUP_V = [0, gas_max]
-    if CP.carFingerprint == CAR.HONDA_ACCORD_11G:
+    if CP.carFingerprint == CAR.HONDA_ACCORD_11G or insight_gas_offset_enabled(CP):
       self.BOSCH_GAS_LOOKUP_BP = [0.0, 2.0]
     if CP.carFingerprint in (CAR.HONDA_CRV, CAR.HONDA_CRV_EU, CAR.HONDA_CRV_SA, CAR.ACURA_RDX):
       self.STEER_MAX = 1000  # TODO: determine if there is a dead zone at the top end
@@ -123,7 +123,9 @@ class HondaSafetyFlags(IntFlag):
   ANGLE = 4096
   CLASSIC_LONG_AOL = 2048  # Exact marked DEBUG classic Bosch alpha owner.
   ALT_RADAR_AOL = 1024  # Exact marked DEBUG alpha owner; physical EPS/gear token.
+  NIDEC_MANUAL = 1024  # Model1 only, marked AOL on a manual (stock_aol.MANUAL_AOL): no gearbox message, reverse from 0x1A6
   NIDEC_PEDAL_AOL = 512  # Model1 only; distinct from model20 STOCK_TJA.
+  INSIGHT_GAS_OFFSET = 512  # Only in exact classic Bosch Long words 514/2594, optionally with Insight angle bits.
   STOCK_TJA = 512  # Marked MDX4G AOL; EPS status1 is healthy TJA lockout.
 
 
@@ -161,6 +163,39 @@ class HondaFlags(IntFlag):
   # 9th-gen Accord's T2F EPS has no CAN diagnostics. Stands in for the '+' firmware version; the 0x6A4 build interlock
   # still decides whether anything steers.
   EPS_DECLARED = 524288
+  INSIGHT_GAS_OFFSET = 1048576  # Selected once, after identification and before the controller is built.
+
+
+def _insight_profile(cp, offset: bool) -> bool:
+  if (cp.carFingerprint != CAR.HONDA_INSIGHT or cp.brand != "honda" or cp.fingerprintSource == "fixed" or cp.fuzzyFingerprint
+      or not cp.openpilotLongitudinalControl or cp.pcmCruise or cp.dashcamOnly or cp.passive or cp.notCar
+      or not cp.flags & HondaFlags.BOSCH or cp.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD |
+                                                       HondaFlags.BOSCH_ALT_BRAKE | HondaFlags.BOSCH_ALT_RADAR)
+      or len(cp.safetyConfigs) != 1 or cp.alternativeExperience not in (0, 32)):
+    return False
+  config = cp.safetyConfigs[0]
+  expected = int(HondaSafetyFlags.BOSCH_LONG)
+  if cp.flags & HondaFlags.MEPS_ANGLE_MODE:
+    expected |= 0x3000  # ANGLE and profile 1. Bit 8 belongs to the angle profile, unlike sunnypilot.
+  if cp.alternativeExperience == 32:
+    expected |= int(HondaSafetyFlags.CLASSIC_LONG_AOL | HondaSafetyFlags.AOL_BOSCH_LONG)
+  if offset:
+    expected |= int(HondaSafetyFlags.INSIGHT_GAS_OFFSET)
+  return config.safetyModel == "hondaBosch" and config.safetyParam == expected
+
+
+def configure_insight_gas_offset(cp) -> bool:
+  """Select only a confirmed Insight with the original classic Bosch safety configuration."""
+  if not _insight_profile(cp, False):
+    return False
+  cp.flags |= int(HondaFlags.INSIGHT_GAS_OFFSET)
+  cp.safetyConfigs[0].safetyParam |= int(HondaSafetyFlags.INSIGHT_GAS_OFFSET)
+  cp.longitudinalActuatorDelay = 0.25
+  return True
+
+
+def insight_gas_offset_enabled(cp) -> bool:
+  return bool(getattr(cp, "flags", 0) & HondaFlags.INSIGHT_GAS_OFFSET) and _insight_profile(cp, True)
 
 
 # Accord EPS angle-loop firmware families: 39990-TVA,A16 (the A160 compile: A16A, A16B, A16C ...) or 39990-TVA,A34
@@ -577,7 +612,10 @@ MODIFIED_EPS_FW = {
   CAR.HONDA_ACCORD: (b'39990+TVA+A160\x00\x00', b'39990+TVA+A150\x00\x00', b'39990+TVA+A340\x00\x00'),
 }
 
-MANUAL_TRANS_CARS = frozenset((CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_2022))
+# Cars that are a manual when neither gearbox message (0x191, 0x1A3) is on the bus. A manual car missing here is taken for an
+# automatic, waits for a GEARBOX_AUTO that never comes and shows canError ("Unknown Vehicle Variant") for the whole drive.
+# HONDA_FIT: the manual 2018-20 Fit (EPS 39990-T5R-C020), as in commaai/opendbc#3166; the only manual with AOL (stock_aol.MANUAL_AOL)
+MANUAL_TRANS_CARS = frozenset((CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_2022, CAR.HONDA_FIT))
 
 DBC = CAR.create_dbc_map()
 

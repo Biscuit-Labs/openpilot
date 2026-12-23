@@ -1,6 +1,7 @@
 import json
 import math
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 from openpilot.starpilot.car.honda.bcan_turn_signals import _flag
 
@@ -15,6 +16,49 @@ def _meta_matches(path, version):
       return json.load(f).get("version") == version
   except (OSError, ValueError, AttributeError):
     return False
+
+
+class InsightLearningParams:
+  """Keep the signed gas map's three corrections together and out of the shared Bosch profile."""
+  KEY = "HondaInsightGasOffsetLearners"
+
+  def __init__(self, params, owner):
+    self.params = params
+    self.owner = owner
+    profile = params.get(self.KEY)
+    if not isinstance(profile, dict):
+      profile = {}
+
+    def read(key, default, lo, hi):
+      value = profile.get(key)
+      return float(value) if value is not None and type(value) in (float, int) and lo <= value <= hi else default
+
+    owner.set_factors(read("HondaGasFactorParams", 1., .01, 3.), read("HondaWindFactorParams", 1., .1, 5.))
+    owner.gas_alpha = read("HondaGasAlphaParams", 0., 0., .4)
+    self.saved = profile
+    self.writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="insight-params")
+    self.pending = None
+    self.flush()
+
+  def flush(self, *, block=True):
+    values = {"HondaGasFactorParams": float(self.owner.bosch_gas_factor),
+              "HondaWindFactorParams": float(self.owner.bosch_wind_factor),
+              "HondaGasAlphaParams": float(self.owner.gas_alpha)}
+    # Serialize the final write behind the last periodic snapshot. A queued
+    # Params.put(block=False) could otherwise overwrite the final values later.
+    if block and self.pending is not None:
+      self.pending.result()
+      self.pending = None
+    if values != self.saved and all(math.isfinite(v) for v in values.values()):
+      if block:
+        self.params.put(self.KEY, values, block=True)
+      else:
+        self.pending = self.writer.submit(self.params.put, self.KEY, values, block=True)
+      self.saved = values
+
+  def persist(self, frame):
+    if frame > 0 and frame % 6000 == 0:
+      self.flush(block=False)
 
 
 class BoschLearningParams:

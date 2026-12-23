@@ -318,6 +318,12 @@ bool safety_tx_hook(CANPacket_t *msg) {
 
   bool safety_allowed = false;
   if (whitelisted) {
+    // Only the mutable ingress owns the packet. Run the complete read-only
+    // safety check on the exact bytes which will be queued for transmission.
+    if ((current_hooks == &honda_bosch_hooks) && honda_insight_gas_offset && !relay_malfunction &&
+        msg_matches(msg, 0x1DFU, 1U, 8U)) {
+      honda_insight_clamp_coast(msg);
+    }
     safety_allowed = current_hooks->tx(msg);
   }
 

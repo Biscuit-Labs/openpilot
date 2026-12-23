@@ -128,7 +128,7 @@ if not hasattr(long_mpc.AcadosOcpSolverCython, "reset"):
     def __getattr__(self, name):
       return lambda *a, **k: None
 
-  long_mpc.AcadosOcpSolverCython = _RichSolver
+  long_mpc.AcadosOcpSolverCython = _RichSolver  # ty: ignore[invalid-assignment]  # test stand-in for the native solver
 
 DT = 0.05
 V_EGO = 29.0

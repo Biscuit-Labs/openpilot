@@ -487,10 +487,13 @@ def test_handback_never_holds_back_a_wheel_rolling_toward_the_plan():
     wheel -= 1.2
     s.update(True, 0.0, wheel, v, True, -120.0, cam.ENGAGE_FADE_S, override_follow=True)
     assert s.apply_angle <= wheel + 1e-9 and s.out_angle <= wheel + 1.5 + 1e-9   # never behind the wheel (one frame of step at most)
-  for _ in range(40):           # the wheel overshoots the plan: the trajectory stops at the plan
+  past = 0.0
+  for _ in range(60):           # the wheel overshoots the plan: the trajectory brakes from the closing rate and settles on the plan
     wheel -= 1.2
     s.update(True, 0.0, wheel, v, True, -120.0, cam.ENGAGE_FADE_S, override_follow=True)
-  assert wheel < -15.0 and s.apply_angle == pytest.approx(0.0, abs=1e-6)
+    past = max(past, -s.apply_angle)
+  assert past < 2.5             # it does not go along with the wheel (0.7 deg at 40 deg/s, 2.1 deg at 80)
+  assert wheel < -35.0 and s.apply_angle == pytest.approx(0.0, abs=1e-6)
 
 
 def test_handback_follows_a_plan_that_is_itself_moving():
@@ -508,7 +511,7 @@ def test_handback_follows_a_plan_that_is_itself_moving():
     ref.update(True, plan, ref.out_angle, v, True, 0.0, cam.ENGAGE_FADE_S)
     rates.append((s.apply_angle - prev) / cam.DT_CTRL)
   assert max(rates) > cam.HANDBACK_RATE_DEG_S + 30.0 and max(rates) <= cam.HANDBACK_RATE_DEG_S + 100.0 + 1e-6
-  assert s.apply_angle == pytest.approx(ref.apply_angle, abs=1.0)   # it caught the moving plan instead of trailing it at 40 deg/s
+  assert s.apply_angle == pytest.approx(ref.apply_angle, abs=1.0)   # it caught the moving plan instead of trailing it at the capped rate
 
 
 def test_fault_mid_drive_stops_the_target_at_once(angle_file):

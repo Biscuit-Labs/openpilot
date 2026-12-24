@@ -1,5 +1,6 @@
 """A Honda Bosch radar is not silenced (selfdrived stays uninitialized) until the engine has run for a while."""
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
@@ -50,7 +51,7 @@ class Sources:
 
 def first_initialized_frame(rpm, speed=lambda f: 0., can_valid=lambda f: True, required=True, checks_ok=True, frames=6000):
   """Runs the real data_sample at 100 Hz; rpm, speed and can_valid are functions of the frame."""
-  drive = SelfdriveD.__new__(SelfdriveD)
+  drive = cast(Any, SelfdriveD.__new__(SelfdriveD))
   drive.sm = Sources(checks_ok)
   drive.initialized = drive.enabled = drive.axis_transport_required = False
   drive.engine_hold_required = required

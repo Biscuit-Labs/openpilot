@@ -50,7 +50,7 @@ NRC_TEXT = {
   0x11: "The radar does not support this request.",
   0x12: "The radar does not support this request.",
 }
-NO_ANSWER_TEXT = "The radar did not answer. Check the car is in accessory mode or engine on, then try again."
+NO_ANSWER_TEXT = "The radar did not answer. Check the ignition is fully ON or the engine is running, then try again."
 _NRC = re.compile(r"(?i)unexpected response:\s*7f ?[0-9a-f]{2} ?([0-9a-f]{2})")
 _NO_ANSWER = re.compile(r"(?i)NO REPLY|time(?:d )?out|unexpected response:\s*$")
 
@@ -325,8 +325,8 @@ def locked_message(directory: Path | None = None) -> str:
 
 LOCKED_VALUE = "Locked"  # same string as feature_settings_state.LOCKED_VALUE (the device UI keys its info dialog on it)
 LOCKED_MESSAGE = (
-  f"XCP is locked. To unlock it, go to Vehicle Settings > {LABEL} while parked with ignition ON "
-  + "(accessory or engine idling) and Drive Mode set to Offroad."
+  f"XCP is locked. To unlock it, go to Vehicle Settings > {LABEL} while parked with ignition fully ON "
+  + "(or engine running) and Drive Mode set to Offroad."
 )
 
 

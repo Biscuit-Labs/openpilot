@@ -4,6 +4,7 @@ import numpy as np
 
 from opendbc.car import ACCEL_MAX_TAKEOFF, ACCELERATION_DUE_TO_GRAVITY, DT_CTRL, structs
 from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
+from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.common.pid import PIDController
 from opendbc.car.honda.bosch_gas_alpha import ALPHA_MAX, ALPHA_MIN, GasAlphaStore
 from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, clamp_decel, coast_prior
@@ -11,6 +12,7 @@ from opendbc.car.honda.bosch_launch import LaunchGainLearner, LaunchWindow
 from opendbc.car.honda.brake_onset import BRAKE_ONSET_CALIB, BrakeOnsetCompensation, OVERSHOOT_GAIN, OVERSHOOT_TAU_S
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
 from opendbc.car.honda.insight_long import INSIGHT_BRAKE_ALPHA_MAX, INSIGHT_BRAKE_HILL_TAU_S, InsightLearners, InsightLongGuard, update_insight_braking
+from opendbc.car.honda.insight_response import RESPONSE_MAX_SPEED, InsightResponse
 from opendbc.car.honda import odyssey_gas_response
 from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, ODYSSEY_CALIB, CivicGasLearner, LEARN_VERSION, gas_lookup_accel
 from opendbc.car.honda.values import CAR, HondaFlags, insight_gas_offset_enabled
@@ -344,6 +346,8 @@ class BoschLongitudinal:
     # on the CR-V 5G they are static only. update() runs every other control frame.
     self.insight_learners = (InsightLearners(cp.longitudinalActuatorDelay, self.wind_learn_speed, self.wind_bounds)
                              if insight_gas_offset_enabled(cp) else None)
+    self.insight_response = InsightResponse()  # signed-offset Insight only, see observe_insight_response
+    self.insight_response_active = False
     bosch_a = self.insight_learners is None and bosch_a_harness(cp)
     # Insight uses Zakaria/MVL's brake_pid (k_i=1.0, neg_limit=-2.0, standstill-only release) + stopping ramp
     # instead of the Civic-fitted BrakeOnsetCompensation and LowSpeedBrakeAssist (V_RESET=0.3 dump, -0.5 cap).
@@ -622,6 +626,8 @@ class BoschLongitudinal:
     # stop ramp must never start from a previous positive launch request.
     self.pre_pid_accel = accel
     target = self._update_brake_pid(CC, CS, accel)
+    if self.insight_response_active:
+      target = self.insight_response.update(accel, target, CS.out.vEgo, CS.out.aEgo)
     if CC.actuators.longControlState == LongCtrlState.stopping:
       target = max(target, min(self.last_applied_brake, 0.0) - BOSCH_STOPPING_DECEL_RATE * 2 * DT_CTRL)
     self.last_applied_brake = target
@@ -644,6 +650,19 @@ class BoschLongitudinal:
     self.insight_drag = drag
     self.insight_limited = self.gas < lookup or target != accel or self.accel != target
     return self.accel, self.gas, force, self.bosch_braking
+
+  def observe_insight_response(self, CC, CS, insight_active: bool):
+    """Every 100 Hz tick, so a pedal, fault or stop between two ACC sends also clears the feedback history."""
+    state, actuators = CS.out, CC.actuators
+    self.insight_response_active = bool(
+      insight_active and actuators.longControlState in (LongCtrlState.pid, LongCtrlState.stopping)
+      and not (state.standstill or state.regenBraking or state.espActive or state.espDisabled or state.accFaulted or state.canTimeout)
+      and len(CC.orientationNED) == 3 and abs(CC.orientationNED[1]) < 0.10
+      and math.isfinite(state.aEgo) and abs(state.vEgo - state.vEgoRaw) < 0.28
+      and 0. < state.vEgoRaw < RESPONSE_MAX_SPEED and 0. < state.vEgo < RESPONSE_MAX_SPEED
+      and 0. < CS.lowspeed_source * CV.KPH_TO_MS < RESPONSE_MAX_SPEED)
+    if not self.insight_response_active or actuators.accel >= 0.:
+      self.insight_response.reset()
 
   def reset_insight_propulsion(self):
     assert self.insight_learners is not None

@@ -248,6 +248,23 @@ class BoschABrakeEdge:
     return BOSCH_A_RELEASE_GAS_START + (gas - BOSCH_A_RELEASE_GAS_START) * self.release_s / self.ramp_s
 
 
+# Civic creep gas trim (2026-12-22, ported from bob-unify-car): at 1.5-9 m/s a small request gets more than it asks for. One Civic in stop
+# and go (gas on, brake off, request held within 0.15 m/s^2 for 1.2 s) ran +0.12 m/s^2 over at 1-2 m/s and +0.20..+0.28 at 2-8 m/s.
+# Requests of 0.5 and up were about right, so the gas factor cannot fix it (it scales). The car then overshoots a creeping lead and brakes.
+# The trim is taken off the gas table input: 0.25 = 136 gas = about 0.19 m/s^2 measured, less than the full error on purpose.
+# The gas only goes down and never to zero where it was on (that added gas on/off flicker in the replay). The brake decision and the
+# Smooth Launch window do not see it. Sized on bob-unify-car with ECON on; that branch also shapes the request in ECON and adds
+# 0.037 m/s^2 to the Civic pedal force, which this branch does not. Replay only (on that branch), not driven.
+CIVIC_CREEP_TRIM_V_BP = [1.5, 3.0, 7.0, 9.0]  # m/s
+CIVIC_CREEP_TRIM_V = [0.0, 0.25, 0.25, 0.0]  # table input, m/s^2
+CIVIC_CREEP_TRIM_FLOOR = 0.04  # table input above the zero-gas point, about 22 gas
+CIVIC_CREEP_TRIM_ACCEL_BP = [0.3, 0.65]  # m/s^2 requested; full trim below, none above
+
+
+def civic_creep_trim(v_ego: float, accel: float) -> float:
+  return float(np.interp(v_ego, CIVIC_CREEP_TRIM_V_BP, CIVIC_CREEP_TRIM_V) * np.interp(accel, CIVIC_CREEP_TRIM_ACCEL_BP, [1.0, 0.0]))
+
+
 def get_honda_bosch_wind_brake_mps2(v_ego: float) -> float:
   return float(np.interp(v_ego, [0.0, 13.4, 22.4, 31.3, 40.2], [0.0, 0.049, 0.136, 0.267, 0.441]))
 
@@ -698,6 +715,9 @@ class BoschLongitudinal:
     self.bosch_wind_factor = learner.raw_windfactor
     lookup = gas_lookup_accel(gas_pedal_force + self.gas_alpha, hill_brake,
                               self.launch_learner.gain if self.launch_open and self.launch_learner is not None else learner.gasfactor, min_gas, learner.calib)
+    if self.CP.carFingerprint == CAR.HONDA_CIVIC_BOSCH and not self.launch_open:
+      floor = min_gas + CIVIC_CREEP_TRIM_FLOOR
+      lookup = max(lookup - civic_creep_trim(CS.out.vEgo, self.accel), min(lookup, floor))
     self.gas = float(np.interp(lookup, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     self._learn_gas_alpha(CC, CS, gas_pedal_force, min_gas)
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))

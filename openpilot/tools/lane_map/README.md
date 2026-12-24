@@ -278,9 +278,10 @@ The **Lane Map** page (Driving Controls on the device, its own section in Galaxy
 Any of them starts `lane_map_live` onroad (`starpilot/lane_map/live.py`, matching in `localize.py`). It publishes
 `starpilotLaneMapState` at 20 Hz: the map's lines and edges ahead at the model's `X_IDXS`, `valid`, `confidence`, the
 GPS correction, and the map-minus-model disagreement at 10-30 m with running shadow statistics (also saved every
-minute to `<lane map root>/shadow/<start time>.json` while Shadow is on). Where along the road comes from lag-compensated
-GPS. Which way the car faces comes from the yaw rate, pulled toward the GPS bearing, then corrected by the slope
-between the model's confident lines and the map's. Across the road the drive is placed as `mapmatch.py` places
+minute to `<lane map root>/shadow/<start time>.json` while Shadow is on). The car is carried by wheel speed and yaw rate
+(`localize.Pose`); each GPS fix only trims the position (10 %) and heading (15 %, less while turning, where the GPS
+bearing lags by up to 30 degrees), let in over a second, and the kinematics carry on for 10 s without GPS. The heading is
+then corrected by the slope between the model's confident lines and the map's. Across the road the drive is placed as `mapmatch.py` places
 whole drives:
 the model's lines and edges at the car against the map's at every correction within 12 m, summed over the last 200 m
 with the correction allowed to drift (GPS's moves ~0.2 m/s), decided only when it fits and no other minimum more than
@@ -303,6 +304,19 @@ Replay of route `12` against a map built from the other eight drives (leave-one-
 
 Before the drift allowance and per-frame placement it was valid on 20% with a p90 of 0.79 m: GPS's error across the
 road moves 0.4 m in 5 s, so a fixed correction over 200 m smeared it.
+
+Until 2026-12-23 the car was placed at its latest GPS fix instead of being carried by its kinematics. Fixes come at 1 Hz
+and step 0.2 m (p95 0.6-0.8 m) against the wheels, so the drawn lines jumped once a second and slid back. Four drives
+replayed against map 20261218-143222, before and after (70 and 72 were not used for tuning):
+
+| route | line step on a new fix, median / p95 (m) | map minus model over 0.5 m | valid | dropouts |
+|---|---|---|---|---|
+| 70 | 0.179 / 0.666 -> 0.005 / 0.020 | 6.0 -> 1.0 % | 56 -> 61 % | 82 -> 27 |
+| 72 | 0.239 / 0.777 -> 0.006 / 0.021 | 7.7 -> 0.8 % | 69 -> 72 % | 83 -> 20 |
+| 75 | 0.194 / 0.715 -> 0.006 / 0.022 | 11.1 -> 2.0 % | 33 -> 41 % | 106 -> 28 |
+| 76 | 0.167 / 0.607 -> 0.005 / 0.021 | 2.4 -> 1.1 % | 33 -> 37 % | 62 -> 23 |
+
+A decided lane is now also kept through ambiguous stretches for 200 m, at a confidence too low for Fill Gaps and Blend.
 
 New in `params_keys.h` and the cereal schema: `libparams_c.so` must be rebuilt for the settings to save on the device,
 and loggerd (services.h) for `starpilotLaneMapState` to be logged.

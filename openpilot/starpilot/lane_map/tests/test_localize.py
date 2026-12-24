@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from openpilot.starpilot.lane_map.geometry import enu_to_latlon
-from openpilot.starpilot.lane_map.localize import (X_IDXS, Fix, Localizer, MapIndex, ModelLines, join_roads, load_index,
+from openpilot.starpilot.lane_map.localize import (X_IDXS, Fix, Localizer, MapIndex, ModelLines, Pose, join_roads, load_index,
                                                    tile_keys)
 
 REF = (40.0, -75.0)
@@ -133,3 +133,84 @@ def test_pieces_cut_at_tiles_are_joined(tmp_path):
   index = load_index(str(tmp_path), float(lat), float(lon))
   assert index.version == 'v1' and len(index.roads) == 1
   assert load_index(str(tmp_path / 'missing'), float(lat), float(lon)).roads == []
+
+
+def simulate(gps_error, *, fix_offset=0.0, gap=(1e9, 1e9), seconds=40.0, v=25.0):
+  """A straight drive north with 1 Hz GPS, as the car's: the results per 20 Hz frame."""
+  loc, index = Localizer(), straight_index()
+  rng = np.random.default_rng(0)
+  out, fix = [], None
+  for i in range(int(seconds * 20)):
+    t = 100.0 + i * 0.05
+    if i % 20 == 0 and not gap[0] <= i * 0.05 < gap[1]:
+      e, n = gps_error(rng)
+      lat, lon = enu_to_latlon(e, 50.0 + v * (i * 0.05 - 0.5) + n, *REF)
+      fix = Fix(float(lat), float(lon), 0.0, v, 3.0, t + fix_offset)
+    out.append(loc.update(t, v, 0.0, fix, model_seeing(0.0), index))
+  return loc, out
+
+
+def test_gps_steps_do_not_move_the_lines():
+  # every fix is off by its own 0.5 m across and 1 m along; the car drives straight in its lane
+  _, out = simulate(lambda rng: (rng.normal(0, 0.5), rng.normal(0, 1.0)))
+  y = np.array([r.lines[2, [0, 12, 16]] for r in out[200:]])
+  assert all(r.valid for r in out[200:])
+  assert np.abs(np.diff(y, axis=0)).max() < 0.05
+  assert np.abs(y - 1.8).max() < 0.25
+
+
+def test_a_fix_newer_than_the_frame_is_not_a_dropout():
+  _, out = simulate(lambda rng: (0.0, 0.0), fix_offset=0.004)
+  assert all(r.status == 'matched' for r in out[60:])
+
+
+def test_kinematics_carry_the_car_through_a_gps_gap():
+  _, out = simulate(lambda rng: (1.0, 0.0), gap=(20.0, 28.0))
+  assert all(r.valid for r in out[200:])
+  _, out = simulate(lambda rng: (1.0, 0.0), gap=(10.0, 40.0))
+  assert out[-1].status == 'noGps' and not out[-1].valid
+
+
+def test_bearing_lag_in_a_turn_does_not_turn_the_car():
+  # 90 degrees left in 6 s, the GPS bearing 1.5 s behind; no lines, so only the gyro and GPS hold the heading
+  pose, v, rate = Pose(), 10.0, math.radians(15)
+  pose.rebase(REF)
+  psi, p, hist, worst = math.pi / 2, np.zeros(2), [], 0.0
+  for i in range(600):
+    t = i * 0.05
+    w = rate if 15.0 <= t < 21.0 else 0.0
+    p = p + v * 0.05 * np.array([math.cos(psi + w * 0.025), math.sin(psi + w * 0.025)])
+    psi += w * 0.05
+    hist.append((p, psi))
+    pose.predict(t, 0.05, v, w, 0.0)
+    if i % 20 == 0:
+      q, b = hist[max(i - 10, 0)][0], hist[max(i - 30, 0)][1]
+      lat, lon = enu_to_latlon(q[0], q[1], *REF)
+      pose.correct(t, v, Fix(float(lat), float(lon), 90.0 - math.degrees(b), v, 3.0, t))
+    if t > 15.0:
+      worst = max(worst, abs(pose.psi - psi))
+  assert worst < math.radians(2.5)
+  assert np.hypot(*(pose.p - p)) < 1.5
+
+
+def test_wrong_pose_starts_over():
+  loc, _ = simulate(lambda rng: (0.0, 0.0), seconds=10.0)
+  good = loc.pose.p.copy()
+  loc.pose.p = good + np.array([60.0, 0.0])
+  loc.pose.track = type(loc.pose.track)((t, e + 60.0, n, h) for t, e, n, h in loc.pose.track)
+  for i in range(200, 300):
+    t = 100.0 + i * 0.05
+    lat, lon = enu_to_latlon(0.0, 50.0 + 25.0 * (t - (t % 1.0) - 100.0 - 0.5), *REF)
+    loc.update(t, 25.0, 0.0, Fix(float(lat), float(lon), 0.0, 25.0, 3.0, t - (t % 1.0)), model_seeing(0.0), straight_index())
+  assert abs(loc.pose.p[0]) < 1.0
+
+
+def test_changing_tiles_does_not_move_the_car():
+  pose = Pose()
+  pose.rebase(REF)
+  lat, lon = enu_to_latlon(100.0, 200.0, *REF)
+  pose.correct(1.0, 20.0, Fix(float(lat), float(lon), 0.0, 20.0, 3.0, 1.0))
+  before = enu_to_latlon(*pose.p, *pose.ref)
+  pose.rebase((REF[0] + 0.05, REF[1]))
+  after = enu_to_latlon(*pose.p, *pose.ref)
+  assert np.allclose(before, after, atol=1e-9)

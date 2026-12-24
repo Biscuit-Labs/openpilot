@@ -8,14 +8,19 @@ Map. The tiles' 'road' features (tools/lane_map/roadmap.py): a road axis every 8
 lane lines and road edges as offsets from the axis (right-positive). export.py cuts them at tile edges keeping the
 crossing point in both pieces, so pieces whose ends meet are joined back into one road here.
 
-Where along the road and which way the car faces come from GPS (lag-compensated as preview.py) and the yaw rate, the
-heading pulled to the GPS bearing. Along the road GPS is good enough: a few metres along a lane line moves it little.
+The car is carried by its own kinematics (Pose): wheel speed along a heading integrated from the yaw rate, every
+frame. GPS only trims that, a fraction of each fix's error (taken against where the car was when the fix was measured)
+let in smoothly, because fixes come once a second and step by 0.2-0.7 m against the wheels; placing the car at the
+latest fix put those steps on the drawn lines. While lines hold the car, GPS moves it along the road only.
+Along the road GPS is good enough: a few metres along a lane line moves it little.
 Across the road it is not (a few metres is a lane), so the car's lateral place comes from its own lane lines, as
 tools/lane_map/mapmatch.py does for whole drives: the model's lines and edges near the car are compared with the
 map's at every GPS correction across the road within LAT_SEARCH, the costs summed over the last LAT_WINDOW metres
 driven (exponentially forgotten). A correction is decided only when it fits (mean cost under LAT_MAX_COST) and no
 correction more than LAT_EXCLUDE away fits nearly as well (LAT_AMBIGUOUS): lines repeat every lane, so on a road
-with several lanes and no edge in view the answer is often "ambiguous", and then nothing is valid.
+with several lanes and no edge in view the answer is often "ambiguous", and then nothing is valid. A correction once
+decided is kept through ambiguous stretches for HOLD_DIST, its confidence fading: the kinematics know the car has not
+moved a lane over.
 
 Once decided, the heading is refined from the slope between the model's confident lines and the map's over the near
 field, which matters most far ahead (1 degree is 3 m at 190 m).
@@ -23,11 +28,12 @@ field, which matters most far ahead (1 degree is 3 m at 190 m).
 import json
 import math
 import os
+from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
 
-from openpilot.starpilot.lane_map.geometry import latlon_to_enu
+from openpilot.starpilot.lane_map.geometry import enu_to_latlon, latlon_to_enu
 from openpilot.starpilot.lane_map.preview import GPS_LAG
 
 X_IDXS = np.array([192.0 * (i / 32) ** 2 for i in range(33)])  # ModelConstants.X_IDXS
@@ -38,10 +44,21 @@ MAX_LINES = 8
 JOIN_DIST = 1.0            # m: a piece starting this close to another's end continues it
 JOIN_HEADING = math.radians(30)
 # position
-GPS_MAX_AGE = 1.5          # s
+GPS_MAX_AGE = 1.5          # s, older fixes are not used
+GPS_COAST = 10.0           # s the kinematics carry the car without a usable fix
+MAX_DT = 0.5               # s between frames; past it the pose starts over
 MAX_HACC = 15.0            # m
 MIN_GPS_SPEED = 4.0        # m/s, below which the GPS bearing is ignored
-HEADING_TAU = 3.0          # s, pull of the heading toward the GPS bearing
+POS_GAIN = 0.1             # share of a fix's position error let in, once settled (the first fixes average: 1, 1/2, 1/3...)
+HEADING_GAIN = 0.15        # the same for the GPS bearing, up to HEADING_GAIN_MAX as the error passes HEADING_ERR
+HEADING_GAIN_MAX = 0.5
+HEADING_ERR = math.radians(3)
+TURN_SIGMA = math.radians(3)  # the bearing lags in turns (by up to 30 degrees): its gain falls with the turning around the fix
+TRIM_TAU = 1.0             # s over which it is let in
+GPS_JUMP = 20.0            # m: this far off for JUMP_FIXES fixes running, the pose is wrong and starts over
+JUMP_FIXES = 3
+LINES_HOLD = 1.0           # s after the lines last gave the heading, or the place across the road, that GPS leaves it alone
+HEADING_FIX_TAU = 5.0      # s in which the lines' heading correction fades while no lines renew it
 MIN_SPEED = 3.0            # m/s: no evidence gathered, nothing valid, below this
 # road match
 MATCH_RADIUS = 20.0        # m, plus the current GPS correction
@@ -62,7 +79,10 @@ MIN_TERMS = 10.0
 DRIFT_STEPS = 1             # grid steps the correction may move per frame (0.05 m at 20 Hz: 1 m/s; GPS's moves ~0.2 m/s)
 DRIFT_PENALTY = 0.5        # per step moved, so following GPS's drift is cheap but sliding a lane over in a second is not
 FINE_RANGE = 0.6           # m about the decided correction in which one frame's lines place the car
-FINE_TAU = 0.2             # s
+FINE_TAU = 0.3             # s
+HOLD_DIST = 200.0          # m a decided correction is kept without being decided again
+HOLD_CONFIDENCE = 0.25     # its most confidence: under assist.MIN_CONFIDENCE, so it is drawn but never steered by
+HOLD_SWITCH = 0.5          # but not when another fits this much better
 REGISTER_MAX_AGE = 3.0     # s without a frame that placed the car before the result stops being valid
 MIN_LINE_PROB = 0.5
 MAX_LINE_STD = 0.5
@@ -70,7 +90,8 @@ MAX_EDGE_STD = 1.0
 # refinement
 REFINE_X = (5.0, 40.0)     # m ahead
 REFINE_PROB = 0.7
-REFINE_TOL = 0.5           # m: a model line this close to a map line is the same line
+REFINE_NEAR = 12.0         # m ahead within which lines are paired: farther out a heading error parts the same line
+REFINE_TOL = 0.5           # m: a model line this close to a map line there is the same line
 REFINE_TAU = 1.0           # s
 MAX_HEADING_FIX = math.radians(5)
 # output
@@ -347,6 +368,110 @@ def _at_x(x: np.ndarray, y: np.ndarray) -> np.ndarray:
   return out
 
 
+class Pose:
+  """The car in ENU about `ref`, by dead reckoning trimmed to GPS."""
+
+  def __init__(self):
+    self.reset()
+
+  def reset(self):
+    self.ref = None
+    self.p = None                  # m, ENU
+    self.psi = None                # rad, ENU, without the lines' correction
+    self.trim_p = np.zeros(2)      # GPS corrections not yet let in
+    self.trim_psi = 0.0
+    self.n_pos = self.n_psi = 0
+    self.fix_t = -math.inf         # the last fix looked at
+    self.good_t = -math.inf        # and the last one used
+    self.jumps = 0
+    self.track = deque()           # (t, e, n, psi) back past the oldest usable fix
+
+  def rebase(self, ref: tuple[float, float]):
+    """Move to the ENU frame of another reference (the car entered another tile)."""
+    if self.p is not None and self.ref != ref:
+      e, n = latlon_to_enu(*enu_to_latlon(self.p[0], self.p[1], *self.ref), *ref)
+      d = np.array([float(e), float(n)]) - self.p
+      self.p = self.p + d
+      self.track = deque((t, a + d[0], b + d[1], h) for t, a, b, h in self.track)
+    self.ref = ref
+
+  def predict(self, t: float, dt: float, v: float, yaw_rate: float, heading_fix: float) -> tuple[np.ndarray, float]:
+    """One frame of motion. Returns the part of it that was GPS's trim (m, rad) and not the car's own."""
+    if self.psi is None:
+      return np.zeros(2), 0.0
+    mid = self.psi + heading_fix + 0.5 * yaw_rate * dt
+    self.psi += yaw_rate * dt
+    share = min(1.0, dt / TRIM_TAU)
+    dp, dpsi = self.trim_p * share, self.trim_psi * share
+    self.trim_p, self.trim_psi = self.trim_p - dp, self.trim_psi - dpsi
+    self.psi += dpsi
+    if self.p is not None:
+      self.p = self.p + v * dt * np.array([math.cos(mid), math.sin(mid)]) + dp
+      self._shift(dp, dpsi)
+      self.track.append((t, self.p[0], self.p[1], self.psi))
+      while self.track and t - self.track[0][0] > GPS_MAX_AGE + GPS_LAG + 0.5:
+        self.track.popleft()
+    return dp, dpsi
+
+  def _shift(self, dp, dpsi):
+    """Trim the past too, so a later fix is not charged for a correction already made."""
+    if len(self.track) and (dpsi or dp.any()):
+      self.track = deque((t, e + dp[0], n + dp[1], h + dpsi) for t, e, n, h in self.track)
+
+  def _at(self, t: float) -> tuple[np.ndarray, float]:
+    a = np.array(self.track)
+    return np.array([np.interp(t, a[:, 0], a[:, 1]), np.interp(t, a[:, 0], a[:, 2])]), float(np.interp(t, a[:, 0], a[:, 3]))
+
+  def correct(self, t: float, v: float, fix: Fix) -> bool:
+    """Take in a new fix. True when the pose started over from it."""
+    if fix.t == self.fix_t:
+      return False
+    self.fix_t = fix.t
+    e, n = latlon_to_enu(fix.lat, fix.lon, *self.ref)
+    z = np.array([float(e), float(n)])
+    bearing = math.radians(90.0 - fix.bearing_deg)
+    moving = fix.speed > MIN_GPS_SPEED
+    if self.psi is None:
+      if not moving:
+        return False
+      self.psi = bearing
+      self.n_psi = 1
+    if self.p is None or not self.track:
+      self.p = z + v * ((t - fix.t) + GPS_LAG) * np.array([math.cos(self.psi), math.sin(self.psi)])
+      self.trim_p = np.zeros(2)
+      self.n_pos, self.jumps, self.good_t = 1, 0, fix.t
+      self.track = deque([(t, self.p[0], self.p[1], self.psi)])
+      return True
+    measured = fix.t - GPS_LAG
+    if measured < self.track[0][0]:   # from before the pose began
+      self.good_t = fix.t
+      return False
+    past, past_psi = self._at(measured)
+    err = z - past - self.trim_p
+    if np.hypot(*err) > GPS_JUMP:
+      self.jumps += 1
+      if self.jumps >= JUMP_FIXES:
+        self.p, self.psi, self.n_psi = None, bearing if moving else self.psi, 1
+        self.trim_psi = 0.0
+        return self._restart(t, v, fix)
+      return False
+    self.jumps, self.good_t = 0, fix.t
+    if moving:                        # parked, GPS wanders and the wheels do not
+      self.n_pos += 1
+      self.trim_p = self.trim_p + err * max(POS_GAIN, 1.0 / self.n_pos)
+      derr = wrap(bearing - past_psi - self.trim_psi)
+      psis = [a[3] for a in self.track if a[0] >= measured - 1.0]
+      steady = 1.0 / (1.0 + ((max(psis) - min(psis)) / TURN_SIGMA) ** 2)
+      self.n_psi += steady
+      gain = min(max(HEADING_GAIN * abs(derr) / HEADING_ERR, HEADING_GAIN), HEADING_GAIN_MAX)
+      self.trim_psi += derr * steady * max(gain, 1.0 / self.n_psi)
+    return False
+
+  def _restart(self, t: float, v: float, fix: Fix) -> bool:
+    self.fix_t = -math.inf
+    return self.correct(t, v, fix)
+
+
 class Localizer:
   def __init__(self):
     self.B = np.arange(-LAT_SEARCH, LAT_SEARCH + LAT_STEP / 2, LAT_STEP)
@@ -355,15 +480,21 @@ class Localizer:
 
   def reset(self):
     self.t = None
-    self.psi = None
+    self.pose = Pose()
+    self._forget()
+
+  def _forget(self):
+    """Drop what the lines said, e.g. when the pose they were matched from was wrong."""
     self.heading_fix = 0.0
+    self.refined_t = -math.inf
     self.cost = np.zeros(len(self.B))
     self.terms = 0.0
     self.bias = None
     self.fine = None
     self.fine_t = -math.inf
     self.matched_distance = 0.0
-    self.road = None
+    self.undecided = 0.0           # m since the correction was last decided
+    self.held_confidence = 0.0
 
   def shadow_stats(self) -> tuple[int, float, float]:
     n = int(self.hist.sum())
@@ -374,32 +505,49 @@ class Localizer:
     return n, float(np.sum(mids * self.hist) / n), float(mids[min(np.searchsorted(cdf, 0.9), len(mids) - 1)])
 
   def update(self, t: float, v: float, yaw_rate: float, fix: Fix | None, model: ModelLines, index: MapIndex | None) -> Result:
-    dt = 0.0 if self.t is None else min(max(t - self.t, 0.0), 0.5)
+    dt = 0.0 if self.t is None else max(t - self.t, 0.0)
     self.t = t
-    if self.psi is not None:
-      self.psi += yaw_rate * dt
-    if fix is None or not 0.0 <= t - fix.t <= GPS_MAX_AGE or not fix.hacc < MAX_HACC:
-      return Result('noGps')
-    bearing = math.radians(90.0 - fix.bearing_deg)
-    if fix.speed > MIN_GPS_SPEED:
-      self.psi = bearing if self.psi is None else self.psi + wrap(bearing - self.psi) * min(1.0, dt / HEADING_TAU)
-    if self.psi is None:
+    if dt > MAX_DT:
+      self.pose.reset()
+      self._forget()
+      dt = 0.0
+    pose = self.pose
+    if index is not None:
+      pose.rebase(index.ref)
+    elif pose.ref is None and fix is not None:
+      pose.rebase((fix.lat, fix.lon))
+    dp, dpsi = pose.predict(t, dt, v, yaw_rate, self.heading_fix)
+    # a fix can carry a slightly later time than the model frame it is used with
+    if fix is not None and -MAX_DT <= t - fix.t <= GPS_MAX_AGE and fix.hacc < MAX_HACC and pose.correct(t, v, fix):
+      self._forget()
+      dp, dpsi = np.zeros(2), 0.0
+    if pose.p is None or t - pose.good_t > GPS_COAST:
+      self._forget()
+      if pose.p is not None:
+        pose.reset()
       return Result('noGps')
     if index is None or not index.roads:
       return Result('noMap')
 
-    psi = self.psi + self.heading_fix
-    lag = (t - fix.t) + GPS_LAG
-    e, n = latlon_to_enu(fix.lat, fix.lon, *index.ref)
-    p = np.array([float(e), float(n)]) + v * lag * np.array([math.cos(psi), math.sin(psi)])
+    # GPS's trim is not the car moving: what the lines hold right now stays where it was. What they do not hold is
+    # GPS's to correct, or an error there would never be.
+    if t - self.refined_t < LINES_HOLD:
+      self.heading_fix -= dpsi
+    else:
+      self.heading_fix *= math.exp(-dt / HEADING_FIX_TAU)
+    psi = pose.psi + self.heading_fix
+    p = pose.p
+    if self.bias is not None and t - self.fine_t < LINES_HOLD:
+      moved = float(np.dot(dp, [math.sin(psi), -math.cos(psi)]))
+      self.bias -= moved
+      if self.fine is not None:
+        self.fine -= moved
     matches = index.match(p, psi, MATCH_RADIUS + abs(self.bias or 0.0))
     if not matches:
       self.matched_distance = 0.0
       return Result('offMap')
     m = min(matches, key=lambda c: abs(c.d + (self.bias or 0.0)))
     road = index.roads[m.road]
-    if self.road != (id(index), m.road):
-      self.road = (id(index), m.road)
 
     # evidence across the road
     k = int(np.clip(np.searchsorted(road.s, m.s), 0, len(road.s) - 1))
@@ -412,7 +560,7 @@ class Localizer:
       self.cost = drift(self.cost, DRIFT_STEPS, DRIFT_PENALTY) * decay + frame_cost
       self.terms = self.terms * decay + frame_terms
 
-    status, confidence = self._decide()
+    status, confidence = self._decide(v * dt)
     if status != 'matched':
       self.matched_distance = 0.0
       self.fine = None
@@ -473,10 +621,21 @@ class Localizer:
       self.fine += (b - self.fine) * min(1.0, dt / FINE_TAU)
     self.fine_t = t
 
-  def _decide(self) -> tuple[str, float]:
+  def _hold(self, status: str, cost: np.ndarray, step: float) -> tuple[str, float]:
+    """Undecided this frame: keep the last decision for a while, unless something else now fits clearly better."""
+    self.undecided += step
+    if self.bias is not None and self.undecided < HOLD_DIST and self.terms > 0:
+      near = np.flatnonzero(np.abs(self.B - self.bias) <= FINE_RANGE)
+      floor = NOISE_FLOOR * self.terms
+      if len(near) and cost.min() + floor > HOLD_SWITCH * (cost[near].min() + floor) and cost[near].min() < LAT_MAX_COST * self.terms:
+        self.bias = refined_min(self.B, cost, near)
+        return 'matched', min(self.held_confidence, HOLD_CONFIDENCE) * (1.0 - self.undecided / HOLD_DIST)
+    self.bias = None
+    return status, 0.0
+
+  def _decide(self, step: float) -> tuple[str, float]:
     if self.terms < MIN_TERMS:
-      self.bias = None
-      return 'searching', 0.0
+      return self._hold('searching', self.cost, step)
     total = self.cost + self.terms * PRIOR_WEIGHT * (self.B / LAT_PRIOR) ** 2
     i = int(np.argmin(total))
     # another minimum (not the best's own flank) more than LAT_EXCLUDE away competes. The prior picks among equals but
@@ -487,18 +646,18 @@ class Localizer:
     rival = float(np.min(self.cost[far])) if len(far) else math.inf
     mean = self.cost[i] / self.terms
     if mean > LAT_MAX_COST:
-      self.bias = None
-      return 'searching', 0.0
+      return self._hold('searching', self.cost, step)
     ratio = (self.cost[i] + floor) / (rival + floor)
     if ratio > LAT_AMBIGUOUS:
-      self.bias = None
-      return 'ambiguous', 0.0
+      return self._hold('ambiguous', self.cost, step)
     b = refined_min(self.B, total, np.arange(len(self.B)))
     if self.bias is not None and abs(b - self.bias) > LAT_EXCLUDE:
       self.matched_distance = 0.0
     self.bias = b
+    self.undecided = 0.0
     confidence = math.sqrt(max(0.0, 1.0 - ratio / LAT_AMBIGUOUS)) * max(0.0, 1.0 - mean / LAT_MAX_COST)
-    return 'matched', float(confidence * min(1.0, 0.25 + self.matched_distance / 100.0))
+    self.held_confidence = float(confidence * min(1.0, 0.25 + self.matched_distance / 100.0))
+    return 'matched', self.held_confidence
 
   def _ahead(self, road: Road, k: int, p_car: np.ndarray, psi: float, model: ModelLines) -> Result:
     res = Result()
@@ -543,7 +702,8 @@ class Localizer:
         continue
       r = model.lines[i, win] - res.lines[i, win]
       ok = np.isfinite(r)
-      if ok.sum() >= 3 and abs(np.median(r[ok])) < REFINE_TOL:
+      near = r[ok & (X_IDXS[win] <= REFINE_NEAR)]
+      if ok.sum() >= 3 and len(near) and abs(np.median(near)) < REFINE_TOL:
         xs.append(X_IDXS[win][ok])
         rs.append(r[ok])
     if not xs:
@@ -551,3 +711,4 @@ class Localizer:
     x, r = np.concatenate(xs), np.concatenate(rs)
     slope = float(np.polyfit(x, r, 1)[0])
     self.heading_fix = float(np.clip(self.heading_fix + slope * min(1.0, dt / REFINE_TAU), -MAX_HEADING_FIX, MAX_HEADING_FIX))
+    self.refined_t = self.t

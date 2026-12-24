@@ -171,7 +171,7 @@ tmux kill-server && sleep 2
 
 - **`XCP Radar Assist (Bosch-A)` shows `Locked`:** Open **Galaxy → Vehicle Settings → Set up XCP automatically** while parked with ignition ON and **Drive Mode** set to **Offroad**.
 - **`pandad is still running` (SSH only):** Run `tmux kill-server && sleep 2` and retry.
-- **`Ignition appears OFF`:** Turn the car to Accessory/ON mode or idle in Park (bench setups without an ignition line can pass `--allow-ignition-off`).
+- **`Ignition appears OFF`:** Turn the ignition fully ON (accessory mode is not enough) or start the engine, and stay in Park (bench setups without an ignition line can pass `--allow-ignition-off`).
 - **`Vehicle moving (... km/h)`:** Stop completely and shift into Park (`P`) before retrying.
 - **`XCP CONNECT still failed` right after `FD07` write:** Cycle ignition OFF for 5 seconds then back ON so the radar re-reads NVM at startup, then retry or run `--survey-only`.
 - **Survey pages time out (`WARN: survey page 0x... unreadable`) on unmapped firmware:**

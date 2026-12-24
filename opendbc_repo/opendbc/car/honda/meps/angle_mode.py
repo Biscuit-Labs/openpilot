@@ -31,7 +31,8 @@ Limits (all inside the EPS's own, so its jump-reject fault and its clamps never 
     rate cap further
   - engage: the trajectory starts at the measured angle and wheel rate, its limits ramp
     from ENGAGE_FLOOR to full and the effort fade eases the loop in over ENGAGE_FADE_S (no override setting shapes it)
-  - |desired| <= panda's 3.6 m/s^2 angle; the sent angle never moves more than panda's 3.6 m/s^3 jerk step per frame
+  - |desired| <= panda's 3.6 m/s^2 angle; the sent angle never moves more than panda's 3.6 m/s^3 jerk step per frame, also when the
+    limit falls below it (hard acceleration in a tight turn); if the limit runs away from it, STANDBY until the wheel is inside
   - override, setting "Follow Wheel During Override" on (OVERRIDE_FOLLOW_PARAM; openpilot reads it for the Accord only, default
     on there; every other car and a controller without settings run with it off): once the driver has
     pressed the wheel more than FOLLOW_GATE_DEG away from the trajectory below FOLLOW_MAX_SPEED, the target follows the
@@ -66,6 +67,11 @@ TARGET_RATE_DEG_S = [150., 150., 100., 60., 40., 25.]
 TARGET_ACCEL_DEG_S2 = [450., 600., 450., 300., 225., 180.]    # 1.5 x torque-mode hands-off p99 (11-15 route)
 ENGAGE_S, ENGAGE_FLOOR = 1.5, 0.15    # limits ramp 15% -> 100% after the request rises; ENGAGE_S = default engage time
 ENGAGE_FADE_S = 1.25                  # the engage fade CarController uses (the EPS owns the override law: no override setting shapes it)
+# Panda reads the transmission speed (0x158) less 1 m/s. That is about 2 % below vEgo, except with the driven wheels spinning: up to 1.7 m/s
+# above it (one drive: 38 frames refused in a hard launch out of a tight turn, the EPS timed out). The limits here use it, less this
+# margin, whenever that is the higher speed.
+LIMIT_MARGIN_MS = 0.7                 # inside panda's own 1 m/s: ordinary driving stays on vEgo, a spin stays inside panda's limit
+PAUSE_MARGIN_MS = 0.95                # steering pauses only when the sent angle cannot stay inside the limit at this margin
 # Follow Wheel During Override (2026-12-15, Accord jgw32 emulator runs with this sender in the loop, eps_fw_work NOTES (35)):
 FOLLOW_GATE_DEG = 10.0                # the target follows the wheel once a press has moved it this far from the trajectory
 FOLLOW_MAX_SPEED = 12.0               # m/s: and only below this speed (from there up overrides stay with the EPS, as without the setting)
@@ -202,12 +208,29 @@ class AngleModeSender:
       self.target_rate += PLAN_RATE_ALPHA * (rate - self.target_rate)
     self.last_target = target
 
+  def _move_out(self, goal: float, step: float, std_lim: float, walk: float) -> None:
+    """The sent angle moves toward goal, at most one step and inside the limit. The limit falls as the car speeds up, faster than a step
+    in a hard launch: from beyond it the angle walks in at panda's own step (clipping onto it is a jump panda refuses)."""
+    lim = max(std_lim, abs(self.out_angle) - walk)
+    self.out_angle = float(np.clip(self.out_angle + np.clip(goal - self.out_angle, -step, step), -lim, lim))
+
   def update(self, lat_active: bool, desired_deg: float, measured_deg: float, v_ego: float,
              angle_ready: bool, measured_rate_deg_s: float = 0.0, engage_s: float = ENGAGE_S,
              rate_limit_deg_s: float = 0.0, effort_fade: bool = True, driver_pressed: bool = False,
-             override_follow: bool = False) -> tuple[int, bool]:
+             override_follow: bool = False, transmission_speed: float = 0.0) -> tuple[int, bool]:
     active = bool(lat_active and angle_ready)
-    if active and not self.sent_active and abs(float(measured_deg)) > std_angle_limit(v_ego, self.profile):
+    v_lim = max(float(v_ego), float(transmission_speed) - LIMIT_MARGIN_MS)   # the speed of every limit panda checks
+    # step: 0.6 x the EPS jump threshold and panda's jerk step (the 3.6 m/s^3 standard)
+    step = min(float(np.interp(v_lim, _V, ANGLE_STEP_DEG)), std_angle_step(v_lim, self.profile))
+    std_lim = std_angle_limit(v_lim, self.profile)
+    v_panda = max(float(v_ego), float(transmission_speed)) - PAUSE_MARGIN_MS
+    # the step into a falling limit: panda's own, bounded by the EPS jump threshold only (the reference slew bounds a target that asks for motion)
+    walk = max(step, min(0.6 * float(np.interp(v_lim, _V, EPS_JUMP_DEG)), std_angle_step(v_panda, self.profile)))
+    if active and self.sent_active and abs(self.out_angle) - walk > std_angle_limit(v_panda, self.profile):
+      # the limit has left the sent angle behind: no allowed step reaches it, so panda would refuse every frame and the EPS would
+      # time out (status 6, steerFaultTemporary). STANDBY until the wheel is inside, then a new start at the wheel (below).
+      active = False
+    if active and not self.sent_active and abs(float(measured_deg)) > std_lim:
       # no engage while the wheel is beyond panda's 3.6 m/s^2 angle: the first target must be within one step of the
       # wheel and inside the limit, so panda would block every frame (the Hyundai EV9 path gates the request the same
       # way). CarController reports the dropped request to the loop-running interlock, so it does not count.
@@ -219,9 +242,6 @@ class AngleModeSender:
       self.from_press, self.handback, self.last_target, self.target_rate = False, False, None, 0.0
       self.follow_open = False
       return 0, False
-    # step: 0.6 x the EPS jump threshold and panda's jerk step (the 3.6 m/s^3 standard)
-    step = min(float(np.interp(v_ego, _V, ANGLE_STEP_DEG)), std_angle_step(v_ego, self.profile))
-    std_lim = std_angle_limit(v_ego, self.profile)
     if not (override_follow and driver_pressed):
       self.follow_open = False
     elif not self.follow_open:
@@ -241,12 +261,12 @@ class AngleModeSender:
       self.active_frames, self.from_press, self.handback = 0, True, True
       if not self.sent_active:
         self.out_angle = float(measured_deg)   # panda: the first target within one step of the measured angle
-      self.out_angle = float(np.clip(self.out_angle + np.clip(float(measured_deg) - self.out_angle, -step, step), -std_lim, std_lim))
+      self._move_out(float(measured_deg), step, std_lim, walk)
       self.sent_active = True
       return angle_to_raw(self.out_angle), True
     if self.from_press and engage_s > 0.0:
       engage_s = min(engage_s, RELEASE_FADE_S)
-    lim = angle_limit(v_ego, self.profile)
+    lim = angle_limit(v_lim, self.profile)
     # clamp the target, not the output, so the output still moves along the limited trajectory (from a measured angle
     # above the clamp it walks down to it instead of jumping, which the EPS would reject)
     target = float(np.clip(float(desired_deg), -lim, lim))
@@ -292,7 +312,7 @@ class AngleModeSender:
       out = float(measured_deg) + w * (self.apply_angle - float(measured_deg))
     if not self.sent_active:
       self.out_angle = float(measured_deg)   # panda: the first target within one step of the measured angle
-    self.out_angle = float(np.clip(self.out_angle + np.clip(out - self.out_angle, -step, step), -std_lim, std_lim))
+    self._move_out(out, step, std_lim, walk)
     self.active_frames += 1
     self.sent_active = True
     if self.handback and abs(target - self.apply_angle) < 1.0 and self.active_frames * DT_CTRL >= engage_s:

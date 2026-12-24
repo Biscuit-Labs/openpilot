@@ -23,7 +23,7 @@ A stock Honda Bosch-A radar (`36802-*`) has **two separate XCP gates**:
 
 - **Vehicle:** Honda or Acura with a Bosch-A millimeter-wave radar (`36802-*` — not Bosch radarless, not CAN-FD).
 - **Device:** Comma 3X or Comma 4 with **Galaxy** connected.
-- **Parked Only:** Unlocking or locking `DID 0xFD07` requires the car to be **stationary in Park (`P`)** with **ignition ON** (Accessory/ON or engine idling in Park) and **Drive Mode set to Offroad**. Never run `--enable`, `--disable`, or `--restore` while moving.
+- **Parked Only:** Unlocking or locking `DID 0xFD07` requires the car to be **stationary in Park (`P`)** with **ignition fully ON** (or engine running in Park) and **Drive Mode set to Offroad**. Never run `--enable`, `--disable`, or `--restore` while moving.
 
 ---
 
@@ -57,7 +57,7 @@ Start the car once on this branch so the device saves `CarParamsPersistent` and 
 
 ### 3. Run **Set up XCP automatically** in Galaxy
 
-1. Shift into **Park (`P`)** with **ignition ON** (Accessory/ON or engine idling).
+1. Shift into **Park (`P`)** with **ignition fully ON** (or engine running).
 2. In **Galaxy**, set **Drive Mode** to **Offroad**.
 3. Open **Galaxy → Vehicle Settings → Set up XCP automatically** and confirm the prompt.
    *(If you searched "radar" in Galaxy and landed on **XCP Radar Assist (Bosch-A)** showing **Locked**, this row under **Vehicle Settings** is what unlocks it.)*
@@ -171,7 +171,7 @@ tmux kill-server && sleep 2
 
 - **`XCP Radar Assist (Bosch-A)` shows `Locked`:** Open **Galaxy → Vehicle Settings → Set up XCP automatically** while parked with ignition ON and **Drive Mode** set to **Offroad**.
 - **`pandad is still running` (SSH only):** Run `tmux kill-server && sleep 2` and retry.
-- **`Ignition appears OFF`:** Turn the car to Accessory/ON mode or idle in Park (bench setups without an ignition line can pass `--allow-ignition-off`).
+- **`Ignition appears OFF`:** Turn the ignition fully ON (accessory mode is not enough) or start the engine, and stay in Park (bench setups without an ignition line can pass `--allow-ignition-off`).
 - **`Vehicle moving (... km/h)`:** Stop completely and shift into Park (`P`) before retrying.
 - **`XCP CONNECT still failed` right after `FD07` write:** Cycle ignition OFF for 5 seconds then back ON so the radar re-reads NVM at startup, then retry or run `--survey-only`.
 - **Survey pages time out (`WARN: survey page 0x... unreadable`) on unmapped firmware:**

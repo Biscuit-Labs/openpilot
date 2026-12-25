@@ -61,9 +61,12 @@ def parser_expiry(parser, message: str, signal: str) -> tuple[int, int]:
   return timestamp, expiry
 
 
-def honda_sign(raw: int) -> tuple[Status, float]:
+def honda_sign(raw: int, is_metric: bool = True) -> tuple[Status, float]:
   if 97 <= raw <= 113:
     return Status.VALID, (raw - 96) * 5.0 * 0.44704
+  # A US 10th gen Accord sends the same 5..85 mph signs as 193..209. What a km/h car means by these codes is not known.
+  if 193 <= raw <= 209 and not is_metric:
+    return Status.VALID, (raw - 192) * 5.0 * 0.44704
   return (Status.ABSENT, 0.0) if raw == 125 else (Status.UNKNOWN, 0.0)
 
 

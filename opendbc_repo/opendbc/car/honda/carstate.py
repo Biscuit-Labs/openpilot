@@ -395,13 +395,14 @@ class CarState(CarStateBase):
       *create_button_events(self.cruise_setting, prev_cruise_setting, SETTINGS_BUTTONS_DICT),
     ]
 
-    # The TSR byte has explicit speed-sign codes 97..113 and 125 for unavailable.
-    # A parser's default zero has no timestamp and is never evidence of absence.
+    # The TSR byte has explicit speed-sign codes 97..113, 193..209 on mph cars, and 125 for unavailable.
+    # A parser's default zero has no timestamp and is never evidence of absence. It also keeps is_metric
+    # true until CAR_SPEED has said mph.
     source = cp if self.CP.flags & HondaFlags.BOSCH and not self.CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD) else cp_cam
     timestamp, expiry = parser_expiry(source, "CAMERA_MESSAGES", "SPEED_LIMIT_SIGN")
     if timestamp > self.dashboard_limit.observation.observed_ns:
       raw = int(source.vl["CAMERA_MESSAGES"]["SPEED_LIMIT_SIGN"])
-      status, speed = honda_sign(raw)
+      status, speed = honda_sign(raw, self.is_metric)
       self.dashboard_limit.update(timestamp, status, speed, valid_until_ns=expiry)
 
     return ret

@@ -448,6 +448,7 @@ CAPNP_DECLARE_SCHEMA(bbb8f17940692312);
 CAPNP_DECLARE_SCHEMA(daa1a9f0d8968e31);
 CAPNP_DECLARE_SCHEMA(f7b1a9d3e5c2f486);
 CAPNP_DECLARE_SCHEMA(8f049cc441f55f75);
+CAPNP_DECLARE_SCHEMA(bdab8777999eabf7);
 CAPNP_DECLARE_SCHEMA(de17dc374b2602b9);
 enum class Status_de17dc374b2602b9: uint16_t {
   OFF,
@@ -1962,7 +1963,7 @@ struct StarPilotBlendfulState {
   class Pipeline;
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(f7b1a9d3e5c2f486, 5, 2)
+    CAPNP_DECLARE_STRUCT_HEADER(f7b1a9d3e5c2f486, 7, 3)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -1975,12 +1976,28 @@ struct StarPilotLaneMapState {
   class Reader;
   class Builder;
   class Pipeline;
+  struct Turn;
   typedef ::capnp::schemas::Status_de17dc374b2602b9 Status;
 
   struct Line;
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(8f049cc441f55f75, 8, 4)
+    CAPNP_DECLARE_STRUCT_HEADER(8f049cc441f55f75, 9, 5)
+    #if !CAPNP_LITE
+    static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
+    #endif  // !CAPNP_LITE
+  };
+};
+
+struct StarPilotLaneMapState::Turn {
+  Turn() = delete;
+
+  class Reader;
+  class Builder;
+  class Pipeline;
+
+  struct _capnpPrivate {
+    CAPNP_DECLARE_STRUCT_HEADER(bdab8777999eabf7, 4, 3)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -15904,6 +15921,19 @@ public:
   inline bool hasLaneMapReason() const;
   inline  ::capnp::Text::Reader getLaneMapReason() const;
 
+  inline float getTurnAssistCurvature() const;
+
+  inline float getTurnAssistPathCurvature() const;
+
+  inline float getTurnAssistWeight() const;
+
+  inline float getTurnAssistIntent() const;
+
+  inline bool getTurnAssistCurb() const;
+
+  inline bool hasTurnAssistReason() const;
+  inline  ::capnp::Text::Reader getTurnAssistReason() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -15982,6 +16012,28 @@ public:
   inline  ::capnp::Text::Builder initLaneMapReason(unsigned int size);
   inline void adoptLaneMapReason(::capnp::Orphan< ::capnp::Text>&& value);
   inline ::capnp::Orphan< ::capnp::Text> disownLaneMapReason();
+
+  inline float getTurnAssistCurvature();
+  inline void setTurnAssistCurvature(float value);
+
+  inline float getTurnAssistPathCurvature();
+  inline void setTurnAssistPathCurvature(float value);
+
+  inline float getTurnAssistWeight();
+  inline void setTurnAssistWeight(float value);
+
+  inline float getTurnAssistIntent();
+  inline void setTurnAssistIntent(float value);
+
+  inline bool getTurnAssistCurb();
+  inline void setTurnAssistCurb(bool value);
+
+  inline bool hasTurnAssistReason();
+  inline  ::capnp::Text::Builder getTurnAssistReason();
+  inline void setTurnAssistReason( ::capnp::Text::Reader value);
+  inline  ::capnp::Text::Builder initTurnAssistReason(unsigned int size);
+  inline void adoptTurnAssistReason(::capnp::Orphan< ::capnp::Text>&& value);
+  inline ::capnp::Orphan< ::capnp::Text> disownTurnAssistReason();
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -16069,6 +16121,11 @@ public:
 
   inline bool hasMapVersion() const;
   inline  ::capnp::Text::Reader getMapVersion() const;
+
+  inline bool hasTurns() const;
+  inline  ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>::Reader getTurns() const;
+
+  inline float getPlaceSigma() const;
 
 private:
   ::capnp::_::StructReader _reader;
@@ -16175,6 +16232,16 @@ public:
   inline void adoptMapVersion(::capnp::Orphan< ::capnp::Text>&& value);
   inline ::capnp::Orphan< ::capnp::Text> disownMapVersion();
 
+  inline bool hasTurns();
+  inline  ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>::Builder getTurns();
+  inline void setTurns( ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>::Reader value);
+  inline  ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>::Builder initTurns(unsigned int size);
+  inline void adoptTurns(::capnp::Orphan< ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>>&& value);
+  inline ::capnp::Orphan< ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>> disownTurns();
+
+  inline float getPlaceSigma();
+  inline void setPlaceSigma(float value);
+
 private:
   ::capnp::_::StructBuilder _builder;
   template <typename, ::capnp::Kind>
@@ -16188,6 +16255,155 @@ private:
 class StarPilotLaneMapState::Pipeline {
 public:
   typedef StarPilotLaneMapState Pipelines;
+
+  inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
+  inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
+      : _typeless(kj::mv(typeless)) {}
+
+private:
+  ::capnp::AnyPointer::Pipeline _typeless;
+  friend class ::capnp::PipelineHook;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+};
+#endif  // !CAPNP_LITE
+
+class StarPilotLaneMapState::Turn::Reader {
+public:
+  typedef Turn Reads;
+
+  Reader() = default;
+  inline explicit Reader(::capnp::_::StructReader base): _reader(base) {}
+
+  inline ::capnp::MessageSize totalSize() const {
+    return _reader.totalSize().asPublic();
+  }
+
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const {
+    return ::capnp::_::structString(_reader, *_capnpPrivate::brand());
+  }
+#endif  // !CAPNP_LITE
+
+  inline float getTurned() const;
+
+  inline float getOffset() const;
+
+  inline float getHeadingError() const;
+
+  inline float getStart() const;
+
+  inline float getEnd() const;
+
+  inline float getSigma() const;
+
+  inline float getSpread() const;
+
+  inline  ::uint8_t getPasses() const;
+
+  inline  ::uint8_t getHuman() const;
+
+  inline bool hasCurvature() const;
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader getCurvature() const;
+
+  inline bool hasLeft() const;
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader getLeft() const;
+
+  inline bool hasRight() const;
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader getRight() const;
+
+private:
+  ::capnp::_::StructReader _reader;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::List;
+  friend class ::capnp::MessageBuilder;
+  friend class ::capnp::Orphanage;
+};
+
+class StarPilotLaneMapState::Turn::Builder {
+public:
+  typedef Turn Builds;
+
+  Builder() = delete;  // Deleted to discourage incorrect usage.
+                       // You can explicitly initialize to nullptr instead.
+  inline Builder(decltype(nullptr)) {}
+  inline explicit Builder(::capnp::_::StructBuilder base): _builder(base) {}
+  inline operator Reader() const { return Reader(_builder.asReader()); }
+  inline Reader asReader() const { return *this; }
+
+  inline ::capnp::MessageSize totalSize() const { return asReader().totalSize(); }
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const { return asReader().toString(); }
+#endif  // !CAPNP_LITE
+
+  inline float getTurned();
+  inline void setTurned(float value);
+
+  inline float getOffset();
+  inline void setOffset(float value);
+
+  inline float getHeadingError();
+  inline void setHeadingError(float value);
+
+  inline float getStart();
+  inline void setStart(float value);
+
+  inline float getEnd();
+  inline void setEnd(float value);
+
+  inline float getSigma();
+  inline void setSigma(float value);
+
+  inline float getSpread();
+  inline void setSpread(float value);
+
+  inline  ::uint8_t getPasses();
+  inline void setPasses( ::uint8_t value);
+
+  inline  ::uint8_t getHuman();
+  inline void setHuman( ::uint8_t value);
+
+  inline bool hasCurvature();
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder getCurvature();
+  inline void setCurvature( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value);
+  inline void setCurvature(::kj::ArrayPtr<const float> value);
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder initCurvature(unsigned int size);
+  inline void adoptCurvature(::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value);
+  inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> disownCurvature();
+
+  inline bool hasLeft();
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder getLeft();
+  inline void setLeft( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value);
+  inline void setLeft(::kj::ArrayPtr<const float> value);
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder initLeft(unsigned int size);
+  inline void adoptLeft(::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value);
+  inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> disownLeft();
+
+  inline bool hasRight();
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder getRight();
+  inline void setRight( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value);
+  inline void setRight(::kj::ArrayPtr<const float> value);
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder initRight(unsigned int size);
+  inline void adoptRight(::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value);
+  inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> disownRight();
+
+private:
+  ::capnp::_::StructBuilder _builder;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  friend class ::capnp::Orphanage;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+};
+
+#if !CAPNP_LITE
+class StarPilotLaneMapState::Turn::Pipeline {
+public:
+  typedef Turn Pipelines;
 
   inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
   inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
@@ -39585,6 +39801,110 @@ inline ::capnp::Orphan< ::capnp::Text> StarPilotBlendfulState::Builder::disownLa
       ::capnp::bounded<1>() * ::capnp::POINTERS));
 }
 
+inline float StarPilotBlendfulState::Reader::getTurnAssistCurvature() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<10>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotBlendfulState::Builder::getTurnAssistCurvature() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<10>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotBlendfulState::Builder::setTurnAssistCurvature(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<10>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotBlendfulState::Reader::getTurnAssistPathCurvature() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotBlendfulState::Builder::getTurnAssistPathCurvature() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotBlendfulState::Builder::setTurnAssistPathCurvature(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotBlendfulState::Reader::getTurnAssistWeight() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<12>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotBlendfulState::Builder::getTurnAssistWeight() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<12>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotBlendfulState::Builder::setTurnAssistWeight(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<12>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotBlendfulState::Reader::getTurnAssistIntent() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<13>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotBlendfulState::Builder::getTurnAssistIntent() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<13>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotBlendfulState::Builder::setTurnAssistIntent(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<13>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotBlendfulState::Reader::getTurnAssistCurb() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotBlendfulState::Builder::getTurnAssistCurb() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotBlendfulState::Builder::setTurnAssistCurb(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotBlendfulState::Reader::hasTurnAssistReason() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotBlendfulState::Builder::hasTurnAssistReason() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::Text::Reader StarPilotBlendfulState::Reader::getTurnAssistReason() const {
+  return ::capnp::_::PointerHelpers< ::capnp::Text>::get(_reader.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS));
+}
+inline  ::capnp::Text::Builder StarPilotBlendfulState::Builder::getTurnAssistReason() {
+  return ::capnp::_::PointerHelpers< ::capnp::Text>::get(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS));
+}
+inline void StarPilotBlendfulState::Builder::setTurnAssistReason( ::capnp::Text::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::Text>::set(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::Text::Builder StarPilotBlendfulState::Builder::initTurnAssistReason(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::Text>::init(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), size);
+}
+inline void StarPilotBlendfulState::Builder::adoptTurnAssistReason(
+    ::capnp::Orphan< ::capnp::Text>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::Text>::adopt(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::Text> StarPilotBlendfulState::Builder::disownTurnAssistReason() {
+  return ::capnp::_::PointerHelpers< ::capnp::Text>::disown(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS));
+}
+
 inline  ::uint16_t StarPilotLaneMapState::Reader::getVersion() const {
   return _reader.getDataField< ::uint16_t>(
       ::capnp::bounded<0>() * ::capnp::ELEMENTS);
@@ -39947,6 +40267,294 @@ inline void StarPilotLaneMapState::Builder::adoptMapVersion(
 inline ::capnp::Orphan< ::capnp::Text> StarPilotLaneMapState::Builder::disownMapVersion() {
   return ::capnp::_::PointerHelpers< ::capnp::Text>::disown(_builder.getPointerField(
       ::capnp::bounded<3>() * ::capnp::POINTERS));
+}
+
+inline bool StarPilotLaneMapState::Reader::hasTurns() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotLaneMapState::Builder::hasTurns() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>::Reader StarPilotLaneMapState::Reader::getTurns() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>>::get(_reader.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>::Builder StarPilotLaneMapState::Builder::getTurns() {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>>::get(_builder.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS));
+}
+inline void StarPilotLaneMapState::Builder::setTurns( ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>>::set(_builder.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>::Builder StarPilotLaneMapState::Builder::initTurns(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>>::init(_builder.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS), size);
+}
+inline void StarPilotLaneMapState::Builder::adoptTurns(
+    ::capnp::Orphan< ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>> StarPilotLaneMapState::Builder::disownTurns() {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::cereal::StarPilotLaneMapState::Turn,  ::capnp::Kind::STRUCT>>::disown(_builder.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS));
+}
+
+inline float StarPilotLaneMapState::Reader::getPlaceSigma() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLaneMapState::Builder::getPlaceSigma() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLaneMapState::Builder::setPlaceSigma(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLaneMapState::Turn::Reader::getTurned() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLaneMapState::Turn::Builder::getTurned() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLaneMapState::Turn::Builder::setTurned(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLaneMapState::Turn::Reader::getOffset() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLaneMapState::Turn::Builder::getOffset() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLaneMapState::Turn::Builder::setOffset(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLaneMapState::Turn::Reader::getHeadingError() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLaneMapState::Turn::Builder::getHeadingError() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLaneMapState::Turn::Builder::setHeadingError(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLaneMapState::Turn::Reader::getStart() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLaneMapState::Turn::Builder::getStart() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLaneMapState::Turn::Builder::setStart(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLaneMapState::Turn::Reader::getEnd() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLaneMapState::Turn::Builder::getEnd() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLaneMapState::Turn::Builder::setEnd(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLaneMapState::Turn::Reader::getSigma() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLaneMapState::Turn::Builder::getSigma() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLaneMapState::Turn::Builder::setSigma(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLaneMapState::Turn::Reader::getSpread() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLaneMapState::Turn::Builder::getSpread() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLaneMapState::Turn::Builder::setSpread(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotLaneMapState::Turn::Reader::getPasses() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<28>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotLaneMapState::Turn::Builder::getPasses() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<28>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLaneMapState::Turn::Builder::setPasses( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<28>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotLaneMapState::Turn::Reader::getHuman() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<29>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotLaneMapState::Turn::Builder::getHuman() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<29>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLaneMapState::Turn::Builder::setHuman( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<29>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLaneMapState::Turn::Reader::hasCurvature() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotLaneMapState::Turn::Builder::hasCurvature() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader StarPilotLaneMapState::Turn::Reader::getCurvature() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_reader.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotLaneMapState::Turn::Builder::getCurvature() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+inline void StarPilotLaneMapState::Turn::Builder::setCurvature( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS), value);
+}
+inline void StarPilotLaneMapState::Turn::Builder::setCurvature(::kj::ArrayPtr<const float> value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotLaneMapState::Turn::Builder::initCurvature(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::init(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS), size);
+}
+inline void StarPilotLaneMapState::Turn::Builder::adoptCurvature(
+    ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> StarPilotLaneMapState::Turn::Builder::disownCurvature() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::disown(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+
+inline bool StarPilotLaneMapState::Turn::Reader::hasLeft() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotLaneMapState::Turn::Builder::hasLeft() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader StarPilotLaneMapState::Turn::Reader::getLeft() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_reader.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotLaneMapState::Turn::Builder::getLeft() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+inline void StarPilotLaneMapState::Turn::Builder::setLeft( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), value);
+}
+inline void StarPilotLaneMapState::Turn::Builder::setLeft(::kj::ArrayPtr<const float> value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotLaneMapState::Turn::Builder::initLeft(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::init(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), size);
+}
+inline void StarPilotLaneMapState::Turn::Builder::adoptLeft(
+    ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> StarPilotLaneMapState::Turn::Builder::disownLeft() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::disown(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+
+inline bool StarPilotLaneMapState::Turn::Reader::hasRight() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotLaneMapState::Turn::Builder::hasRight() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader StarPilotLaneMapState::Turn::Reader::getRight() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_reader.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotLaneMapState::Turn::Builder::getRight() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS));
+}
+inline void StarPilotLaneMapState::Turn::Builder::setRight( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), value);
+}
+inline void StarPilotLaneMapState::Turn::Builder::setRight(::kj::ArrayPtr<const float> value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotLaneMapState::Turn::Builder::initRight(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::init(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), size);
+}
+inline void StarPilotLaneMapState::Turn::Builder::adoptRight(
+    ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> StarPilotLaneMapState::Turn::Builder::disownRight() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::disown(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS));
 }
 
 inline bool StarPilotLaneMapState::Line::Reader::hasY() const {

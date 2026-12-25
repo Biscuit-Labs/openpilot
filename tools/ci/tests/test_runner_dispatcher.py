@@ -19,17 +19,22 @@ def threads(cpus):
 
 
 class RunnerDispatcherTests(unittest.TestCase):
-  def test_slots_spread_evenly_and_leave_some_cores_for_the_server(self):
-    slots = dispatcher.plan_slots(CORES, 8, 1)
-    use = Counter(thread for _, cpus in slots.values() for thread in threads(cpus))
-    self.assertEqual(len(slots), 9)
-    self.assertTrue(all(len(threads(cpus)) == 8 for _, cpus in slots.values()))
-    self.assertLessEqual(max(use.values()) - min(use.values()), 1)
-    self.assertFalse(threads(",".join(CORES[:2])) & set(use))
+  def test_every_slot_has_the_cpus_that_tests_pin_to(self):
+    slots = dispatcher.plan_slots(CORES, 12, 1)
+    self.assertEqual(len(slots), 13)
+    for _, cpus in slots.values():
+      self.assertLessEqual({"0", "1", "2", "3"}, threads(cpus))
+      self.assertEqual(len(threads(cpus)), 8)
+
+  def test_own_cores_spread_evenly_and_leave_some_threads_for_the_server(self):
+    slots = dispatcher.plan_slots(CORES, 12, 0)
+    own = Counter(thread for _, cpus in slots.values() for thread in threads(cpus) - {"0", "1", "2", "3"})
+    self.assertLessEqual(max(own.values()) - min(own.values()), 1)
+    self.assertFalse({"24", "25", "26", "27"} & set(own))
 
   def test_a_runner_bigger_than_the_server_is_rejected(self):
     with self.assertRaises(ValueError):
-      dispatcher.plan_slots(CORES[:5], 1, 0)
+      dispatcher.plan_slots(CORES[:1], 1, 0)
 
   def test_private_networks_are_blocked(self):
     rules = " ".join(dispatcher.firewall_rules())

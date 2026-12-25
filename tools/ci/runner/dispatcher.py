@@ -25,7 +25,9 @@ CHAIN = "OPENPILOT-CI"
 BLOCKED = ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
            "192.168.0.0/16", "224.0.0.0/4", "240.0.0.0/4")
 CORES_PER_SLOT = {"x64": int(os.environ.get("X64_CORES", "4")), "arm64": 4}
-RESERVED_CORES = 2
+# Every slot has these. Tests and the code under test pin themselves to CPUs 0-3, which every hosted machine has. Their
+# second hardware threads belong to no slot, which leaves those free for the server's other services.
+SHARED_CPUS = "0,1,2,3"
 POLL_SECONDS = 5
 
 
@@ -50,15 +52,15 @@ def physical_cores(root="/sys/devices/system/cpu"):
 
 
 def plan_slots(cores, x64, arm64):
-  """Give each slot its cores, going round the pool again when the slots ask for more than there are. The first cores
-  stay out of the pool, free for the server's other services."""
-  pool, slots, position = cores[RESERVED_CORES:], {}, 0
+  """Give each slot the shared CPUs plus cores of its own, going round the pool again when it runs out."""
+  shared = set(SHARED_CPUS.split(","))
+  pool, slots, position = [core for core in cores if not shared & set(core.split(","))], {}, 0
   for arch, count in (("arm64", arm64), ("x64", x64)):
-    size = CORES_PER_SLOT[arch]
-    if count and size > len(pool):
-      raise ValueError(f"an {arch} runner wants {size} cores, but only {len(pool)} are available")
+    size = CORES_PER_SLOT[arch] - len(shared) // 2
+    if count and not 0 < size <= len(pool):
+      raise ValueError(f"an {arch} runner cannot have {CORES_PER_SLOT[arch]} cores on this server")
     for index in range(count):
-      slots[f"{PREFIX}-{arch}-{index}"] = (arch, ",".join(pool[(position + k) % len(pool)] for k in range(size)))
+      slots[f"{PREFIX}-{arch}-{index}"] = (arch, ",".join([SHARED_CPUS] + [pool[(position + k) % len(pool)] for k in range(size)]))
       position += size
   return slots
 

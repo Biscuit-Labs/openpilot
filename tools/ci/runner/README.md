@@ -21,14 +21,15 @@ each container takes one job and is then removed, so every job starts clean.
 
 | Name | Default | Meaning |
 | --- | --- | --- |
-| `X64_RUNNERS` | 8 | x64 jobs at once |
+| `X64_RUNNERS` | 8 | x64 jobs at once; 12 with 10g each suits the R430 |
 | `X64_CORES` | 4 | physical cores per x64 job; each is 2 vCPUs |
 | `ARM64_RUNNERS` | 0 | emulated arm64 jobs at once, 4 physical cores each |
 | `RUNNER_MEMORY` | 14g | memory limit per job |
 | `RUNNER_DISK` | 40G | disk limit per job |
 
-Two physical cores stay unassigned, and runners yield the CPU to the server's other containers. When the runners ask for
-more cores than the rest, they share them. Keep `X64_RUNNERS` x `RUNNER_MEMORY` below the server's free memory.
+Every runner has CPUs 0-3, which some tests pin themselves to, plus cores of its own. The second threads of those four
+cores stay unassigned, and runners yield the CPU to the server's other containers. When the runners ask for
+more cores than there are, they share them. Keep `X64_RUNNERS` x `RUNNER_MEMORY` below the server's free memory.
 
 Emulated arm64 is slow: on the R430, `build release` spent 296 s in a step limited to 60 s, so keep that job on GitHub.
 

@@ -57,6 +57,7 @@ from openpilot.starpilot.lateral.blendful import (MIN_SPEED as BLENDFUL_MIN_SPEE
 from openpilot.starpilot.lateral.blendful_feedback import feedback_message
 from openpilot.starpilot.lane_map.assist import MapAssist
 from openpilot.starpilot.lane_map.settings import LaneMapSettings, read as read_lane_map_settings
+from openpilot.starpilot.lane_map.turn_assist import TurnAssist
 from openpilot.starpilot.lateral.lane_change_status_wire import (
   Direction as StatusDirection, LaneChangeStatus, Phase as StatusPhase, encode_optional as encode_lane_status,
 )
@@ -627,6 +628,8 @@ def main(demo=False):
   # Lane Map: the lines Blendful steers by may carry the map's (starpilot/lane_map/assist.py); off unless asked for.
   lane_map_assist = MapAssist()
   lane_map_opts = LaneMapSettings()
+  # ... and mapped turns can be steered by the paths driven through them before (starpilot/lane_map/turn_assist.py).
+  turn_assist = TurnAssist()
   params_ticks = 0
 
   while True:
@@ -802,9 +805,16 @@ def main(demo=False):
         if blendful_enabled and lane_map_opts.control:
           blendful_lines = lane_map_assist.lines(model_output, sm["starpilotLaneMapState"] if sm.seen["starpilotLaneMapState"] else None,
                                                  sm.logMonoTime["starpilotLaneMapState"], time.monotonic_ns(), lane_map_opts)
-        action = model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego,
-                                             blendful=partial(blendful.update, blendful_lines, v_ego, blendful_active,
-                                                              enabled=blendful_enabled, min_speed=blendful_engage_speed))
+        correction = partial(blendful.update, blendful_lines, v_ego, blendful_active,
+                             enabled=blendful_enabled, min_speed=blendful_engage_speed)
+        if lane_map_opts.turn_assist:
+          correction = turn_assist.on_top_of(correction, model_output, sm, v=v_ego, now=time.monotonic(),
+                                             delay=lateral_delay + lat_smooth_delay + steering_smoothing,   # not the manual lookahead
+                                             lane_changing=DH.lane_change_state != log.LaneChangeState.off,
+                                             strength=lane_map_opts.turn_strength)
+        else:
+          turn_assist.reset()
+        action = model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, blendful=correction)
       filter_action(action, prev_action, v_ego, steering_smoothing)
       previous_curvature = prev_action.desiredCurvature
       prev_action = action
@@ -835,6 +845,8 @@ def main(demo=False):
       else:
         creep_turn_state = 0.
         creep_departure = False
+
+      turn_assist.sent(time.monotonic(), modelv2_send.modelV2.action.desiredCurvature)
 
       desire_state = modelv2_send.modelV2.meta.desireState
       l_lane_change_prob = desire_state[log.Desire.laneChangeLeft]
@@ -892,7 +904,8 @@ def main(demo=False):
         pose_distrust_frames -= 1
       blendful_send = feedback_message(blendful, model_valid=bool(modelv2_send.valid), model_mono_time=modelv2_send.logMonoTime,
                                        enabled=blendful_enabled,
-                                       lane_map=lane_map_assist.state if blendful_enabled and lane_map_opts.control else None)
+                                       lane_map=lane_map_assist.state if blendful_enabled and lane_map_opts.control else None,
+                                       turn=turn_assist.state if lane_map_opts.turn_assist else None)
       receipt_owner.publish(pm, time.monotonic_ns())
       pm.send('modelV2', modelv2_send)
       pm.send('starpilotBlendfulState', blendful_send)

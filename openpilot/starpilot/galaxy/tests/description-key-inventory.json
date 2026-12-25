@@ -88,6 +88,8 @@
   "LaneMapFillGaps",
   "LaneMapOverlay",
   "LaneMapShadow",
+  "LaneMapTurnAssist",
+  "LaneMapTurnStrength",
   "LaneMapUpload",
   "LateralControllerSelection",
   "LateralResumeDelay",

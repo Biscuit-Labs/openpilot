@@ -21,7 +21,7 @@ def synthetic(heading_deg=30.0, speed=20.0, seconds=60.0, t0=1000.0, gps_noise=2
   rng = np.random.default_rng(0)
   psi = math.radians(heading_deg)
   yaw = math.radians(yaw_bias_dps)
-  cs = [(t, speed, speed, 0.0, yaw, 0.0, 0, 0, 0) for t in t0 + np.arange(0, seconds, 0.01)]
+  cs = [(t, speed, speed, 0.0, yaw, 0.0, 0, 0, 0, 1, 0) for t in t0 + np.arange(0, seconds, 0.01)]
   gps = []
   for t in t0 + np.arange(0, seconds, 1.0):
     d = speed * (t - t0 - gps_lag)
@@ -65,6 +65,15 @@ def test_concat_orders_segments_by_time():
     assert np.all(np.diff(d[f'{prefix}_t']) > 0), prefix
   assert len(d['cs_t']) == len(a['cs_t']) + len(b['cs_t'])
   assert d['mv_lanes'].shape[1:] == (4, 4)
+
+
+def test_concat_takes_extracts_from_before_the_driver_was_recorded():
+  old, new = synthetic(t0=1000.0, seconds=5), synthetic(t0=1005.0, seconds=5)
+  for k in ('cs_lat_active', 'cs_steer_pressed'):
+    del old[k]
+  for parts in ([old, new], [new, old]):
+    d = concat(parts)
+    assert np.isnan(d['cs_lat_active'][:500]).all() and (d['cs_lat_active'][500:] == 1).all()
 
 
 def test_preview_places_lines_at_their_offsets_despite_gps_noise():

@@ -177,6 +177,11 @@ DESCRIPTIONS = {
   'LaneMapBlend': ('Mixes the map\'s lane lines into the ones the model sees, for Blendful. ' +
                    'The map is dropped whenever it disagrees with a clearly seen line. Needs Blendful.'),
   'LaneMapBlendStrength': 'Sets the map\'s share of each lane line Blendful sees in Blend Into Path, scaled by how sure the map match is. Default 30%.',
+  'LaneMapTurnAssist': ('In turns you have driven before, steers toward the path you took through them: further in when the model turns too little, ' +
+                        'and wider when it cuts toward the inside curb. It only acts once the model itself starts the turn, never starts one, ' +
+                        'and lets go when you steer against it. Does not need Blendful.'),
+  'LaneMapTurnStrength': ('Sets how far Map Turn Assist goes from the model\'s steering toward the mapped path, ' +
+                          'scaled by how well the turn is known. Default 70%.'),
   'UseVOACC': ('Use vision-only adaptive cruise control instead of radar-assisted lead detection. ' +
                'Requires StarPilot longitudinal control. Applies next drive; radar faults and safety checks remain active.'),
   'ToyotaAutoHold': ('Holds the brakes after you press the brake for over one second at a complete stop ' +

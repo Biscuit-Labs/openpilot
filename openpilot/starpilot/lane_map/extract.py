@@ -1,7 +1,9 @@
 """Lane-map inputs from rlog events, shared by lane_mapd on the device and tools/lane_map offline.
 
 Streams (all times are logMonoTime seconds; modelV2 uses its camera frame's end of exposure):
-  cs_*   carState, 100 Hz: vEgoRaw, yawRate (rad/s, left-positive, calibrated VSA on Hondas), steering, blinkers
+  cs_*   carState, 100 Hz: vEgoRaw, yawRate (rad/s, left-positive, calibrated VSA on Hondas), steering, blinkers;
+         cs_lat_active (carControl.latActive) and cs_steer_pressed say who was steering, so that turns are learned from
+         the driver (tools/lane_map/turnpaths.py); NaN in extracts from before they were kept
   gps_*  gpsLocation / gpsLocationExternal fixes with hasFix
   dm_*   deviceMotion, 20 Hz: orientationNED (roll, pitch, yaw) for road grade
   mv_*   modelV2, 20 Hz: lane line and road edge lateral offsets (m, right-positive) at MV_X metres ahead, their
@@ -16,6 +18,7 @@ import numpy as np
 
 MV_X = (0.0, 10.0, 20.0, 40.0)  # metres ahead at which lane lines and edges are sampled
 FORMAT = 1                      # bump when keys or meanings change; uploads carry it
+LATER_KEYS = ('cs_lat_active', 'cs_steer_pressed')  # not in the first extracts of FORMAT 1; NaN there
 MIN_MOVED_M = 50.0              # a segment whose wheels covered less is parked: not plotted, kept or uploaded
 
 
@@ -48,12 +51,16 @@ def sample_line(line, xs=MV_X) -> list[float]:
 def extract_events(events) -> dict[str, np.ndarray]:
   """Arrays from an iterable of log events. Missing streams give empty arrays, not missing keys."""
   cs, gps, dm, mv = [], [], [], []
+  lat_active = np.nan
   for e in events:
     w = e.which()
     t = e.logMonoTime * 1e-9
     if w == 'carState':
       c = e.carState
-      cs.append((t, c.vEgoRaw, c.vEgo, c.aEgo, c.yawRate, c.steeringAngleDeg, c.leftBlinker, c.rightBlinker, c.standstill))
+      cs.append((t, c.vEgoRaw, c.vEgo, c.aEgo, c.yawRate, c.steeringAngleDeg, c.leftBlinker, c.rightBlinker, c.standstill,
+                 lat_active, c.steeringPressed))
+    elif w == 'carControl':
+      lat_active = float(e.carControl.latActive)
     elif w in ('gpsLocation', 'gpsLocationExternal'):
       g = getattr(e, w)
       if g.hasFix:
@@ -79,7 +86,7 @@ def extract_events(events) -> dict[str, np.ndarray]:
 
 def arrays(cs, gps, dm, mv) -> dict[str, np.ndarray]:
   nx = len(MV_X)
-  cs_a = np.array(cs, dtype=np.float64).reshape(-1, 9)
+  cs_a = np.array(cs, dtype=np.float64).reshape(-1, 11)
   gps_a = np.array(gps, dtype=np.float64).reshape(-1, 10)
   dm_a = np.array(dm, dtype=np.float64).reshape(-1, 7)
   mv_a = np.array(mv, dtype=np.float64).reshape(-1, 12 + 6 * nx)
@@ -87,6 +94,7 @@ def arrays(cs, gps, dm, mv) -> dict[str, np.ndarray]:
     'mv_x': np.array(MV_X),
     'cs_t': cs_a[:, 0], 'cs_v': cs_a[:, 1], 'cs_v_filt': cs_a[:, 2], 'cs_a': cs_a[:, 3], 'cs_yaw_rate': cs_a[:, 4],
     'cs_steer_deg': cs_a[:, 5], 'cs_left_blinker': cs_a[:, 6], 'cs_right_blinker': cs_a[:, 7], 'cs_standstill': cs_a[:, 8],
+    'cs_lat_active': cs_a[:, 9], 'cs_steer_pressed': cs_a[:, 10],
     'dm_t': dm_a[:, 0], 'dm_roll': dm_a[:, 1], 'dm_pitch': dm_a[:, 2], 'dm_yaw': dm_a[:, 3], 'dm_roll_std': dm_a[:, 4],
     'dm_pitch_std': dm_a[:, 5], 'dm_yaw_rate': dm_a[:, 6],
     'mv_t': mv_a[:, 0], 'mv_log_t': mv_a[:, 1],
@@ -125,6 +133,7 @@ def concat(parts: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
   if not parts:
     raise ValueError('no carState in any segment')
   out = {'mv_x': parts[0]['mv_x']}
+  parts = [{**{k: np.full(len(p['cs_t']), np.nan) for k in LATER_KEYS}, **p} for p in parts]
   for prefix in ('cs', 'gps', 'dm', 'mv'):
     keys = [k for k in parts[0] if k.startswith(prefix + '_') and k != 'mv_x']
     t = np.concatenate([p[f'{prefix}_t'] for p in parts])

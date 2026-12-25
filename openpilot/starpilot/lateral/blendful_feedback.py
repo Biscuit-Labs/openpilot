@@ -13,8 +13,10 @@ SERVICE = 'starpilotBlendfulState'
 VERSION = 1
 
 
-def feedback_message(blendful, *, model_valid: bool, model_mono_time: int, enabled: bool = False, lane_map=None):
-  """lane_map: the frame's lane_map.assist.AssistState, or None while the Lane Map's Blendful options are off."""
+def feedback_message(blendful, *, model_valid: bool, model_mono_time: int, enabled: bool = False, lane_map=None,
+                     turn=None):
+  """lane_map: the frame's lane_map.assist.AssistState, or None while the Lane Map's Blendful options are off.
+  turn: its lane_map.turn_assist.TurnAssistState, or None while Turn Assist is off."""
   event = messaging.new_message(SERVICE, valid=model_valid)
   state = event.starpilotBlendfulState
   state.version = VERSION
@@ -32,6 +34,13 @@ def feedback_message(blendful, *, model_valid: bool, model_mono_time: int, enabl
     state.laneMapFilled = [bool(v) for v in lane_map.filled]
     state.laneMapBlendWeight = float(lane_map.blend_weight)
     state.laneMapReason = str(lane_map.reason)[:40]
+  if turn is not None:
+    state.turnAssistCurvature = float(turn.curvature)
+    state.turnAssistPathCurvature = float(turn.path_curvature)
+    state.turnAssistWeight = float(turn.weight)
+    state.turnAssistIntent = float(turn.intent)
+    state.turnAssistCurb = bool(turn.curb)
+    state.turnAssistReason = str(turn.reason)[:40]
   return event
 
 

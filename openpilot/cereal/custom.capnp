@@ -1660,6 +1660,13 @@ struct StarPilotBlendfulState @0xf7b1a9d3e5c2f486 {
  laneMapFilled @11 :List(Bool);      # [left, right]: the line was the map's
  laneMapBlendWeight @12 :Float32;    # the map's share in blended lines
  laneMapReason @13 :Text;            # why the map was not used ('used' when it was); empty while the options are off
+ # Turn Assist (starpilot/lane_map/turn_assist.py), whether Blendful runs or not. Curvatures are right-positive, 1/m.
+ turnAssistCurvature @14 :Float32;     # the correction added to the model's request
+ turnAssistPathCurvature @15 :Float32; # what following the mapped path would ask for
+ turnAssistWeight @16 :Float32;        # 0..1, its share
+ turnAssistIntent @17 :Float32;        # 0..1, how much the model's own plan makes this turn
+ turnAssistCurb @18 :Bool;             # a curb limited it
+ turnAssistReason @19 :Text;           # 'used', or why not; empty while the option is off
 }
 
 struct StarPilotLaneMapState @0x8f049cc441f55f75 {
@@ -1685,6 +1692,24 @@ struct StarPilotLaneMapState @0x8f049cc441f55f75 {
  modelMonoTime @17 :UInt64;          # logMonoTime of the modelV2 used
  gpsMonoTime @18 :UInt64;            # logMonoTime of the GPS fix used
  mapVersion @19 :Text;
+ turns @20 :List(Turn);              # mapped turns the car is on or coming up to: the best left and the best right one
+ placeSigma @21 :Float32;            # m, how well the car's place on the map is known, in the direction it is known worst
+
+ struct Turn {
+  # The car on the path cars drove through a turn (starpilot/lane_map/turns.py). Independent of valid and status above.
+  turned @0 :Float32;                # rad, left-positive
+  offset @1 :Float32;                # m, right-positive: the rear axle from the path
+  headingError @2 :Float32;          # rad, left-positive: the car's heading minus the path's
+  start @3 :Float32;                 # m along the path to where the turn begins; negative in it
+  end @4 :Float32;                   # m to where it ends
+  sigma @5 :Float32;                 # m, how well the car's place across the path is known
+  spread @6 :Float32;                # m, the passes among each other
+  passes @7 :UInt8;
+  human @8 :UInt8;                   # those a person steered or corrected
+  curvature @9 :List(Float32);       # 1/m, left-positive, every metre from the car on
+  left @10 :List(Float32);           # m, right-positive: the curbs from the path; NaN unknown
+  right @11 :List(Float32);
+ }
 
  enum Status {
   off @0;

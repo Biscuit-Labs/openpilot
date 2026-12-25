@@ -654,7 +654,7 @@ export const SettingsPage = {
       <p class="gx-page-description" v-else-if="state.data?.page === 'torque'">Tune how StarPilot applies steering torque.</p>
       <p class="gx-page-description" v-else-if="state.data?.page === 'torque/developer'">Adjust supported steering parameters.</p>
       <p class="gx-page-description" v-else-if="state.data?.page === 'lane'">Choose lane-centering behavior and alerts.</p>
-      <p class="gx-page-description" v-else-if="state.data?.page === 'lane_map'">Attach the lane map to the driving model. Shadow and the on-screen lanes never steer; Fill Gaps and Blend work through Blendful.</p>
+      <p class="gx-page-description" v-else-if="state.data?.page === 'lane_map'">Attach the lane map to the driving model. Shadow and the on-screen lanes never steer; Fill Gaps and Blend work through Blendful. Map Turn Assist steers turns you have driven before.</p>
       <p class="gx-page-description" v-else-if="state.data?.page === 'curve'">Set how the vehicle slows for curves ahead.</p>
       <p class="gx-page-description" v-else-if="state.data?.page === 'slc'">Control how speed limits change your set speed.</p>
       <p class="gx-page-description" v-else-if="state.data?.page === 'wheel' && !state.data.rows?.some(row => row.id?.startsWith('heading:tesla_'))">Assign what the steering-wheel controls do.</p>

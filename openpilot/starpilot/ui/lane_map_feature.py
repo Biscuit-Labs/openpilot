@@ -2,7 +2,8 @@
 
 Every row is read again while driving (lane_map_live and the onroad view once a second, modeld every few seconds),
 so all are editable onroad too. Fill Gaps and Blend act through Blendful only; while Blendful is not running their
-reason says so, but they can still be set beforehand.
+reason says so, but they can still be set beforehand. Map Turn Assist steers by itself and needs neither; it is
+not the torque page's Turn Assist (the TurnAssist key).
 """
 import math
 
@@ -11,18 +12,26 @@ from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.ui.feature_settings_state import FeatureRow
 
-SHADOW, OVERLAY, FILL, BLEND, STRENGTH = (lane_map_settings.SHADOW, lane_map_settings.OVERLAY, lane_map_settings.FILL_GAPS,
-                                          lane_map_settings.BLEND, lane_map_settings.BLEND_STRENGTH)
+SHADOW, OVERLAY, FILL, BLEND, STRENGTH, TURNS, TURN_STRENGTH = (
+  lane_map_settings.SHADOW, lane_map_settings.OVERLAY, lane_map_settings.FILL_GAPS, lane_map_settings.BLEND,
+  lane_map_settings.BLEND_STRENGTH, lane_map_settings.TURN_ASSIST, lane_map_settings.TURN_STRENGTH)
 BOOL_ROWS = {
   SHADOW: ("Shadow Mode", "Match each drive to the lane map and log how far the map's lines are from the model's. Never steers."),
   OVERLAY: ("Show Map Lanes", "Draw the lane map's lines and road edges on the driving view while the drive is matched to it."),
   FILL: ("Fill Gaps", "When the model cannot see a lane line well, Blendful uses the map's line in its place."),
   BLEND: ("Blend Into Path", "Mix the map's lane lines into the model's for Blendful, by Blend Strength."),
+  TURNS: ("Map Turn Assist", "In turns you have driven before, steer toward the path you took, once the model itself starts the turn."),
 }
-STRENGTH_ROW = ("Blend Strength", "The map's share of each lane line Blendful sees, scaled by how sure the match is.", 5.0, 100.0, 5.0, "%")
-KEYS = frozenset((*BOOL_ROWS, STRENGTH))
+# label, reason, minimum, maximum, step, unit, default, the toggle it belongs to
+STRENGTH_ROWS = {
+  STRENGTH: ("Blend Strength", "The map's share of each lane line Blendful sees, scaled by how sure the match is.", 5.0, 100.0, 5.0, "%",
+             lane_map_settings.BLEND_STRENGTH_DEFAULT, BLEND),
+  TURN_STRENGTH: ("Map Turn Strength", "How far Map Turn Assist goes from the model's steering toward the mapped path.", 10.0, 100.0, 5.0, "%",
+                  lane_map_settings.TURN_STRENGTH_DEFAULT, TURNS),
+}
+KEYS = frozenset((*BOOL_ROWS, *STRENGTH_ROWS))
 BLENDFUL_KEYS = frozenset((FILL, BLEND))
-ORDER = (SHADOW, OVERLAY, FILL, BLEND, STRENGTH)
+ORDER = (SHADOW, OVERLAY, FILL, BLEND, STRENGTH, TURNS, TURN_STRENGTH)
 MAX_BYTES = 16
 
 
@@ -61,26 +70,26 @@ class LaneMapFeature:
                       source=self._raw(key), choices=("Off", "On") if valid else (),
                       default_value="Off", available=live and valid, reason=reason if valid else "Invalid saved choice")
 
-  def _strength_row(self, live) -> FeatureRow:
-    label, reason, low, high, step, unit = STRENGTH_ROW
-    raw, readable = read_saved(self.params, STRENGTH, MAX_BYTES)
+  def _strength_row(self, key, live) -> FeatureRow:
+    label, reason, low, high, step, unit, default, toggle = STRENGTH_ROWS[key]
+    raw, readable = read_saved(self.params, key, MAX_BYTES)
     try:
-      number = float(raw.decode()) * 100 if raw is not None else lane_map_settings.BLEND_STRENGTH_DEFAULT * 100
+      number = float(raw.decode()) * 100 if raw is not None else default * 100
       valid = readable and math.isfinite(number) and low - 1e-6 <= number <= high + 1e-6
     except (ValueError, UnicodeDecodeError):
       number, valid = 0.0, False
-    blend_on = self._saved_bool(BLEND) is True
-    if valid and not blend_on:
-      reason = "Turn on Blend Into Path to set its strength"
-    return FeatureRow(STRENGTH, label, str(int(round(number))) if valid else "Invalid saved value", source=raw,
+    toggle_on = self._saved_bool(toggle) is True
+    if valid and not toggle_on:
+      reason = f"Turn on {BOOL_ROWS[toggle][0]} to set its strength"
+    return FeatureRow(key, label, str(int(round(number))) if valid else "Invalid saved value", source=raw,
                       step=step if valid else 0.0, minimum=low, maximum=high, unit=unit,
-                      default_value=str(int(round(lane_map_settings.BLEND_STRENGTH_DEFAULT * 100))),
-                      available=live and valid and blend_on, reason=reason if valid else "Invalid saved value")
+                      default_value=str(int(round(default * 100))),
+                      available=live and valid and toggle_on, reason=reason if valid else "Invalid saved value")
 
   def rows(self, parked) -> tuple[FeatureRow, ...]:
     del parked   # every row is live
     live = self.authority("preferences")
-    return tuple(self._strength_row(live) if key == STRENGTH else self._bool_row(key, live) for key in ORDER)
+    return tuple(self._strength_row(key, live) if key in STRENGTH_ROWS else self._bool_row(key, live) for key in ORDER)
 
   def apply(self, request) -> bool:
     key = request.key
@@ -91,13 +100,13 @@ class LaneMapFeature:
         return False
       raw = b"1" if request.value == "On" else b"0"
     else:
-      if self._saved_bool(BLEND) is not True:
+      _, _, low, high, _, _, _, toggle = STRENGTH_ROWS[key]
+      if self._saved_bool(toggle) is not True:
         return False
       try:
         percent = float(request.value)
       except ValueError:
         return False
-      _, _, low, high, _, _ = STRENGTH_ROW
       if not math.isfinite(percent) or not low <= percent <= high:
         return False
       raw = f"{percent / 100:.2f}".encode()

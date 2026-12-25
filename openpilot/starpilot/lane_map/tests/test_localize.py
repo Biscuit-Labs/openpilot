@@ -4,7 +4,7 @@ import math
 import numpy as np
 import pytest
 
-from openpilot.starpilot.lane_map.geometry import enu_to_latlon
+from openpilot.starpilot.lane_map.geometry import GPS_POS_LAG, enu_to_latlon, side_step
 from openpilot.starpilot.lane_map.localize import (X_IDXS, Fix, Localizer, MapIndex, ModelLines, Pose, join_roads, load_index,
                                                    tile_keys)
 
@@ -179,12 +179,13 @@ def test_bearing_lag_in_a_turn_does_not_turn_the_car():
   for i in range(600):
     t = i * 0.05
     w = rate if 15.0 <= t < 21.0 else 0.0
-    p = p + v * 0.05 * np.array([math.cos(psi + w * 0.025), math.sin(psi + w * 0.025)])
+    mid = psi + w * 0.025
+    p = p + v * 0.05 * np.array([math.cos(mid), math.sin(mid)]) + side_step(v, w * 0.05) * np.array([-math.sin(mid), math.cos(mid)])
     psi += w * 0.05
     hist.append((p, psi))
     pose.predict(t, 0.05, v, w, 0.0)
     if i % 20 == 0:
-      q, b = hist[max(i - 10, 0)][0], hist[max(i - 30, 0)][1]
+      q, b = hist[max(i - round(GPS_POS_LAG / 0.05), 0)][0], hist[max(i - 30, 0)][1]
       lat, lon = enu_to_latlon(q[0], q[1], *REF)
       pose.correct(t, v, Fix(float(lat), float(lon), 90.0 - math.degrees(b), v, 3.0, t))
     if t > 15.0:
@@ -214,3 +215,18 @@ def test_changing_tiles_does_not_move_the_car():
   pose.rebase((REF[0] + 0.05, REF[1]))
   after = enu_to_latlon(*pose.p, *pose.ref)
   assert np.allclose(before, after, atol=1e-9)
+
+
+def test_the_correction_turns_with_the_road():
+  """GPS 3 m too far along the first road is 3 m to the side of the next, and what the first road's lines said is not about it."""
+  loc = Localizer()
+  drive(loc, straight_index(), model_seeing(0.0), gps_east_error=0.0)
+  assert loc.terms > 50 and loc.bias == pytest.approx(0.0, abs=0.1)
+  loc.place.x[:2] = loc.pose.p + np.array([0.0, -3.0])                        # north is along: GPS has the car 3 m ahead
+  loc.place.P[:2, :2] = np.eye(2) * 0.1
+  terms = loc.terms
+  prior = loc._turn(0.0)                                                      # now east
+  assert prior == pytest.approx(3.0, abs=0.1) and loc.bias == pytest.approx(3.0, abs=0.2)   # south is right of east
+  assert loc.terms < 0.01 * terms
+  loc.place.P[:2, :2] = np.eye(2) * 9.0                                       # not known well enough to go by
+  assert loc._turn(math.pi / 2) is None

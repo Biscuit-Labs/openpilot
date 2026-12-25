@@ -18,7 +18,7 @@ import numpy as np
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.starpilot.lane_map import settings, store
+from openpilot.starpilot.lane_map import settings, store, turns
 from openpilot.starpilot.lane_map.localize import VERSION, Fix, Localizer, MapIndex, ModelLines, Result, X_IDXS, load_index, tile_keys
 
 SERVICE = 'starpilotLaneMapState'
@@ -132,6 +132,9 @@ def build_message(res: Result, loc: Localizer, model_mono: int, gps_mono: int, v
   s.modelMonoTime = model_mono
   s.gpsMonoTime = gps_mono
   s.mapVersion = version
+  s.placeSigma = float(res.place_sigma)
+  for builder, turn in zip(s.init('turns', len(res.turns)), res.turns, strict=True):
+    turns.fill(builder, turn)
   return msg
 
 

@@ -20,18 +20,20 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.ndimage import gaussian_filter1d, median_filter
+from scipy.ndimage import gaussian_filter1d, maximum_filter1d, median_filter
 
-from openpilot.starpilot.lane_map.geometry import DECIMALS, FUSE_SPACING, StationPath, smooth
+from openpilot.starpilot.lane_map.geometry import DECIMALS, FUSE_SPACING, LEVER, StationPath, smooth
 from openpilot.tools.lane_map.lanes import LANE_WIDTH_RANGE
 
 MAX_LINES = 8
 EDGE_MARGIN = 0.5      # m: a line more than this outside a road edge is not part of the road
 CENTER_SIGMA = 50.0    # bins (200 m), the scale on which the axis is pulled to the middle of the road
-CURV_SIGMA = 5.0       # bins (20 m), Gaussian smoothing of heading before curvature is taken
+CURV_SIGMA = 5.0       # bins (20 m), Gaussian smoothing of heading before curvature is taken, on straights
+BEND_SIGMA = 1.0       # bins (4 m), the same in a bend: 20 m flattened bends of 20-80 m radius to 56-76 % of their curvature
+BEND = (1 / 400, 1 / 150)  # 1/m, curvature over which the one gives way to the other
 GRADE_SIGMA = 3.0      # bins (12 m)
 LANES_FILTER = 9       # bins (36 m), median filter on the lane count
-ROAD_STEP = 2          # bins between points of a 'road' feature (8 m)
+ROAD_STEP = 2          # bins between points of a 'road' feature (8 m); every bin (4 m) in a bend
 # per-point keys of a 'road' feature (export.split_by_tile cuts them with the points)
 PER_POINT = ('h', 'c', 'g', 'nl', 'w', 'y', 'e')
 
@@ -114,6 +116,17 @@ def centered(shape: np.ndarray, center: np.ndarray, sigma: float = CENTER_SIGMA)
   return shape + corr
 
 
+def bend_smooth(psi: np.ndarray, slope: np.ndarray) -> np.ndarray:
+  """The axis's heading from the reference's (psi) and the axis's slope against it, smoothed by CURV_SIGMA on straights and
+  by BEND_SIGMA in bends. The slope, a difference of line positions, is noisy: in a bend it keeps some smoothing."""
+  coarse = gaussian_filter1d(psi + slope, CURV_SIGMA, mode='nearest')
+  fine = gaussian_filter1d(psi, BEND_SIGMA, mode='nearest') + gaussian_filter1d(slope, 0.5 * CURV_SIGMA, mode='nearest')
+  k = np.abs(np.gradient(gaussian_filter1d(psi + slope, 0.5 * CURV_SIGMA, mode='nearest'), FUSE_SPACING))
+  near = maximum_filter1d(k, int(4 * CURV_SIGMA) + 1, mode='nearest')     # and on the way in and out of it
+  w = gaussian_filter1d(np.clip((near - BEND[0]) / (BEND[1] - BEND[0]), 0.0, 1.0), 0.5 * CURV_SIGMA, mode='nearest')
+  return (1.0 - w) * coarse + w * fine
+
+
 def build(fused) -> Road:
   """A Road from one merge.Fused reference."""
   ref = fused.ref
@@ -128,7 +141,8 @@ def build(fused) -> Road:
   # moving right (c growing) turns the axis clockwise, against ENU heading. From the reference's (odometry) heading
   # rather than the axis's points: aligned positions carry the alignment's 50 m kinks (opposite directions' curvature
   # correlates 0.86 this way, 0.77 from the points)
-  heading = gaussian_filter1d(qp - np.arctan(np.gradient(c, FUSE_SPACING)), CURV_SIGMA, mode='nearest')
+  # the road's heading at the device is the car's once the rear axle gets there
+  heading = bend_smooth(ref.at(st + LEVER)[2], -np.arctan(np.gradient(c, FUSE_SPACING)))
   curv = np.gradient(heading, FUSE_SPACING)
 
   grade = np.full(nb, np.nan)
@@ -181,7 +195,7 @@ def _r(a, nd):
 
 
 def features(rs: list[Road], to_latlon) -> list[dict]:
-  """'road' features: the axis every ROAD_STEP bins, with per point
+  """'road' features: the axis every ROAD_STEP bins (every bin in a bend), with per point
     h  heading, degrees clockwise from north      c  curvature, 1/m, left-positive
     g  grade, rise over run (null unknown)        nl lanes (0 unknown)
     w  lane widths left to right, m               y  lane lines from the axis, right-positive, m
@@ -189,7 +203,8 @@ def features(rs: list[Road], to_latlon) -> list[dict]:
   and n, the median drives behind it."""
   out = []
   for r in rs:
-    idx = np.arange(0, len(r.st), ROAD_STEP)
+    every = np.arange(len(r.st))
+    idx = np.flatnonzero((every % ROAD_STEP == 0) | (np.abs(r.curv) > BEND[1]))
     if len(idx) < 2:
       continue
     lat, lon = to_latlon(r.xy[idx, 0], r.xy[idx, 1])

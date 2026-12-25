@@ -14,7 +14,8 @@ device <--GET /v1/map/...-- Worker (public, cached 5 min)
 ## Self-hosted (Docker Compose)
 
 `selfhost/` runs the same API on your own server: `server.py` is the Worker over a directory instead of R2, and a
-second container runs `build.py` against it every hour (`--joint` once a week), so no Mac cron is needed.
+second container runs `build.py` against it every hour (`--joint` once a week), so no Mac cron is needed. The first run after
+a change to the odometry (`odometry.MODEL`) rebuilds every drive and solves them together by itself.
 
 ```
 openpilot/tools/lane_map/cloud/selfhost/deploy.sh [root@192.168.2.250] [/mnt/nvme/docker/containers/lane-map]

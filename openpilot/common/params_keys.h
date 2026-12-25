@@ -108,6 +108,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LaneMapFillGaps", {PERSISTENT, BOOL, "0"}},  // Blendful: take a weak or missing lane line from the map
     {"LaneMapBlend", {PERSISTENT, BOOL, "0"}},  // Blendful: mix the map's lane lines into the model's
     {"LaneMapBlendStrength", {PERSISTENT, FLOAT, "0.3"}},  // share of the map in LaneMapBlend, 0.05-1
+    {"LaneMapTurnAssist", {PERSISTENT, BOOL, "0"}},  // modeld: steer mapped turns by the paths driven through them before
+    {"LaneMapTurnStrength", {PERSISTENT, FLOAT, "0.7"}},  // share of that path in LaneMapTurnAssist, 0.1-1
     {"AggressiveCoolingActive", {CLEAR_ON_MANAGER_START, BOOL}},
     {"AggressiveCoolingEnabled", {PERSISTENT, BOOL, "0"}},
     {"UsageStatsState", {PERSISTENT | DONT_LOG, JSON}},

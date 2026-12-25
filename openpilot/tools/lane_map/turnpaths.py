@@ -1,0 +1,320 @@
+"""The paths cars actually drove through turns, fused from every pass: 'turn' features for the live map.
+
+The roads of roadmap.py cannot describe a turn. Their axis has a point every 4-8 m and its curvature is smoothed over
+20 m, so on 15 RDX drives the map's peak curvature in turns tighter than 20 m was 28 % of what was driven, and a turn
+from one road onto another belongs to neither. So turns get their own layer:
+
+  1. Passes. Every stretch of a drive that turns by TURN_MIN tighter than CURV_MIN, with LEAD_IN / LEAD_OUT metres of road
+     either side.
+  2. Places. Passes that enter and leave by the same lanes (PLACE_TOL sideways, PLACE_ALONG along) are one turn. A left and
+     a right from the same lane, or the two lanes of a double turn, are different ones.
+  3. Path. The passes' sideways offsets from the pass most like the others, as a weighted median per STEP. A pass the
+     driver steered, or corrected, counts for HUMAN_WEIGHT; one the car drove on its own only for ENGAGED_WEIGHT, so that
+     the map does not learn the car's own understeer.
+  4. Curbs. The road edges every pass saw, as offsets from that path.
+
+The path is the rear axle's (geometry.LEVER behind the device): its direction is the car's heading and its curvature is
+yaw rate over speed, which is what steering is asked for. It is also the part of the car that cuts closest to an inside
+curb.
+"""
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.ndimage import gaussian_filter1d
+
+from openpilot.starpilot.lane_map.geometry import LEVER, StationPath, project, sample_weights
+
+STEP = 1.0                  # m between points of a turn path
+GRID = 0.5                  # m, passes are resampled to this
+CURV_MIN = 1.0 / 120        # 1/m, a curve gentler than this is the road layer's business
+TURN_MIN = np.radians(25)   # rad turned in all
+BRIDGE = 4.0                # m a turn may straighten for without ending
+LEAD_IN, LEAD_OUT = 30.0, 20.0
+MIN_LEAD = 6.0              # m of drive needed either side
+HEADING_SIGMA = 1.0         # m, smoothing of a pass's heading before its curvature is taken
+PLACE_TOL = 1.8             # m sideways, at the start and the end of the turn: half a lane
+PLACE_ALONG = 15.0          # m along the road: passes begin to turn at different points
+PLACE_HEADING = np.radians(20)
+OUTLIER = 1.5               # m: a pass further than this from the others' median in the turn itself is left out
+HUMAN_WEIGHT, UNKNOWN_WEIGHT, ENGAGED_WEIGHT = 1.0, 0.6, 0.25
+PATH_SIGMA = 2.0            # m, smoothing of the fused offset
+MAX_TIME_GAP = 0.5          # s without model frames
+MIN_SPEED = 0.5             # m/s
+EDGE_REACH = 9.0            # m from the path
+EDGE_WINDOW = 2.0           # m either side of a station
+EDGE_MIN = 4                # samples
+EDGE_MAX_STD = 0.7          # m
+SINGLE_SPREAD = 0.6         # m, the spread given to a path only one pass drove
+
+
+@dataclass
+class Pass:
+  drive: int
+  xy: np.ndarray       # (n, 2) m, the rear axle, every GRID m
+  psi: np.ndarray      # rad, unwrapped
+  core: tuple[int, int]  # the turn itself
+  turned: float        # rad, left-positive
+  weight: float
+  human: bool
+  frames: np.ndarray   # model frames within it
+
+  def leg(self, at_start: bool):
+    i = self.core[0] if at_start else self.core[1] - 1
+    return self.xy[i], self.psi[0] if at_start else self.psi[-1]
+
+
+@dataclass
+class Turn:
+  xy: np.ndarray       # (n, 2) m, the rear axle's path, every STEP m
+  heading: np.ndarray  # rad, ENU, unwrapped
+  curv: np.ndarray     # 1/m, left-positive
+  edges: np.ndarray    # (n, 2) m, left and right road edge from the path, right-positive; NaN unseen
+  core: tuple[int, int]  # indices of the turn itself
+  turned: float        # rad, left-positive
+  n: int               # passes behind it
+  human: int           # of them, steered or corrected by the driver
+  spread: float        # m, how far passes typically lie from the path
+
+
+def wrap(a):
+  return (a + np.pi) % (2 * np.pi) - np.pi
+
+
+def _driver(d: dict, t: np.ndarray) -> np.ndarray | None:
+  """Per frame, whether the driver was steering; None for extracts from before that was kept."""
+  if 'cs_lat_active' not in d or not np.isfinite(d['cs_lat_active']).any():
+    return None
+  i = np.clip(np.searchsorted(d['cs_t'], t), 0, len(d['cs_t']) - 1)
+  return (d['cs_lat_active'][i] < 0.5) | (d['cs_steer_pressed'][i] > 0.5)   # NaN (part of the drive) is neither
+
+
+def find(drive, index: int = 0) -> list[Pass]:
+  """The turns of one merge.Drive."""
+  d = drive.d
+  t = d['mv_t']
+  v = np.interp(t, d['cs_t'], d['cs_v'])
+  ok = np.flatnonzero((v > MIN_SPEED) & np.all(np.isfinite(drive.xy), axis=1) & np.isfinite(drive.s))
+  if len(ok) < 10:
+    return []
+  s, keep = np.unique(drive.s[ok], return_index=True)
+  ok = ok[keep]
+  psi_f = np.unwrap(drive.psi[ok])
+  driver = _driver(d, t[ok])
+  # a hole in the model frames that the car drove through; a stop is not one
+  holes = s[1:][(np.diff(t[ok]) > MAX_TIME_GAP) & (np.diff(s) > 2.0)]
+
+  g = np.arange(s[0], s[-1], GRID)
+  if len(g) < 10:
+    return []
+  psi = np.interp(g, s, psi_f)
+  xy = np.c_[np.interp(g, s, drive.xy[ok, 0]), np.interp(g, s, drive.xy[ok, 1])] - LEVER * np.c_[np.cos(psi), np.sin(psi)]
+  curv = np.gradient(gaussian_filter1d(psi, HEADING_SIGMA / GRID), GRID)
+  bridge = int(BRIDGE / GRID)
+  out = []
+  for sign in (1.0, -1.0):
+    on = np.flatnonzero(sign * curv > CURV_MIN)
+    if not len(on):
+      continue
+    for run in np.split(on, np.flatnonzero(np.diff(on) > bridge) + 1):
+      a, b = int(run[0]), int(run[-1]) + 1
+      turned = float(psi[b - 1] - psi[a])
+      lo, hi = max(a - int(LEAD_IN / GRID), 0), min(b + int(LEAD_OUT / GRID), len(g))
+      cut = holes[(holes > g[lo]) & (holes <= g[hi - 1])]
+      before, after = cut[cut <= g[a]], cut[cut > g[b - 1]]
+      if len(before) + len(after) < len(cut) or abs(turned) < TURN_MIN:
+        continue
+      if len(before):
+        lo = int(np.searchsorted(g, before[-1]))
+      if len(after):
+        hi = int(np.searchsorted(g, after[0]))
+      if (a - lo) * GRID < MIN_LEAD or (hi - b) * GRID < MIN_LEAD:
+        continue
+      inside = (s >= g[a]) & (s <= g[b - 1])
+      human = driver is not None and inside.any() and bool(driver[inside].mean() > 0.15)
+      weight = UNKNOWN_WEIGHT if driver is None else HUMAN_WEIGHT if human else ENGAGED_WEIGHT
+      out.append(Pass(index, xy[lo:hi], psi[lo:hi], (a - lo, b - lo), turned, weight, human,
+                      ok[(s >= g[lo]) & (s <= g[hi - 1])]))
+  return out
+
+
+def _same(a: Pass, b: Pass) -> bool:
+  if a.turned * b.turned < 0:
+    return False
+  for at_start in (True, False):
+    (pa, ha), (pb, hb) = a.leg(at_start), b.leg(at_start)
+    e = pb - pa
+    if abs(wrap(hb - ha)) > PLACE_HEADING or abs(e @ [np.cos(ha), np.sin(ha)]) > PLACE_ALONG or \
+       abs(e @ [np.sin(ha), -np.cos(ha)]) > PLACE_TOL:
+      return False
+  return True
+
+
+def places(passes: list[Pass]) -> list[list[Pass]]:
+  """Passes grouped by turn. Driver-steered passes seed the groups, being the ones the path should follow."""
+  groups: list[list[Pass]] = []
+  for p in sorted(passes, key=lambda p: -p.weight):
+    for g in groups:
+      if _same(g[0], p):
+        g.append(p)
+        break
+    else:
+      groups.append([p])
+  return groups
+
+
+def weighted_median(v: np.ndarray, w: np.ndarray) -> np.ndarray:
+  """Per column of v (passes, stations), NaN where no pass is; between two passes it interpolates by weight."""
+  out = np.full(v.shape[1], np.nan)
+  for j in range(v.shape[1]):
+    ok = np.isfinite(v[:, j])
+    if ok.any():
+      o = np.argsort(v[ok, j])
+      x, ww = v[ok, j][o], w[ok][o]
+      out[j] = np.interp(0.5, (np.cumsum(ww) - 0.5 * ww) / ww.sum(), x)
+  return out
+
+
+def _path(p: Pass) -> StationPath:
+  return StationPath(p.xy, p.psi, np.arange(len(p.xy)) * GRID, np.ones(len(p.xy), bool))
+
+
+def _offsets(ref: StationPath, st: np.ndarray, p: Pass) -> np.ndarray:
+  """The pass's sideways offset (right-positive) from ref at stations st; NaN where it is not beside them."""
+  # nearest pass point to each station, then the crossing of the station's normal between its neighbours
+  qx, qy, qp = ref.at(st)
+  dx, dy = p.xy[None, :, 0] - qx[:, None], p.xy[None, :, 1] - qy[:, None]
+  ahead = dx * np.cos(qp)[:, None] + dy * np.sin(qp)[:, None]
+  side = dx * np.sin(qp)[:, None] - dy * np.cos(qp)[:, None]
+  facing = np.cos(p.psi[None, :] - qp[:, None]) > 0.5
+  out = np.full(len(st), np.nan)
+  for i in range(len(st)):
+    k = np.flatnonzero((ahead[i, :-1] <= 0) & (ahead[i, 1:] > 0) & facing[i, :-1])
+    if len(k):
+      k = k[np.argmin(np.abs(side[i, k]))]
+      f = -ahead[i, k] / (ahead[i, k + 1] - ahead[i, k])
+      out[i] = side[i, k] + f * (side[i, k + 1] - side[i, k])
+  return out
+
+
+def fuse(group: list[Pass], drives: list) -> Turn | None:
+  """One turn's passes as a path."""
+  w = np.array([p.weight for p in group])
+  # reference: the pass closest to all the others, by weight
+  best, ref_i = np.inf, 0
+  if len(group) > 1:
+    for i in range(min(len(group), 8)):
+      core = np.arange(*group[i].core)[::4] * GRID
+      ref = _path(group[i])
+      total = sum(wj * np.nan_to_num(np.nanmean(np.abs(o)) if np.isfinite(o := _offsets(ref, core, p)).any() else 3.0)
+                  for j, (p, wj) in enumerate(zip(group, w, strict=True)) if j != i) / w[i] ** 0.5
+      if total < best:
+        best, ref_i = total, i
+  r = group[ref_i]
+  ref = _path(r)
+  st = np.arange(0.0, (len(r.xy) - 1) * GRID, STEP)
+  core = (st >= r.core[0] * GRID) & (st < r.core[1] * GRID)
+  off = np.array([_offsets(ref, st, p) if i != ref_i else np.zeros(len(st)) for i, p in enumerate(group)])
+  med = weighted_median(off, w)
+  far = np.array([np.nanmedian(np.abs(o[core] - med[core])) if np.isfinite(o[core]).any() else np.inf for o in off])
+  keep = far < OUTLIER
+  if not keep.any():
+    return None
+  members = [p for p, k in zip(group, keep, strict=True) if k]
+  off, w = off[keep], w[keep]
+  med = weighted_median(off, w)
+  good = np.isfinite(med)
+  if not good.any():
+    return None
+  med = gaussian_filter1d(np.interp(st, st[good], med[good]), PATH_SIGMA / STEP, mode='nearest')
+  qx, qy, qp = ref.at(st)
+  xy = np.c_[qx + med * np.sin(qp), qy - med * np.cos(qp)]
+  # the offset is right-positive: growing, the path bears right of the reference. Moved sideways, it also gets longer or
+  # shorter by the curvature
+  scale = np.maximum(1.0 + med * np.gradient(qp, STEP), 0.2)
+  heading = gaussian_filter1d(qp - np.arctan2(np.gradient(med, STEP), scale), HEADING_SIGMA / STEP, mode='nearest')
+  ds = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+  even = np.arange(0.0, ds[-1], STEP)
+  xy = np.c_[np.interp(even, ds, xy[:, 0]), np.interp(even, ds, xy[:, 1])]
+  heading = np.interp(even, ds, heading)
+  curv = np.gradient(heading, STEP)
+  inner = np.flatnonzero(np.interp(even, ds, core.astype(float)) > 0.5)
+  if len(even) < 10 or not len(inner):
+    return None
+  spread = SINGLE_SPREAD
+  if len(members) > 1:
+    dev = np.abs(off[:, core] - med[None, core])
+    spread = float(np.nanmedian(np.nanmax(np.where(np.isfinite(dev), dev, 0.0), axis=0))) if len(members) == 2 else \
+      float(1.4826 * np.nanmedian(dev))
+  turn = Turn(xy, heading, curv, np.full((len(even), 2), np.nan), (int(inner[0]), int(inner[-1]) + 1),
+              float(np.sum(w * [p.turned for p in members]) / w.sum()), len(members), sum(p.human for p in members), spread)
+  turn.edges = _edges(turn, members, drives)
+  return turn
+
+
+def _edges(turn: Turn, members: list[Pass], drives: list) -> np.ndarray:
+  """Left and right road edge from the path per point: the weighted median of what the passes saw."""
+  n = len(turn.xy)
+  path = StationPath(turn.xy, turn.heading, np.arange(n) * STEP, np.ones(n, bool))
+  st_all, lat_all, w_all, side_all = [], [], [], []
+  for p in members:
+    drv = drives[p.drive]
+    d, f = drv.d, p.frames
+    x = np.asarray(d['mv_x'], dtype=float)
+    near = x <= 10.0
+    off, std = np.asarray(d['mv_edges'][f], dtype=float)[:, :, near], np.asarray(d['mv_edge_stds'][f], dtype=float)
+    w = sample_weights(x[near], off, std, std < EDGE_MAX_STD)
+    c, sn = np.cos(drv.psi[f])[:, None, None], np.sin(drv.psi[f])[:, None, None]
+    y = np.nan_to_num(off)
+    px = drv.xy[f, 0][:, None, None] + x[near] * c + y * sn
+    py = drv.xy[f, 1][:, None, None] + x[near] * sn - y * c
+    side = np.broadcast_to(np.arange(2)[None, :, None], px.shape)
+    good = (w > 0) & np.isfinite(px)
+    px, py, w, side = px[good], py[good], w[good], side[good]
+    if not len(px):
+      continue
+    # first guess: the nearest path point, not the frame's own station, which is wrong for a curb around the corner
+    st0 = np.argmin((px[:, None] - turn.xy[None, :, 0]) ** 2 + (py[:, None] - turn.xy[None, :, 1]) ** 2, axis=1) * STEP
+    st, lat = project(path, px, py, st0)
+    good = (np.abs(st - st0) < 2 * STEP) & (np.abs(lat) < EDGE_REACH) & (np.sign(lat) == np.where(side == 0, -1, 1))
+    st_all.append(st[good])
+    lat_all.append(lat[good])
+    w_all.append(w[good])
+    side_all.append(side[good])
+  out = np.full((n, 2), np.nan)
+  if not st_all:
+    return out
+  st, lat, w, side = (np.concatenate(a) for a in (st_all, lat_all, w_all, side_all))
+  for k in (0, 1):
+    o = np.flatnonzero(side == k)
+    o = o[np.argsort(st[o])]
+    for i in range(n):
+      a, b = np.searchsorted(st[o], (i * STEP - EDGE_WINDOW, i * STEP + EDGE_WINDOW))
+      if b - a >= EDGE_MIN:
+        out[i, k] = weighted_median(lat[o[a:b], None], w[o[a:b]])[0]
+  return out
+
+
+def build(drives: list) -> list[Turn]:
+  """The turn paths of aligned merge.Drives (one UTM zone)."""
+  passes = [p for i, drv in enumerate(drives) for p in find(drv, i)]
+  return [t for t in (fuse(g, drives) for g in places(passes)) if t is not None]
+
+
+def _r(a, nd):
+  return [None if not np.isfinite(v) else round(float(v), nd) for v in a]
+
+
+def features(turns: list[Turn], to_latlon) -> list[dict]:
+  """'turn' features, a point every STEP m along the rear axle's path:
+    p  latitude, longitude                         h  heading, degrees clockwise from north
+    c  curvature, 1/m, left-positive               e  [left, right] road edges from the path, right-positive, m
+  with n passes, nh of them the driver's, sd their spread (m), a the degrees turned (left-positive) and ap the first and
+  last index of the turn itself."""
+  out = []
+  for t in turns:
+    lat, lon = to_latlon(t.xy[:, 0], t.xy[:, 1])
+    out.append({'k': 'turn', 'i': 0, 'n': t.n, 'nh': t.human, 'sd': round(t.spread, 2), 'a': round(float(np.degrees(t.turned)), 1),
+                'ap': [t.core[0], t.core[1] - 1],
+                'p': np.round(np.c_[lat, lon], 7).tolist(),       # 1 cm
+                'h': _r((90.0 - np.degrees(t.heading)) % 360.0, 2), 'c': _r(t.curv, 5), 'e': [_r(e, 2) for e in t.edges]})
+  return out

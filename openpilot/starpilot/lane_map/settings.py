@@ -4,9 +4,11 @@
   LaneMapOverlay        draw the map's lane lines and road edges on the driving view
   LaneMapFillGaps       Blendful: a lane line the model cannot see well is taken from the map
   LaneMapBlend          Blendful: the map's lane lines are mixed into the model's by LaneMapBlendStrength
+  LaneMapTurnAssist     mapped turns are steered by the paths driven through them before, by LaneMapTurnStrength
+                        (turn_assist.py)
 
 Any of them runs lane_map_live while driving (it publishes starpilotLaneMapState). The two Blendful modes act only
-through Blendful, so they need it on (custom model, Lane Centering off). All default off.
+through Blendful, so they need it on (custom model, Lane Centering off); Turn Assist does not. All default off.
 
 The keys are new in params_keys.h: until libparams_c.so is rebuilt with them, reads here give the defaults rather
 than raise, so a build without them behaves as if every option is off.
@@ -19,11 +21,15 @@ OVERLAY = 'LaneMapOverlay'
 FILL_GAPS = 'LaneMapFillGaps'
 BLEND = 'LaneMapBlend'
 BLEND_STRENGTH = 'LaneMapBlendStrength'
-BOOL_KEYS = (SHADOW, OVERLAY, FILL_GAPS, BLEND)
-KEYS = (*BOOL_KEYS, BLEND_STRENGTH)
+TURN_ASSIST = 'LaneMapTurnAssist'
+TURN_STRENGTH = 'LaneMapTurnStrength'
+BOOL_KEYS = (SHADOW, OVERLAY, FILL_GAPS, BLEND, TURN_ASSIST)
+KEYS = (*BOOL_KEYS, BLEND_STRENGTH, TURN_STRENGTH)
 
 BLEND_STRENGTH_DEFAULT = 0.3
 BLEND_STRENGTH_RANGE = (0.05, 1.0)
+TURN_STRENGTH_DEFAULT = 0.7
+TURN_STRENGTH_RANGE = (0.1, 1.0)
 
 
 @dataclass(frozen=True)
@@ -33,26 +39,28 @@ class LaneMapSettings:
   fill_gaps: bool = False
   blend: bool = False
   blend_strength: float = BLEND_STRENGTH_DEFAULT
+  turn_assist: bool = False
+  turn_strength: float = TURN_STRENGTH_DEFAULT
 
   @property
   def control(self) -> bool:
-    """Whether the map may change steering (through Blendful)."""
+    """Whether the map may change steering through Blendful (Turn Assist does so on its own)."""
     return self.fill_gaps or self.blend
 
   @property
   def live(self) -> bool:
     """Whether lane_map_live has to run."""
-    return self.shadow or self.overlay or self.control
+    return self.shadow or self.overlay or self.control or self.turn_assist
 
 
-def clamp_strength(value) -> float:
+def clamp_strength(value, default: float = BLEND_STRENGTH_DEFAULT, limits: tuple[float, float] = BLEND_STRENGTH_RANGE) -> float:
   try:
     strength = float(value)
   except (TypeError, ValueError):
-    return BLEND_STRENGTH_DEFAULT
+    return default
   if not math.isfinite(strength):
-    return BLEND_STRENGTH_DEFAULT
-  return min(max(strength, BLEND_STRENGTH_RANGE[0]), BLEND_STRENGTH_RANGE[1])
+    return default
+  return min(max(strength, limits[0]), limits[1])
 
 
 def _bool(params, key: str) -> bool:
@@ -62,12 +70,18 @@ def _bool(params, key: str) -> bool:
     return False
 
 
-def read(params) -> LaneMapSettings:
+def _strength(params, key: str, default: float, limits: tuple[float, float]) -> float:
   try:
-    raw = params.get(BLEND_STRENGTH)
+    raw = params.get(key)
   except Exception:
     raw = None
   if isinstance(raw, bytes):
     raw = raw.decode(errors='ignore')
+  return default if raw is None else clamp_strength(raw, default, limits)
+
+
+def read(params) -> LaneMapSettings:
   return LaneMapSettings(shadow=_bool(params, SHADOW), overlay=_bool(params, OVERLAY), fill_gaps=_bool(params, FILL_GAPS),
-                         blend=_bool(params, BLEND), blend_strength=BLEND_STRENGTH_DEFAULT if raw is None else clamp_strength(raw))
+                         blend=_bool(params, BLEND), blend_strength=_strength(params, BLEND_STRENGTH, BLEND_STRENGTH_DEFAULT, BLEND_STRENGTH_RANGE),
+                         turn_assist=_bool(params, TURN_ASSIST),
+                         turn_strength=_strength(params, TURN_STRENGTH, TURN_STRENGTH_DEFAULT, TURN_STRENGTH_RANGE))

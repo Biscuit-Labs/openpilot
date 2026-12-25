@@ -29,7 +29,34 @@ LINK_STEP = 0.5         # m per bin, the most a line may move sideways from bin 
 MAX_BIN_GAP = 1         # empty bins a track may skip
 MIN_OBS = 3             # samples for a bin's cluster to count
 MIN_TRACK_BINS = 4      # shorter tracks are dropped (16 m)
+CONSENSUS_MIN = 3       # drives in a cluster for them to outvote one of their own
+CONSENSUS_TOL = 0.25    # m from the drives' median past which a drive's weight falls off, as (tol / off)^2
 SMOOTH_BINS = 1.5       # Gaussian sigma along the path, in bins (6 m)
+
+
+# the device on the car
+LEVER = 1.95            # m, the device ahead of the rear axle, which wheel speed and yaw rate describe
+SLIP = 0.0025           # rad per m/s^2, how far the rear axle's own motion points out of the curve as the tires load up
+
+
+WHEEL_SCALE, TIRE_GROWTH = -0.0031, 4.4e-6   # true over reported wheel speed, less 1: constant, and per (m/s)^2
+GPS_POS_LAG = 0.62      # s, a GPS fix's position behind its logMonoTime; its bearing is preview.GPS_LAG behind. On straights
+                        # only their sum with the LEVER shows; by the residual of 20 RDX drives 0.57-0.66, median 0.62
+
+
+def ground_speed(v):
+  """Speed over the ground from carState's wheel speed: tires grow as they spin. Measured against GPS over 40 s windows of
+  15 RDX drives (-0.28 % at 12 m/s, +0.16 % at 32). One scale for both slid the car 1 m every 500 m on the highway."""
+  return v * (1.0 + WHEEL_SCALE + TIRE_GROWTH * np.square(v))
+
+
+def side_step(v, dpsi):
+  """Metres the device moves to its left, besides forward, while the car at speed v turns left by dpsi.
+
+  Measured with cameraOdometry on 80 RDX segments with turns (lateral over forward velocity against curvature and
+  lateral acceleration). Without it a 90 degree turn puts the device LEVER off on both axes: the map's lines before and
+  after the turn are then that far off each other, and so is a car carried through it."""
+  return (LEVER - SLIP * np.square(v)) * dpsi
 
 
 def enu_to_latlon(e, n, ref_lat: float, ref_lon: float):
@@ -145,6 +172,27 @@ def observe(path: StationPath, xy, psi, s, frames, mv_x, offsets, weights):
   return st[keep], lat[keep], d['w'][keep], d['j'][keep]
 
 
+def consensus(cid: np.ndarray, g: np.ndarray, lat: np.ndarray, w: np.ndarray) -> np.ndarray:
+  """w with drives (g) that disagree with the median drive of their cluster (cid) turned down. A drive misaligned by half
+  a metre used to pull the line by its share; three or more drives now outvote it. Each drive has one vote."""
+  G = int(g.max()) + 1
+  key, inv = np.unique(cid * G + g, return_inverse=True)
+  kw = np.bincount(inv, w)
+  mean = np.bincount(inv, w * lat) / np.maximum(kw, 1e-12)
+  kc = key // G
+  order = np.lexsort((mean, kc))
+  first = np.flatnonzero(np.r_[True, np.diff(kc[order]) != 0])
+  size = np.diff(np.r_[first, len(kc)])
+  lo, hi = mean[order][first + (size - 1) // 2], mean[order][first + size // 2]
+  row = np.repeat(np.arange(len(first)), size)
+  off = np.empty(len(key))
+  votes = np.empty(len(key))
+  off[order] = np.abs(mean[order] - 0.5 * (lo + hi)[row])
+  votes[order] = size[row]
+  share = np.where((votes >= CONSENSUS_MIN) & (off > CONSENSUS_TOL), (CONSENSUS_TOL / np.maximum(off, 1e-9)) ** 2, 1.0)
+  return w * share[inv]
+
+
 def tracks(st, lat, w, j, m: int, groups=None, spacing: float = FUSE_SPACING) -> list[tuple]:
   """Group observations into continuous lines along the path: (bins, sum of weights, weighted lateral sum, index,
   support), support being the number of distinct groups (drives) seen in each bin (all 1 without groups).
@@ -162,6 +210,8 @@ def tracks(st, lat, w, j, m: int, groups=None, spacing: float = FUSE_SPACING) ->
   first = np.r_[True, (np.diff(b) != 0) | (np.diff(lat) > CLUSTER_GAP)]
   cid = np.cumsum(first) - 1
   nc = int(cid[-1]) + 1
+  if groups is not None:
+    w = consensus(cid, g, lat, w)
   W = np.bincount(cid, w, nc)
   WY = np.bincount(cid, w * lat, nc)
   count = np.bincount(cid, minlength=nc)

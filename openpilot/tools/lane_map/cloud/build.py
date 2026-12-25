@@ -109,6 +109,22 @@ def usable(path: str) -> bool:
   return bool(np.isfinite(s_end) and s_end > 0)
 
 
+def outdated(work: str) -> list[str]:
+  """Route keys whose trajectory was built with an older model of the car's motion (odometry.MODEL)."""
+  from openpilot.tools.lane_map.odometry import MODEL
+  uploads = os.path.join(work, 'uploads')
+  out = []
+  for dongle in sorted(os.listdir(uploads)) if os.path.isdir(uploads) else []:
+    for route in sorted(os.listdir(os.path.join(uploads, dongle))):
+      try:
+        with np.load(os.path.join(drive_dir(work, f'{dongle}/{route}'), 'trajectory.npz')) as z:
+          if ('model' not in z.files) or int(z['model']) != MODEL:
+            out.append(f'{dongle}/{route}')
+      except (OSError, ValueError):
+        continue
+  return out
+
+
 def build_drive(work: str, route_key: str) -> str | None:
   from openpilot.tools.lane_map.odometry import build_trajectory
   seg_dir = os.path.join(work, 'uploads', route_key)
@@ -236,7 +252,15 @@ def main():
   changed = sync(host, args.work)
   if changed:
     open(pending, 'w').close()
-  for route_key in sorted(changed):
+  # drives from before a change to the odometry are rebuilt, and then every drive solved together: the ones still aligned,
+  # and the last map, are the old model's. The marker carries that over a run that dies on the way
+  joint = os.path.join(args.work, '.joint')
+  old = outdated(args.work)
+  if old:
+    print(f'odometry changed: rebuilding {len(old)} drives')
+    open(joint, 'w').close()
+  args.joint |= os.path.exists(joint)
+  for route_key in sorted(changed.union(old)):
     build_drive(args.work, route_key)
   drives_root = os.path.join(args.work, 'drives')
   paths = sorted(os.path.join(drives_root, d) for d in os.listdir(drives_root)) if os.path.isdir(drives_root) else []
@@ -256,10 +280,11 @@ def main():
   print(f'export: {len(index["tiles"])} tiles from {len(paths)} drives')
   if not args.no_publish:
     publish(host, out)
-  try:
-    os.unlink(pending)
-  except OSError:
-    pass
+  for marker in (pending, joint):
+    try:
+      os.unlink(marker)
+    except OSError:
+      pass
 
 
 if __name__ == '__main__':

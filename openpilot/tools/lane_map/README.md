@@ -58,13 +58,20 @@ explain it.
   position solve also carries a correction to the heading (same process noise and bearings), so GPS positions steer
   the heading too. Without it, heading came from bearings alone: right after a 1 s logging gap a 1 deg error put `0f`
   17-29 m off its own GPS for over a kilometre, and the alignment had to repair it. The unknowns are interleaved per
-  node so the system is banded: one to three minutes per drive. It is solved by banded Cholesky, with the speed scale
-  handled as a Schur complement. SuperLU in natural order segfaulted on `12` (43 min, 77k unknowns), and COLAMD did
+  node so the system is banded: a few seconds per drive. It is solved by banded Cholesky, with the scales and biases
+  handled as a Schur complement (the heading solve too, since 2026-12-24). SuperLU in natural order segfaulted on `12` (43 min, 77k unknowns), and COLAMD did
   not finish within minutes. On `0f` the new solve matches the old trajectory to within 1.5 cm.
+  The device is `LEVER` = 1.95 m ahead of the rear axle, which is the point that follows the wheels: in a turn it swings
+  out by that much times the turn. Leaving that out bent every turn (GPS residual over 219 turns 0.84 m without, 0.74 m
+  with; 14 of 15 drives better). GPS positions lag 0.62 s (`GPS_POS_LAG`; 0.57-0.66 on 20 drives), bearings 0.5 s. Tires grow with speed
+  (`geometry.ground_speed`: -0.28 % at 12 m/s, +0.16 % at 32). `odometry.MODEL` is saved with each trajectory: ones of
+  another model do not line up in turns, and `cloud/build.py` rebuilds them and solves every drive again.
 - `lanes.py`: per camera frame, the ego lane center and width, adjacent lines, road edges, the lane's direction, and
   the ego lane relative to the first lane of its group. Line probabilities collapse for a few seconds while a lane
   change crosses a line, so lane changes are found by relating the tracked runs before and after each gap in the
-  world: the sideways shift of the lane center, curvature removed, in lane widths.
+  world: the sideways shift of the lane center, curvature removed, in lane widths. The longer the gap, the closer to a
+  whole number that has to be, and past 200 m it is not tried: there it was no better than chance. The lines can also jump
+  a lane from one frame to the next, the model sure of them throughout; that starts a new run too.
 - `compare.py`: how two drives of the same road disagree, laterally and along the road.
 - `align.py`: aligns drives jointly. Each drive gets a smooth east/north correction field (knots every 50 m of its
   own distance). Wherever two drives, or one drive twice, cover the same road, linear measurements say how their
@@ -72,25 +79,34 @@ explain it.
   - same direction: lane centers (a whole number of lanes apart), road edges, and along-road shifts from one joint
     grade-and-curvature cost per window. A cue only joins a window's cost if it has a real minimum of its own, and a
     window where both cues lock but more than 5 m apart is dropped.
+  - same direction, unmarked streets: both road edges together (`street`), where a drive has no lane to compare. Held-out
+    blocks of such streets went from 0.85 (p90 3.19) to 0.30 (1.16) m on one set and 0.68 (1.91) to 0.28 (1.05) on another.
   - opposite direction: along-road shifts the same way, with one drive's profiles reversed and negated. Matching
-    includes heading, so a drive that went out and back is matched to the right pass.
+    includes heading, so a drive that went out and back is matched to the right pass. These weigh little (10 m against
+    2 m): they are wrong by the same metres for every pair of drives past a place, and at equal weight stretched one road
+    by 3 m in 700, one direction forward and the other back.
   Slope and curvature priors keep each field GPS-like, and a pull to zero (5 m per knot) puts the map at the drives'
   mean GPS.
   Robust least squares, re-matched and re-solved four times; from the second pass, measurements too far from the
   current alignment are gated out (lanes 1 m, edges 3 m, along-road 8 m). Matches where the roads converge faster
-  than 10 m/km are rejected (ramps), and the priors do not connect across data gaps. `--holdout` solves without every
+  than 20 m/km are rejected (ramps; one road's GPS error reached 15-20), 35 m/km on unmarked streets, and the priors do not connect across data gaps. `--holdout` solves without every
   other 1 km block of each later drive and scores those blocks. `--onto` holds already-aligned drives fixed and solves
   only the new ones against them, so a new drive costs one pass over the map's drives rather than all pairs again.
-- Lanes apart per pair of lane groups: from the road edges on parallel stretches only, accepted when the left and
+- Lanes apart per pair of lane groups, and per stretch of them where the edges say that it changes along the way
+  (`stretches`): one lane change missed in `0f` had put 1.5 km of highway a lane off. From the road edges on parallel stretches only, accepted when the left and
   right edges agree on the integer and it is at least 3 standard errors from the nearest half lane (edge errors are
   counted as one independent sample per 100 m). Otherwise it comes through a third drive whose integers to both
   groups are known on overlapping road (A to C to B). Failing that, once aligned, from what the alignment leaves.
   That decision is held from then on, and if the alignment later disagrees the pair is marked a conflict and its lane
   measurements are dropped.
-- Curvature is taken from the car's heading 0.1 s later (`PATH_LAG`). The car follows the road's curves that late
-  (driver and sideslip; the VSA yaw rate is within 30 ms of the phone IMU). The delay cancels between drives in the
-  same direction and doubles between opposite ones: uncorrected, opposite-direction curvature locks were 2.6 m off,
-  and with the shift 0.2 m.
+- Curvature is taken from the car's heading `LEVER` further on: the car has the road's heading at its rear axle, and
+  positions are the device's. Grade belongs between the axles, and both are measured a little late (`CURV_LAG`,
+  `GRADE_BEHIND`, `GRADE_LAG`). That cancels between drives in the same direction and doubles between opposite ones, whose
+  locks were 2.0 m (curvature) and 3.3 m (grade) off what the drives of one direction agree on; now 0.6 and 0.5.
+
+Check of a map: each drive against a map of the others, at its aligned position. Over 200 m or so, do its own lines and
+edges fit better somewhere else? On 20 drives (273 km on roads of others) 5.5 km did, by more than 1 m, before the lane
+stretches, the ramp limits and the opposite directions' weight above; 2.4 km do now.
 
 Truncated rlog segments are common: 9 of route `0f`'s 40 segments end early, losing 60 s in all. `odometry.py`
 finds the holes in carState and leaves the trajectory unconstrained across them; interpolating through them made a
@@ -171,8 +187,8 @@ Open:
   settle it.
 - Opposite directions are tied along the road only. A lateral tie needs a feature both directions see in the same
   place: a painted center line on undivided roads, or a barrier the model reports reliably.
-- `PATH_LAG` is one value from about 100 opposite-direction windows below 20 m/s per car. Check it at highway speed and
-  on other drivers.
+- `LEVER` is this car's and this mount's. Another car needs its own; cameraOdometry's sideways speed over its yaw rate
+  gives it (1.94 m here).
 - Unresolved pairs (no edges) need a cue besides the edges, e.g. how many lines each drive sees to either side.
 - `--onto` still compares the new drive with every map drive that overlaps it. Past tens of drives, compare it with
   the map itself (below).
@@ -226,6 +242,27 @@ writes them into the tiles as `road` features (every 8 m: `h` heading in degrees
   some drive saw count. On the nine drives: 0 lanes on 17 % of the road (no lines seen), 1 on 19 %, 2 on 47 %, 3 on
   16 %; widths median 3.16 m (p10 2.76, p90 3.39).
 
+- Bends: heading is smoothed over 20 m on straights, 4 m in bends (`bend_smooth`), with a point every 4 m there. At 20 m
+  the map had 56 % of the driven curvature at radii of 20-40 m and 76 % at 40-80 m; now 96 % and 102 %.
+- A drive off the others' median is turned down in the merge (`geometry.consensus`), from three drives on. On held-out
+  drives it is neutral overall (edges 0.391 vs 0.395 m, lines 0.301 vs 0.300 m).
+
+## Turns
+
+A road's axis cannot describe a turn from one road onto another, so `turnpaths.py` gives turns a layer of their own:
+`turn` features, the path of the rear axle through the turn every metre, with heading, curvature and both curbs.
+
+- Every stretch of a drive that turns 25 degrees or more tighter than R = 120 m is a pass. Passes that enter and leave by
+  the same lanes are one turn. Its path is the weighted median of theirs. A pass the driver steered or corrected counts
+  four times one the car drove by itself: otherwise the map learns the car's own understeer.
+- That needs `cs_lat_active` and `cs_steer_pressed`, in extracts since 2026-12-24. Passes from older extracts count as
+  unknown, and **Turn Assist does not steer by a turn no known driver-steered pass went through**. Extract the rlogs
+  again (`extract.py`) or drive the turn once.
+- On the 15 RDX drives: 165 turns, 128 of them with a driver-steered pass, 35 with more than one pass (0.9 of 7.9 MB). A pass
+  is 0.47 m (p90 1.37) from the path of the others. With `71`-`75`: 218 turns, 179 with a driver-steered pass.
+- In sharp turns the model sees the left curb 5 % of the time and the right one 22 %, so the driven path is most of what
+  is known about where the car fits.
+
 ## Map matching
 
 `mapmatch.py` aligns a new drive against the roads rather than against the drives behind them (`align.py --onto`),
@@ -266,7 +303,7 @@ and its wander in the lane, so along-road residuals against the map stay around 
 
 ## Live: the map attached to the model
 
-The **Lane Map** page (Driving Controls on the device, its own section in Galaxy) has five settings, all off by default
+The **Lane Map** page (Driving Controls on the device, its own section in Galaxy) has seven settings, all off by default
 (`starpilot/lane_map/settings.py`):
 
 - **Shadow Mode** (`LaneMapShadow`): match each drive to the map and log map against model. Never steers.
@@ -274,6 +311,8 @@ The **Lane Map** page (Driving Controls on the device, its own section in Galaxy
 - **Fill Gaps** (`LaneMapFillGaps`): Blendful takes the left or right line from the map when the model is unsure of it.
 - **Blend Into Path** (`LaneMapBlend`, **Blend Strength** `LaneMapBlendStrength`, default 30%): the map's lines are mixed
   into the model's for Blendful.
+- **Map Turn Assist** (`LaneMapTurnAssist`, **Map Turn Strength** `LaneMapTurnStrength`, default 70%): turns are steered
+  toward the path driven through them before (below). Does not need Blendful. The torque page's Turn Assist is another one.
 
 Any of them starts `lane_map_live` onroad (`starpilot/lane_map/live.py`, matching in `localize.py`). It publishes
 `starpilotLaneMapState` at 20 Hz: the map's lines and edges ahead at the model's `X_IDXS`, `valid`, `confidence`, the
@@ -287,7 +326,13 @@ the model's lines and edges at the car against the map's at every correction wit
 with the correction allowed to drift (GPS's moves ~0.2 m/s), decided only when it fits and no other minimum more than
 1.2 m away fits nearly as well. Within the decided basin each frame's own lines set the exact place.
 
-The two steering modes act only through Blendful (`starpilot/lane_map/assist.py`, called in modeld): they replace or
+The correction is across the road, so at a corner it is about another direction than before. What the lines said fades as the
+road turns, and `place.py` (below), which knows the car's place along the road too, says what the correction is across the
+next one. Without that 15 % of the 60 m past a corner were matched a lane off, against 0.5 % elsewhere. Twenty drives, each
+against a map of the others, over the 254 km where the check above vouches for the truth: valid 94 %, a lane off for 0.6 km
+(1.4 km before).
+
+Fill Gaps and Blend act only through Blendful (`starpilot/lane_map/assist.py`, called in modeld): they replace or
 blend the lane lines Blendful reads, never modelV2. The map is used only while valid, confident (>= 0.3) and under
 300 ms old, and is dropped for 2 s whenever a confident model line disagrees with the map's by more than 0.5 m.
 `starpilotBlendfulState.laneMapUsed / laneMapFilled / laneMapReason` log what it did.
@@ -318,13 +363,51 @@ replayed against map 20261218-143222, before and after (70 and 72 were not used 
 
 A decided lane is now also kept through ambiguous stretches for 200 m, at a confidence too low for Fill Gaps and Blend.
 
+### Turn Assist
+
+On the 15 drives the driver took over in 92 turns, in 68 of them to steer further in. The car had tracked what it was asked
+for (yaw 1.00-1.04 of the request): the request was too small. `turn_assist.py` adds what is missing to the model's
+curvature in modeld, on top of Blendful's correction. Its docstring has the law and the limits. In short:
+
+- It exists only while the model's own plan makes the same turn. Cars that drove straight past a mapped turn planned at
+  most 0.04 of its curvature, ones that took it a median 1.2; it fades in from 0.15 to 0.35. The map never starts a turn.
+- At most 2 m/s² and 0.08 1/m of correction, 4 m/s³, and nothing past 3 m/s² in all. Steering out of a turn is held to 60 %
+  of that and of the model's own request. controlsd's own limits come after it.
+- It stops short of the inside curb by 0.3 m plus the place's uncertainty, the map's curb or the one the model sees.
+- A hand against it ends it; a hand with it keeps it from growing.
+
+At a turn, being 2 m late on the way in is being 2 m wide on the way out, so the car's place along the road matters as much
+as across it. `place.py` is a Kalman filter for all of it (position, heading, GPS bias, gyro bias, wheel scale) fed by the
+kinematics, GPS and the matched lines. A line reading more than 1 m off may be the wrong lane: it moves nothing until four in
+a row agree, and until then the filter claims to know less. A GPS bias over 3.5 m widens the claim too. Leave-one-out on 20
+drives, in turns: 0.14 m across (p90 0.43) where it claims under 0.25 m, 0.28 (0.82) at 0.25-0.4, 0.48 (1.05) at 0.4-0.6,
+0.71 (1.51) at 0.6-0.9. Turn Assist fades out from 0.4 to 0.9. It was more than 1 m off while claiming under 0.5 m for 29 m
+of 254 km (467 m before readings had to agree).
+
+Closed loop, held-out turns of 20 drives (simulated: the recorded model request and its own re-planning, 0.38 s of delay, the
+live place errors of that pass), median / p90 in m:
+
+| | model alone | 50 % | 70 % | 100 % |
+|---|---|---|---|---|
+| the driver had steered further in (21): widest outside the driven path | 1.06 / 3.69 | 0.96 / 2.06 | 0.77 / 1.94 | 0.74 / 2.18 |
+| the same, rms off the path | 0.99 / 2.36 | 0.77 / 1.34 | 0.72 / 1.18 | 0.64 / 1.20 |
+| left alone (53): widest outside | 0.46 / 1.94 | 0.40 / 1.35 | 0.37 / 1.34 | 0.41 / 1.49 |
+| the same, rms off the path | 0.40 / 1.46 | 0.40 / 1.27 | 0.31 / 1.28 | 0.32 / 1.30 |
+
+More than 70 % buys nothing: past it the place's error is steered in as well. Over all 135 turns the worst excursion, either
+way, is 0.89 m (median) at 100 %, 0.67 with a perfect place; 15 turns get worse than the model alone by over 0.3 m, 4 with a
+perfect place. Over the inside edge: 13 of 100 turns for the model alone, 6 at 70 %. What hurts it is a place 0.7 m too
+far left while claiming to be sure, which cuts right turns in: 30 of 100 (at 100 %), against 4 for one too far right.
+Driving straight past a mapped turn it acted on 58 of 11,700 frames, by at most 0.5 m/s² (1.0 on five frames that were the
+start of the turn after all).
+**None of this has been driven yet.** `starpilotBlendfulState.turnAssist*` logs what it did.
+
 New in `params_keys.h` and the cereal schema: `libparams_c.so` must be rebuilt for the settings to save on the device,
 and loggerd (services.h) for `starpilotLaneMapState` to be logged.
 
 ## Next
 
-1. The merge should reject a drive whose line is 0.5-1 m off the others rather than average it in (a weighted median
-   per cluster, or a gate against the consensus). Drive 14's km 1-2 above is probably one.
+1. Turn Assist on the road: compare `turnAssistPathCurvature` with what the driver steers, first at a low strength.
 2. Matched drives on roads the map does not have yet are tied to each other only by the `--onto` fallback, and a drive
    half on the map is not: run `build.py --joint` once in a while.
 3. Planner: the live match and its validity are in place (above) and feed Blendful. Next: Shadow drives on more roads,

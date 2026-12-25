@@ -1,0 +1,157 @@
+"""Turns on the live map: which mapped turn paths the car is on or coming up to, and where it is on them. Pure numpy.
+
+The tiles' 'turn' features (tools/lane_map/turnpaths.py) are paths of the rear axle through a turn, a point every metre,
+with heading, curvature and curbs. localize.Localizer hands Turns the car's place on the map each frame and publishes
+what it returns; turn_assist.py steers by it.
+
+That place is place.Place's, which knows it along the road too.
+"""
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from openpilot.starpilot.lane_map.geometry import LEVER, latlon_to_enu
+from openpilot.starpilot.lane_map.place import Place
+
+AHEAD = np.arange(0.0, 25.0)   # m along the path at which it is published
+STEP = 1.0                     # m between path points (turnpaths.STEP)
+
+# being on a turn's path
+NEAR = 2.2                     # m sideways
+HEADING = math.radians(30)
+SIGMA_MAX = 1.2                # m, the place must be known this well
+AFTER = 5.0                    # m past its end a turn is still published, for steering to let go of it over
+
+
+def wrap(a):
+  return (a + np.pi) % (2 * np.pi) - np.pi
+
+
+@dataclass
+class TurnPath:
+  xy: np.ndarray        # (n, 2) m, ENU, the rear axle
+  heading: np.ndarray   # (n,) rad, ENU, unwrapped
+  curv: np.ndarray      # (n,) 1/m, left-positive
+  edges: np.ndarray     # (n, 2) m from the path, right-positive, [left, right]; NaN unknown
+  core: tuple[int, int]  # first and last point of the turn itself
+  turned: float         # rad, left-positive
+  passes: int
+  human: int
+  spread: float         # m
+
+
+@dataclass
+class TurnState:
+  """The car on one turn's path. Offsets are right-positive, angles and curvatures left-positive."""
+  turned: float
+  offset: float                 # m, the rear axle from the path
+  heading_error: float          # rad, the car's heading minus the path's
+  start: float                  # m to where the turn begins; negative in it
+  end: float                    # m to where it ends
+  sigma: float                  # m, how well the car's place across the path is known
+  spread: float
+  passes: int
+  human: int
+  curvature: np.ndarray = field(default_factory=lambda: np.zeros(len(AHEAD)))
+  left: np.ndarray = field(default_factory=lambda: np.full(len(AHEAD), np.nan))     # the curbs from the path
+  right: np.ndarray = field(default_factory=lambda: np.full(len(AHEAD), np.nan))
+
+
+_SAME = ('turned', 'offset', 'start', 'end', 'sigma', 'spread')
+_AHEAD = ('curvature', 'left', 'right')
+
+
+def fill(builder, turn: TurnState):
+  """turn into a StarPilotLaneMapState.Turn."""
+  for name in _SAME:
+    setattr(builder, name, float(getattr(turn, name)))
+  builder.headingError = float(turn.heading_error)
+  builder.passes, builder.human = min(turn.passes, 255), min(turn.human, 255)
+  for name in _AHEAD:
+    setattr(builder, name, [float(v) for v in getattr(turn, name)])
+
+
+def read(message) -> TurnState | None:
+  """And back; None for one that is not whole."""
+  ahead = [np.array(getattr(message, name), dtype=np.float64) for name in _AHEAD]
+  numbers = {name: float(getattr(message, name)) for name in _SAME}
+  heading_error = float(message.headingError)
+  if any(len(a) != len(AHEAD) for a in ahead) or not np.isfinite([*numbers.values(), heading_error, *ahead[0]]).all():
+    return None
+  return TurnState(heading_error=heading_error, passes=int(message.passes), human=int(message.human),
+                   curvature=ahead[0], left=ahead[1], right=ahead[2], **numbers)
+
+
+def parse(features: list[dict], ref_lat: float, ref_lon: float) -> list[TurnPath]:
+  out = []
+  for f in features:
+    try:
+      p = np.asarray(f['p'], dtype=np.float64).reshape(-1, 2)
+      n = len(p)
+      h = np.asarray(f['h'], dtype=np.float64)
+      c = np.asarray(f['c'], dtype=np.float64)
+      e = np.array([[np.nan if v is None else float(v) for v in pair] for pair in f['e']]).reshape(-1, 2)
+      a, b = (int(v) for v in f['ap'])
+      if n < 10 or len(h) != n or len(c) != n or len(e) != n or not 0 <= a < b < n or not np.isfinite(p).all() or \
+         not np.isfinite(h).all() or not np.isfinite(c).all():
+        continue
+      east, north = latlon_to_enu(p[:, 0], p[:, 1], ref_lat, ref_lon)
+      out.append(TurnPath(np.c_[east, north], np.unwrap(np.radians(90.0 - h)), c, e, (a, b), math.radians(float(f['a'])),
+                          int(f['n']), int(f['nh']), float(f['sd'])))
+    except (KeyError, TypeError, ValueError):
+      continue
+  return out
+
+
+class TurnIndex:
+  def __init__(self, paths: list[TurnPath]):
+    self.paths = paths
+    if paths:
+      self.pts = np.concatenate([t.xy for t in paths])
+      self.hdg = np.concatenate([t.heading for t in paths])
+      self.tid = np.concatenate([np.full(len(t.xy), i) for i, t in enumerate(paths)])
+      self.kid = np.concatenate([np.arange(len(t.xy)) for t in paths])
+
+  def near(self, place: Place) -> list[TurnState]:
+    """The best left and the best right turn whose path the car is on."""
+    if not self.paths or not place.ready or place.sigma > SIGMA_MAX:
+      return []
+    device, psi = place.p, place.psi
+    fwd = np.array([math.cos(psi), math.sin(psi)])
+    q = device - LEVER * fwd
+    d2 = np.sum((self.pts - q) ** 2, axis=1)
+    ok = np.flatnonzero((d2 < (NEAR + STEP) ** 2) & (np.cos(self.hdg - psi) > math.cos(HEADING)))
+    best: dict[bool, tuple[float, TurnState]] = {}
+    for i in np.unique(self.tid[ok]):
+      sel = ok[self.tid[ok] == i]
+      t = self.paths[int(i)]
+      k = int(self.kid[sel[np.argmin(d2[sel])]])
+      if k > t.core[1] + AFTER / STEP:
+        continue
+      s, offset, path_psi = self._project(t, k, q)
+      if s < 0.0 or abs(offset) > NEAR:
+        continue
+      err = float(wrap(psi - path_psi))
+      at = s + AHEAD
+      n = np.arange(len(t.xy)) * STEP
+      right = np.array([math.sin(path_psi), -math.cos(path_psi)])
+      st = TurnState(t.turned, offset, err, t.core[0] * STEP - s, t.core[1] * STEP - s, place.sigma_along(right), t.spread,
+                     t.passes, t.human, np.interp(at, n, t.curv, right=0.0),
+                     np.interp(at, n, t.edges[:, 0], right=np.nan), np.interp(at, n, t.edges[:, 1], right=np.nan))
+      score = abs(offset) + 4.0 * abs(err) + 0.3 * t.spread - 0.1 * min(t.human, 3)
+      left = t.turned > 0
+      if left not in best or score < best[left][0]:
+        best[left] = (score, st)
+    return [st for _, st in best.values()]
+
+  @staticmethod
+  def _project(t: TurnPath, k: int, q: np.ndarray) -> tuple[float, float, float]:
+    """(distance along the path, offset to its right, its heading) at q, from the nearest point k."""
+    s = float(k)
+    for _ in range(3):
+      h = float(np.interp(s, np.arange(len(t.xy)), t.heading))
+      foot = np.array([np.interp(s, np.arange(len(t.xy)), t.xy[:, 0]), np.interp(s, np.arange(len(t.xy)), t.xy[:, 1])])
+      ds = float((q - foot) @ [math.cos(h), math.sin(h)])
+      s = min(max(s + ds / STEP, 0.0), len(t.xy) - 1.0)
+    return (s * STEP if abs(ds) < 1.5 else -1.0), float((q - foot) @ [math.sin(h), -math.cos(h)]), h

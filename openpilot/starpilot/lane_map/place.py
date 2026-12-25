@@ -1,0 +1,235 @@
+"""Where the car is on the map, along the road as well as across it: a Kalman filter over its kinematics. Pure numpy.
+
+The localizer's own correction is one number, across the road under the car, which is all a road needs. At a turn, along
+becomes across: 2 m late on the way in is 2 m wide on the way out. So this estimates the whole pose, and what is wrong
+with the sensors that carry it:
+
+  east, north, heading   the device (geometry.LEVER ahead of the rear axle) on the map
+  GPS bias (2)           GPS's own error, which wanders over BIAS_TAU; averaged out while the wheels carry the car
+  yaw bias, speed scale  of the gyro and the wheels: small, steady, and metres per minute if left alone
+
+and is told
+
+  GPS fixes      position and bearing, each as late as it is (GPS_POS_LAG, GPS_LAG)
+  lane lines     the car's offset across the matched road and its heading relative to it
+
+The heading relative to a road is what places the car along it: in a bend the road's own heading changes by its curvature
+every metre, and the gyro knows the car's. A corner does it outright, the next road's lines measuring what was along.
+"""
+import math
+from collections import deque
+
+import numpy as np
+
+from openpilot.starpilot.lane_map.geometry import GPS_POS_LAG, LEVER, SLIP, ground_speed
+
+E, N, PSI, BE, BN, YB, SC = range(7)
+STATES = 7
+
+# GPS, from its error on 15 aligned drives: 1.4 m per axis (2.0 on the worst), half of it new after 18 s
+BIAS_SIGMA = 1.6                # m
+BIAS_TAU = 30.0                 # s
+FIX_SIGMA = 0.4                 # m, new with every fix
+BIAS_DOUBT = 3.5                # m: past it GPS is having one of its worse moments, or the place is what is wrong. On 20
+                                # drives errors over 2 m were twice as common there for the same P, so more is claimed
+BEARING_SIGMA = math.radians(1.0)
+BEARING_TURN = math.radians(3)  # the bearing lags in turns: not used once the car has turned this much around the fix
+BEARING_LAG = 0.5               # s (preview.GPS_LAG)
+MIN_BEARING_SPEED = 5.0         # m/s
+# the kinematics
+Q_P = 0.08                      # m / sqrt(s), sideslip and wheel speed noise, at 10 m/s
+Q_PSI = 0.004                   # rad / sqrt(s). At odometry's 0.0015 the filter claimed half the error it had: the map's
+                                # and the lines' own errors last tens of metres and are not new with every reading
+YAW_BIAS_SIGMA = math.radians(0.06)   # rad/s, 15 drives: 0.01-0.07 deg/s
+SCALE_SIGMA = 0.0015            # what geometry.ground_speed leaves, between cars and tire pressures ...
+SCALE_TAU = 600.0               # s ... and over which it is a different one
+# lines
+ACROSS_SIGMA = 0.4              # m, one reading, every READ_EVERY m
+HEADING_SIGMA = math.radians(3.0)
+READ_EVERY = 5.0                # m
+GATE = 3.5                      # sigmas past which a reading is not believed ...
+REJECTS = 8                     # ... until this many in a row say so: then the place is wrong, not they
+JUMP = 1.0                      # m across: a reading this far off may be the wrong lane, so it takes ...
+JUMP_READS = 4                  # ... this many in a row, ...
+JUMP_AGREE = 0.5                # m, ... each this close to the one before, to move the place there
+LOST = 25.0                     # m from GPS, for LOST_FIXES fixes: start over
+LOST_FIXES = 3
+
+
+def wrap(a):
+  return (a + math.pi) % (2 * math.pi) - math.pi
+
+
+class Place:
+  def __init__(self):
+    self.reset()
+
+  def reset(self):
+    self.ref = None
+    self.x = None                 # (STATES,)
+    self.P = np.zeros((STATES, STATES))
+    self.track = deque()          # (t, east, north, heading), back past the oldest usable fix
+    self.fix_t = -math.inf
+    self.lost = 0
+    self.driven = 0.0
+    self.read_at = -math.inf
+    self.rejects = 0
+    self.jumps: list[float] = []
+
+  @property
+  def ready(self) -> bool:
+    return self.x is not None
+
+  @property
+  def p(self) -> np.ndarray:
+    return self.x[:2]
+
+  @property
+  def psi(self) -> float:
+    return float(self.x[PSI])
+
+  @property
+  def sigma(self) -> float:
+    """m, in the direction it is known worst."""
+    return self._doubt() * math.sqrt(max(float(np.linalg.eigvalsh(self.P[:2, :2])[-1]), 0.0)) if self.ready else math.inf
+
+  def sigma_along(self, u: np.ndarray) -> float:
+    return self._doubt() * math.sqrt(max(float(u @ self.P[:2, :2] @ u), 0.0))
+
+  def _doubt(self) -> float:
+    return max(1.0, math.hypot(self.x[BE], self.x[BN]) / BIAS_DOUBT)
+
+  def rebase(self, ref: tuple[float, float], shift):
+    """Move to the ENU frame of another reference. shift(e, n) -> the same point there."""
+    if self.x is not None and self.ref != ref:
+      d = np.asarray(shift(self.x[E], self.x[N])) - self.x[:2]
+      self.x[:2] += d
+      self.track = deque((t, a + d[0], b + d[1], h) for t, a, b, h in self.track)
+    self.ref = ref
+
+  def predict(self, t: float, dt: float, v: float, yaw_rate: float):
+    if self.x is None or dt <= 0.0:
+      return
+    x = self.x
+    v = float(ground_speed(v)) * (1.0 + x[SC])
+    turn = (yaw_rate + x[YB]) * dt
+    mid = x[PSI] + 0.5 * turn
+    c, s = math.cos(mid), math.sin(mid)
+    step, side = v * dt, (LEVER - SLIP * v * v) * turn
+    x[E] += step * c - side * s
+    x[N] += step * s + side * c
+    x[PSI] += turn
+    keep = math.exp(-dt / BIAS_TAU)
+    x[BE:BN + 1] *= keep
+    F = np.eye(STATES)
+    F[E, PSI], F[N, PSI] = -step * s - side * c, step * c - side * s
+    F[E, SC], F[N, SC] = step * c, step * s
+    F[PSI, YB] = dt
+    F[BE, BE] = F[BN, BN] = keep
+    F[SC, SC] = math.exp(-dt / SCALE_TAU)
+    x[SC] *= F[SC, SC]
+    self.P = F @ self.P @ F.T
+    q = Q_P ** 2 * dt * min(v / 10.0, 1.0)
+    self.P[E, E] += q
+    self.P[N, N] += q
+    self.P[PSI, PSI] += Q_PSI ** 2 * dt * min(v, 1.0)    # parked, the car does not turn
+    b = (1.0 - keep * keep) * BIAS_SIGMA ** 2
+    self.P[BE, BE] += b
+    self.P[BN, BN] += b
+    self.P[SC, SC] += (1.0 - F[SC, SC] ** 2) * SCALE_SIGMA ** 2
+    self.driven += step
+    self.track.append((t, x[E], x[N], x[PSI]))
+    while t - self.track[0][0] > 3.0:
+      self.track.popleft()
+
+  def _update(self, H: np.ndarray, r: np.ndarray, R: np.ndarray, gate: float | None) -> bool:
+    PH = self.P @ H.T
+    S = H @ PH + R
+    if gate is not None and float(r @ np.linalg.solve(S, r)) > gate * gate * len(r):
+      return False
+    K = np.linalg.solve(S, PH.T).T
+    d = K @ r
+    self.x = self.x + d
+    A = np.eye(STATES) - K @ H
+    self.P = A @ self.P @ A.T + K @ R @ K.T
+    # the past was wrong by as much, or the next late fix would be charged for it again
+    self.track = deque((t, a + d[E], b + d[N], h + d[PSI]) for t, a, b, h in self.track)
+    return True
+
+  def _then(self, t: float) -> np.ndarray:
+    a = np.array(self.track)
+    return np.array([np.interp(t, a[:, 0], a[:, k]) for k in (1, 2, 3)])
+
+  def fix(self, t: float, v: float, z: np.ndarray, bearing: float, speed: float, fix_t: float):
+    """A GPS fix: position z (m, ENU), bearing (rad, ENU), logged at fix_t."""
+    if fix_t == self.fix_t:
+      return
+    self.fix_t = fix_t
+    if self.x is None:
+      if speed < MIN_BEARING_SPEED:
+        return
+      p = z + v * (t - fix_t + GPS_POS_LAG) * np.array([math.cos(bearing), math.sin(bearing)])
+      self.x = np.array([p[0], p[1], bearing, 0.0, 0.0, 0.0, 0.0])
+      s2 = BIAS_SIGMA ** 2
+      self.P = np.diag([s2 + 1.0, s2 + 1.0, math.radians(4) ** 2, s2, s2, YAW_BIAS_SIGMA ** 2, SCALE_SIGMA ** 2])
+      self.P[E, BE] = self.P[BE, E] = self.P[N, BN] = self.P[BN, N] = -s2
+      self.track = deque([(t, p[0], p[1], bearing)])
+      return
+    if fix_t - GPS_POS_LAG < self.track[0][0]:
+      return
+    r = z - self._then(fix_t - GPS_POS_LAG)[:2]
+    if np.hypot(*r) > LOST:
+      self.lost += 1
+      if self.lost >= LOST_FIXES:
+        ref = self.ref
+        self.reset()
+        self.ref = ref
+      return
+    self.lost = 0
+    if speed < 1.0:                # parked, its wander is not worth averaging
+      return
+    H = np.zeros((2, STATES))
+    H[0, E] = H[1, N] = H[0, BE] = H[1, BN] = 1.0
+    self._update(H, r - self.x[BE:BN + 1], np.eye(2) * FIX_SIGMA ** 2, 4.0)
+    turned = [h for a, _, _, h in self.track if a >= fix_t - BEARING_LAG - 1.0]
+    if speed > MIN_BEARING_SPEED and max(turned) - min(turned) < BEARING_TURN:
+      H = np.zeros((1, STATES))
+      H[0, PSI] = 1.0
+      self._update(H, np.array([wrap(bearing - self._then(fix_t - BEARING_LAG)[2])]), np.array([[BEARING_SIGMA ** 2]]), GATE)
+
+  def road(self, road, project, offset: float, heading_error: float | None):
+    """The lines put the device `offset` right of the matched road's axis, turned heading_error left of it.
+    project(p) -> (station, offset, heading) of a point on the road, or None off its ends."""
+    if self.x is None or self.driven - self.read_at < READ_EVERY:
+      return
+    at = project(self.x[:2])
+    if at is None:
+      return
+    self.read_at = self.driven
+    s, d, h = at
+    t, n = np.array([math.cos(h), math.sin(h)]), np.array([math.sin(h), -math.cos(h)])
+    miss = offset - d
+    if abs(miss) > JUMP:
+      # the lines and this disagree by enough to be a lane: neither is to be trusted until one gives in
+      agree = bool(self.jumps) and abs(miss - self.jumps[-1]) < JUMP_AGREE
+      self.jumps = [*self.jumps, miss] if agree else [miss]
+      sure = len(self.jumps) >= JUMP_READS
+      doubt = (miss if sure else 0.5 * miss) ** 2 - float(n @ self.P[:2, :2] @ n)
+      if doubt > 0.0:
+        self.P[:2, :2] += doubt * np.outer(n, n)
+      if not sure:
+        return
+    self.jumps = []
+    H = np.zeros((1, STATES))
+    H[0, E:N + 1] = n
+    ok = self._update(H, np.array([miss]), np.array([[ACROSS_SIGMA ** 2]]), GATE)
+    if heading_error is not None:
+      k = float(np.interp(s, road.s, road.curv))
+      H = np.zeros((1, STATES))
+      H[0, PSI] = 1.0
+      H[0, E:N + 1] = -k * t       # further along a bend, the road itself has turned
+      ok = self._update(H, np.array([wrap(h + heading_error - self.x[PSI])]), np.array([[HEADING_SIGMA ** 2]]), GATE) and ok
+    self.rejects = 0 if ok else self.rejects + 1
+    if self.rejects >= REJECTS:    # sure of the wrong place: be unsure instead, and let the lines and GPS place it again
+      self.rejects = 0
+      self.P[:3, :3] += np.diag([BIAS_SIGMA ** 2, BIAS_SIGMA ** 2, math.radians(3) ** 2])

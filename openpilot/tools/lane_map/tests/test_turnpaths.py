@@ -1,0 +1,90 @@
+import json
+import math
+
+import numpy as np
+import pytest
+
+from openpilot.starpilot.lane_map import turns
+from openpilot.starpilot.lane_map.extract import MV_X
+from openpilot.starpilot.lane_map.geometry import LEVER, consensus
+from openpilot.tools.lane_map import turnpaths
+from openpilot.tools.lane_map.export import split_by_tile
+from openpilot.tools.lane_map.merge import Drive
+
+R, IN, OUT, V = 12.0, 60.0, 60.0, 5.0
+CURB = 2.0            # m right of the centered path
+
+
+def right_turn(shift=0.0, human=True, tight=0.0, name='d') -> Drive:
+  """A drive north, 90 degrees right at radius R and on east, its rear axle `shift` right of the path the others take and
+  `tight` more of it in the turn (negative: wide)."""
+  arc = R * math.pi / 2
+  s = np.arange(0.0, IN + arc + OUT, V / 20)
+  h = math.pi / 2 - np.clip((s - IN) / R, 0.0, math.pi / 2)
+  mid = (h[1:] + h[:-1]) / 2
+  path = np.r_[[[0.0, 0.0]], np.cumsum(np.c_[np.cos(mid), np.sin(mid)] * V / 20, axis=0)]
+  off = shift + tight * np.exp(-((s - IN - arc / 2) / 8.0) ** 2)
+  axle = path + off[:, None] * np.c_[np.sin(h), -np.cos(h)]
+  step = np.gradient(axle, axis=0)
+  psi = np.unwrap(np.arctan2(step[:, 1], step[:, 0]))
+  n = len(s)
+  t = np.arange(n) / 20
+  edges = np.full((n, 2, len(MV_X)), np.nan)
+  edges[:, 0, 0], edges[:, 1, 0] = -6.0 - off, CURB - off      # at the device; further on they bend away unseen
+  d = {'mv_t': t, 'cs_t': t, 'cs_v': np.full(n, V), 'mv_x': np.array(MV_X), 'mv_edges': edges, 'mv_edge_stds': np.full((n, 2), 0.2),
+       'cs_lat_active': np.full(n, 0.0 if human else 1.0), 'cs_steer_pressed': np.zeros(n)}
+  return Drive(name, 32617, axle + LEVER * np.c_[np.cos(psi), np.sin(psi)], psi, np.r_[0.0, np.cumsum(np.hypot(*np.diff(axle, axis=0).T))], np.ones(n, bool), d)
+
+
+def test_one_turn_from_every_pass():
+  t, = turnpaths.build([right_turn(-0.2), right_turn(0.0), right_turn(0.2)])
+  assert (t.n, t.human) == (3, 3)
+  assert math.degrees(t.turned) == pytest.approx(-90, abs=6)
+  inner = t.curv[t.core[0] + 4:t.core[1] - 4]
+  assert np.allclose(inner, -1 / R, rtol=0.08)                            # as tight as it was driven
+  middle = t.xy[(t.core[0] + t.core[1]) // 2]
+  assert np.hypot(*(middle - [R, IN])) == pytest.approx(R, abs=0.15)      # and the rear axle's path, not the device's
+  assert t.spread < 0.35
+
+
+def test_the_cars_own_wide_passes_do_not_outvote_the_driver():
+  wide = [right_turn(human=False, tight=-1.0) for _ in range(3)]
+  t, = turnpaths.build([*wide, right_turn(), right_turn(0.1)])
+  assert t.human == 2
+  middle = t.xy[(t.core[0] + t.core[1]) // 2]
+  assert np.hypot(*(middle - [R, IN])) == pytest.approx(R, abs=0.4)
+
+
+def test_who_steered_is_unknown_in_older_extracts():
+  d = right_turn()
+  del d.d['cs_lat_active'], d.d['cs_steer_pressed']
+  t, = turnpaths.build([d])
+  assert (t.n, t.human) == (1, 0)
+
+
+def test_another_lane_is_another_turn():
+  assert len(turnpaths.build([right_turn(), right_turn(-3.5)])) == 2
+
+
+def test_curbs_are_measured_from_the_path():
+  t, = turnpaths.build([right_turn(-0.2), right_turn(0.2)])
+  assert np.nanmedian(t.edges[:t.core[0], 1]) == pytest.approx(CURB, abs=0.15)
+  assert np.nanmedian(t.edges[:t.core[0], 0]) == pytest.approx(-6.0, abs=0.15)
+
+
+def test_a_turn_goes_whole_into_one_tile_and_reads_back():
+  path = turnpaths.build([right_turn(), right_turn(0.1)])
+  feature, = turnpaths.features(path, lambda e, n: (n / 1e3 / 1.11, e / 1e3 / 1.11))       # big enough to cross tiles
+  tiles = split_by_tile([feature])
+  assert [len(f) for f in tiles.values()] == [1] and len(next(iter(tiles.values()))[0]['p']) == len(path[0].xy)
+  real, = turnpaths.features(path, lambda e, n: (40.0 + n / 111320.0, -80.0 + e / (111320.0 * math.cos(math.radians(40.0)))))
+  back, = turns.parse(json.loads(json.dumps([real])), 40.0, -80.0)
+  assert (back.passes, back.human) == (2, 2)
+  assert np.allclose(back.xy, path[0].xy, atol=0.3) and np.allclose(back.heading, path[0].heading, atol=1e-3)
+
+
+def test_a_drive_half_a_metre_off_does_not_pull_the_line():
+  lat = np.array([0.0, 0.05, -0.05, 0.6])
+  w = consensus(np.zeros(4, int), np.arange(4), lat, np.ones(4))
+  assert w[:3].tolist() == [1.0, 1.0, 1.0] and w[3] < 0.3
+  assert (consensus(np.zeros(2, int), np.arange(2), lat[[0, 3]], np.ones(2)) == 1.0).all()   # of two, neither is known wrong

@@ -1,0 +1,126 @@
+import math
+
+import numpy as np
+import pytest
+
+from openpilot.starpilot.lane_map.geometry import GPS_POS_LAG, LEVER, WHEEL_SCALE, TIRE_GROWTH, ground_speed
+from openpilot.starpilot.lane_map.place import BE, BIAS_DOUBT, JUMP_READS, Place, wrap
+
+DT = 0.05
+
+
+class Road:
+  def __init__(self, curv):
+    self.s, self.curv = np.arange(0.0, 5000.0, 10.0), np.full(500, curv)
+
+
+def wheel(v):
+  """What the wheels read at a ground speed of v."""
+  return v / (1.0 + WHEEL_SCALE + TIRE_GROWTH * v * v)
+
+
+def drive(place, legs, bias=(0.0, 0.0), yaw_bias=0.0, lines=True, noise=0.0, seed=0):
+  """legs: (seconds, speed, yaw rate). Straights are roads with lines (offset 0). Returns the true device pose."""
+  rng = np.random.default_rng(seed)
+  axle, psi, t, track = np.zeros(2), 0.0, 0.0, []
+  place.ref = (40.0, -80.0)
+  for seconds, v, rate in legs:
+    start, h0 = axle.copy(), psi
+    for i in range(round(seconds / DT)):
+      psi += rate * DT
+      axle = axle + v * DT * np.array([math.cos(psi - rate * DT / 2), math.sin(psi - rate * DT / 2)])
+      t += DT
+      dev = axle + LEVER * np.array([math.cos(psi), math.sin(psi)])
+      track.append((t, *dev, psi))
+      place.predict(t, DT, wheel(v), rate - yaw_bias)
+      if i % 20 == 0 and t > 1:
+        a = np.array(track)
+        z = np.array([np.interp(t - GPS_POS_LAG, a[:, 0], a[:, k]) for k in (1, 2)]) + bias + rng.normal(0, noise, 2)
+        place.fix(t, v, z, float(np.interp(t - 0.5, a[:, 0], a[:, 3])), v, t)
+      if lines and rate == 0.0 and place.ready:
+        u, n = np.array([math.cos(h0), math.sin(h0)]), np.array([math.sin(h0), -math.cos(h0)])
+        place.road(Road(0.0), lambda q, u=u, n=n, o=start, h=h0: (float((q - o) @ u), float((q - o) @ n), h), 0.0, 0.0)
+  return track[-1]
+
+
+def test_a_corner_tells_where_along_the_road_it_was():
+  """GPS 2 m off both ways: the lines give the metres across the first road, and after a right angle those along it."""
+  place = Place()
+  at = drive(place, [(30, 10.0, 0.0)], bias=(2.0, -2.0))
+  along = abs(place.p[0] - at[1])
+  assert abs(place.p[1] - at[2]) < 0.3 and along > 0.8                         # across is known, along is GPS's
+  place = Place()
+  at = drive(place, [(30, 10.0, 0.0), (math.pi / 2 / 0.5, 5.0, 0.5), (5, 10.0, 0.0)], bias=(2.0, -2.0))
+  assert np.hypot(*(place.p - at[1:3])) < 0.5
+  assert abs(wrap(place.psi - at[3])) < math.radians(1.0)
+
+
+def test_it_knows_how_well_it_knows():
+  place = Place()
+  assert not place.ready and place.sigma == math.inf
+  drive(place, [(30, 10.0, 0.0)], noise=0.3)
+  across, along = place.sigma_along(np.array([0.0, 1.0])), place.sigma_along(np.array([1.0, 0.0]))
+  assert across < 0.3 < along
+  drive(place, [(1, 10.0, 0.0)], lines=False)
+  assert place.sigma >= along - 0.05
+
+
+def test_a_gyro_bias_is_found():
+  place = Place()
+  at = drive(place, [(120, 12.0, 0.0)], yaw_bias=math.radians(0.05), noise=0.3)
+  assert abs(wrap(place.psi - at[3])) < math.radians(0.5)
+  assert np.hypot(*(place.p - at[1:3])) < 1.0
+
+
+def test_it_starts_over_when_gps_is_elsewhere():
+  place = Place()
+  drive(place, [(10, 10.0, 0.0)])
+  place.fix(1e3, 10.0, np.array([5e3, 5e3]), 0.0, 10.0, 1e3)                   # one wild fix is ignored
+  assert place.ready and np.hypot(*place.p) < 500
+  for i in range(3):
+    place.fix(1e3 + i, 10.0, np.array([5e3, 5e3]), 0.0, 10.0, 1e3 + i)
+  place.fix(1e3 + 4, 10.0, np.array([5e3, 5e3]), 0.0, 10.0, 1e3 + 4)
+  assert np.hypot(*(place.p - 5e3)) < 50
+
+
+@pytest.mark.parametrize('v', [5.0, 15.0, 32.0])
+def test_wheels_and_ground(v):
+  assert ground_speed(wheel(v)) == pytest.approx(v, rel=1e-4)
+
+
+def read(place, offset, n=1):
+  """n readings, 5 m apart, that put the car `offset` right of a straight road along +x."""
+  for _ in range(n):
+    place.driven += 5.0
+    place.road(Road(0.0), lambda q: (float(q[0]), float(-q[1]), 0.0), offset, 0.0)
+
+
+def test_one_reading_a_lane_off_moves_nothing_but_the_doubt():
+  """The matcher, just round a corner, took the wrong lane for one reading. The place went 3.5 m with it and was sure."""
+  place = Place()
+  drive(place, [(30, 10.0, 0.0)])
+  y, n = place.p[1], np.array([0.0, 1.0])
+  before = place.sigma_along(n)
+  read(place, 3.6)
+  assert abs(place.p[1] - y) < 0.05
+  assert place.sigma_along(n) > 1.5 > before                                  # and nothing steers by it meanwhile
+  read(place, 0.0, 2)
+  assert abs(place.p[1]) < 0.2 and place.sigma_along(n) < 0.5
+
+
+def test_readings_that_agree_move_it():
+  place = Place()
+  drive(place, [(30, 10.0, 0.0)])
+  read(place, 3.6, JUMP_READS - 1)
+  assert abs(place.p[1]) < 0.3
+  read(place, 3.6, 2)
+  assert place.p[1] == pytest.approx(-3.6, abs=0.3)                           # right of +x is -y
+
+
+def test_a_wild_gps_makes_it_less_sure():
+  place = Place()
+  drive(place, [(30, 10.0, 0.0)])
+  place.x[BE:BE + 2] = 0.0
+  sure = place.sigma
+  place.x[BE] = 2.0 * BIAS_DOUBT
+  assert place.sigma == pytest.approx(2.0 * sure)

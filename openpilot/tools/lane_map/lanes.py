@@ -7,7 +7,10 @@ Lane changes: while the car crosses a line the model's line probabilities collap
 frame tracking cannot see the crossing. Instead the drive is split into runs of confidently tracked ego lane, and
 consecutive runs are related in the world: the odometry is accurate to centimetres over the few seconds of a gap, so
 the ego lane center's sideways shift across the gap (relative to the road direction, curvature removed) in lane
-widths is the number of lanes changed. Runs whose relation is unclear start a new lane group.
+widths is the number of lanes changed. That gets worse with the gap: on 20 drives the shift missed a whole lane by 0.01
+(median) under 20 m and 0.12 at 50-100 m, and past 200 m by no less than chance would. Runs whose relation is unclear
+start a new lane group. The lines can also jump a lane without collapsing (the model taking up another pair of lines),
+so a run ends there too.
 """
 from dataclasses import dataclass
 
@@ -18,9 +21,11 @@ from openpilot.tools.lane_map.odometry import Trajectory
 MIN_LINE_PROB = 0.5
 LANE_WIDTH_RANGE = (2.4, 4.6)  # m
 MIN_SPEED = 3.0                # m/s
-MAX_GAP_DIST = 400.0           # m, longer untracked gaps are not bridged
+MAX_GAP_DIST = 200.0           # m, longer untracked gaps are not bridged
 MIN_RUN_FRAMES = 10            # runs shorter than this (0.5 s) are ignored when bridging
-LANE_ROUND_TOL = 0.3           # lane widths: a shift must be this close to a whole number of lanes to be trusted
+LANE_ROUND_TOL = ((50.0, 200.0), (0.3, 0.15))  # lane widths: a shift must be this close to a whole number of lanes to be
+                               # trusted, by the gap (m)
+MAX_STEP = 0.5                 # lane widths the lane center can move sideways in one frame and be the same lane
 HEADING_X = 10.0               # m ahead, used with x=0 for the lane's direction relative to the car
 
 
@@ -41,6 +46,7 @@ class LaneObservations:
   psi: np.ndarray          # rad, car heading
   center_xy: np.ndarray    # (n, 2) ego lane center
   s: np.ndarray            # m, distance travelled along the drive
+  moving: np.ndarray       # over MIN_SPEED
 
   @property
   def rvec(self):
@@ -70,7 +76,8 @@ def observe(d, traj: Trajectory) -> LaneObservations:
   s = np.interp(t, traj.t, traj.s)
   valid = ((probs[:, 1] > MIN_LINE_PROB) & (probs[:, 2] > MIN_LINE_PROB) &
            (width > LANE_WIDTH_RANGE[0]) & (width < LANE_WIDTH_RANGE[1]) & np.isfinite(center) & np.isfinite(slope))
-  valid &= np.interp(t, traj.t, traj.v) > MIN_SPEED
+  moving = np.interp(t, traj.t, traj.v) > MIN_SPEED
+  valid &= moving
   lane_psi = psi + np.where(valid, rel_psi, 0.0)
   rvec_car = np.c_[np.sin(psi), -np.cos(psi)]
   car_xy = np.c_[x, y]
@@ -78,7 +85,12 @@ def observe(d, traj: Trajectory) -> LaneObservations:
 
   lane_rel = np.full(len(t), -999, dtype=np.int32)
   group = np.full(len(t), -1, dtype=np.int32)
-  rs = [(a, b) for a, b in runs(valid) if b - a >= MIN_RUN_FRAMES]
+  step = np.abs((np.diff(center_xy, axis=0) * np.c_[np.sin(lane_psi[:-1]), -np.cos(lane_psi[:-1])]).sum(1))
+  jump = np.flatnonzero(valid[:-1] & valid[1:] & (step > MAX_STEP * width[:-1])) + 1
+  rs = []
+  for a, b in runs(valid):
+    cuts = np.r_[a, jump[(jump > a) & (jump < b)], b]
+    rs += [(int(i), int(j)) for i, j in zip(cuts[:-1], cuts[1:], strict=True) if j - i >= MIN_RUN_FRAMES]
   g, cur = -1, 0
   prev = None
   for a, b in rs:
@@ -100,7 +112,7 @@ def observe(d, traj: Trajectory) -> LaneObservations:
         w = 0.5 * (np.median(width[k0]) + np.median(width[k1]))
         shift = float((p1 - p0) @ r_mid) / w
         n = round(shift)
-        if abs(shift - n) <= LANE_ROUND_TOL and abs(n) <= 3:
+        if abs(shift - n) <= np.interp(gap, *LANE_ROUND_TOL) and abs(n) <= 3:
           cur += n
           joined = True
     if not joined:
@@ -111,7 +123,7 @@ def observe(d, traj: Trajectory) -> LaneObservations:
     prev = (a, b)
 
   return LaneObservations(t, valid, center, width, lines, probs, edges, d['mv_edge_stds'], lane_psi, lane_rel, group,
-                          car_xy, psi, center_xy, s)
+                          car_xy, psi, center_xy, s, moving)
 
 
 def lane_changes(o: LaneObservations) -> list[tuple[float, int]]:

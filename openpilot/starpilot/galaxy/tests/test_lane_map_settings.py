@@ -4,6 +4,7 @@ import unittest
 from openpilot.common.params import Params
 from openpilot.starpilot.galaxy.settings import AuthorityContext, SettingsChanged, SettingsGateway
 from openpilot.starpilot.galaxy.tests.test_night_star_settings import vehicle
+from openpilot.starpilot.lane_map.settings import read as read_settings
 from openpilot.starpilot.saved_source import read_saved
 
 
@@ -39,12 +40,13 @@ class TestLaneMapSettings(unittest.TestCase):
 
   def test_rows_default_off(self):
     self.assertEqual([row['label'] for row in self.page()['rows']],
-                     ['Shadow Mode', 'Show Map Lanes', 'Fill Gaps', 'Blend Into Path', 'Blend Strength'])
-    for label in ('Shadow Mode', 'Show Map Lanes', 'Fill Gaps', 'Blend Into Path'):
+                     ['Shadow Mode', 'Show Map Lanes', 'Fill Gaps', 'Blend Into Path', 'Blend Strength', 'Map Turn Assist', 'Map Turn Strength'])
+    for label in ('Shadow Mode', 'Show Map Lanes', 'Fill Gaps', 'Blend Into Path', 'Map Turn Assist'):
       self.assertEqual(self.row(label)['value'], 'Off')
       self.assertTrue(self.row(label)['available'])
-    self.assertEqual(self.row('Blend Strength')['value'], '30')
-    self.assertFalse(self.row('Blend Strength')['available'])
+    for label, value in (('Blend Strength', '30'), ('Map Turn Strength', '70')):
+      self.assertEqual(self.row(label)['value'], value)
+      self.assertFalse(self.row(label)['available'])
 
   def test_toggles_save_onroad(self):
     self.assertTrue(self.set('Shadow Mode', 'On'))
@@ -74,3 +76,23 @@ class TestLaneMapSettings(unittest.TestCase):
     self.assertEqual(self.row('Blend Strength')['value'], '45')
     with self.assertRaises(SettingsChanged):
       self.set('Blend Strength', '150')
+
+  def test_nothing_steers_or_runs_until_switched_on(self):
+    self.assertIs(self.params.get_default_value('LaneMapTurnAssist'), False)
+    opts = read_settings(self.params)
+    self.assertFalse(opts.turn_assist or opts.control or opts.live)
+    self.assertTrue(self.set('Map Turn Assist', 'On'))
+    opts = read_settings(self.params)
+    self.assertTrue(opts.turn_assist and opts.live)
+    self.assertFalse(opts.control)
+
+  def test_turn_assist_needs_no_blendful_and_its_strength_needs_it(self):
+    self.assertNotIn('no effect until then', self.row('Map Turn Assist')['reason'])
+    self.assertIn('Turn on Map Turn Assist', self.row('Map Turn Strength')['reason'])
+    with self.assertRaises(SettingsChanged):
+      self.set('Map Turn Strength', '50')
+    self.assertTrue(self.set('Map Turn Assist', 'On'))
+    self.assertEqual(self.saved('LaneMapTurnAssist'), b'1')
+    self.assertTrue(self.set('Map Turn Strength', '50'))
+    self.assertEqual(self.saved('LaneMapTurnStrength'), b'0.50')
+    self.assertFalse(self.row('Blend Strength')['available'])

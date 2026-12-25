@@ -33,8 +33,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from openpilot.starpilot.lane_map.geometry import enu_to_latlon, latlon_to_enu
+from openpilot.starpilot.lane_map.geometry import GPS_POS_LAG, enu_to_latlon, latlon_to_enu, side_step
+from openpilot.starpilot.lane_map.place import Place
 from openpilot.starpilot.lane_map.preview import GPS_LAG
+from openpilot.starpilot.lane_map.turns import TurnIndex, TurnPath, TurnState, parse as parse_turns
 
 X_IDXS = np.array([192.0 * (i / 32) ** 2 for i in range(33)])  # ModelConstants.X_IDXS
 VERSION = 1
@@ -60,6 +62,7 @@ JUMP_FIXES = 3
 LINES_HOLD = 1.0           # s after the lines last gave the heading, or the place across the road, that GPS leaves it alone
 HEADING_FIX_TAU = 5.0      # s in which the lines' heading correction fades while no lines renew it
 MIN_SPEED = 3.0            # m/s: no evidence gathered, nothing valid, below this
+TURN_MIN_SPEED = 0.5       # m/s, the same for turns, which the kinematics alone carry the car through
 # road match
 MATCH_RADIUS = 20.0        # m, plus the current GPS correction
 MATCH_HEADING = math.radians(30)
@@ -67,10 +70,13 @@ MATCH_HEADING = math.radians(30)
 LAT_SEARCH = 12.0
 LAT_STEP = 0.05
 LAT_WINDOW = 200.0
+TURN_FORGET = 0.3          # rad the road turns while what the lines said fades to 1/e: it was about another direction. On 20
+                           # drives 15% of the 60 m past a corner were matched a lane off without it, 0.5% elsewhere
 LAT_EXCLUDE = 1.2
 LAT_AMBIGUOUS = 0.5
 LAT_MAX_COST = 2.0
-LAT_PRIOR = 8.0            # m, a weak pull toward GPS's own answer, only to break ties
+LAT_PRIOR = 8.0            # m, a weak pull toward where the car is thought to be (GPS, or Place), only to break ties
+PLACE_SIGMA = 1.5          # m, Place's across the road, up to which it is asked where that is
 PRIOR_WEIGHT = 0.05        # per term at LAT_PRIOR; a line a lane off costs up to (LINE_CAP / LINE_SIGMA)^2 = 9
 NOISE_FLOOR = 0.05         # per term, added to both sides of the ambiguity ratio so two perfect fits tie
 LINE_SIGMA, LINE_CAP = 0.3, 0.9
@@ -185,8 +191,10 @@ class RoadMatch:
 class MapIndex:
   """The roads of the loaded tiles, and the nearest one to a pose."""
 
-  def __init__(self, roads: list[Road], ref: tuple[float, float], version: str = '', keys: frozenset = frozenset()):
+  def __init__(self, roads: list[Road], ref: tuple[float, float], version: str = '', keys: frozenset = frozenset(),
+               turns: list[TurnPath] | None = None):
     self.roads = roads
+    self.turns = TurnIndex(turns or [])
     self.ref = ref
     self.version = version
     self.keys = keys
@@ -259,10 +267,10 @@ def load_index(map_dir: str, lat: float, lon: float) -> MapIndex:
   for key in keys:
     try:
       with open(os.path.join(map_dir, 'tiles', key + '.json')) as f:
-        features += [ft for ft in json.load(f).get('features', []) if isinstance(ft, dict) and ft.get('k') == 'road']
+        features += [ft for ft in json.load(f).get('features', []) if isinstance(ft, dict) and ft.get('k') in ('road', 'turn')]
     except (OSError, ValueError, AttributeError):
       continue
-  return MapIndex(join_roads(features, *ref), ref, version, keys)
+  return MapIndex(join_roads(features, *ref), ref, version, keys, parse_turns([f for f in features if f['k'] == 'turn'], *ref))
 
 
 @dataclass
@@ -300,6 +308,8 @@ class Result:
   lanes: int = 0
   curvature: float = 0.0
   disagreement: np.ndarray = field(default_factory=lambda: np.full(4, np.nan))
+  turns: list[TurnState] = field(default_factory=list)
+  place_sigma: float = math.nan     # m, how well the car's place on the map is known, in the worst direction
 
 
 def drift(cost: np.ndarray, steps: int, penalty: float) -> np.ndarray:
@@ -406,10 +416,11 @@ class Pose:
     self.trim_p, self.trim_psi = self.trim_p - dp, self.trim_psi - dpsi
     self.psi += dpsi
     if self.p is not None:
-      self.p = self.p + v * dt * np.array([math.cos(mid), math.sin(mid)]) + dp
+      side = side_step(v, yaw_rate * dt)    # p is the device, ahead of the axle that v and the yaw rate describe
+      self.p = self.p + v * dt * np.array([math.cos(mid), math.sin(mid)]) + side * np.array([-math.sin(mid), math.cos(mid)]) + dp
       self._shift(dp, dpsi)
       self.track.append((t, self.p[0], self.p[1], self.psi))
-      while self.track and t - self.track[0][0] > GPS_MAX_AGE + GPS_LAG + 0.5:
+      while self.track and t - self.track[0][0] > GPS_MAX_AGE + GPS_POS_LAG + 0.5:
         self.track.popleft()
     return dp, dpsi
 
@@ -437,16 +448,16 @@ class Pose:
       self.psi = bearing
       self.n_psi = 1
     if self.p is None or not self.track:
-      self.p = z + v * ((t - fix.t) + GPS_LAG) * np.array([math.cos(self.psi), math.sin(self.psi)])
+      self.p = z + v * ((t - fix.t) + GPS_POS_LAG) * np.array([math.cos(self.psi), math.sin(self.psi)])
       self.trim_p = np.zeros(2)
       self.n_pos, self.jumps, self.good_t = 1, 0, fix.t
       self.track = deque([(t, self.p[0], self.p[1], self.psi)])
       return True
     measured = fix.t - GPS_LAG
-    if measured < self.track[0][0]:   # from before the pose began
+    if fix.t - GPS_POS_LAG < self.track[0][0]:   # from before the pose began
       self.good_t = fix.t
       return False
-    past, past_psi = self._at(measured)
+    past, past_psi = self._at(fix.t - GPS_POS_LAG)[0], self._at(measured)[1]
     err = z - past - self.trim_p
     if np.hypot(*err) > GPS_JUMP:
       self.jumps += 1
@@ -481,6 +492,7 @@ class Localizer:
   def reset(self):
     self.t = None
     self.pose = Pose()
+    self.place = Place()
     self._forget()
 
   def _forget(self):
@@ -492,6 +504,7 @@ class Localizer:
     self.bias = None
     self.fine = None
     self.fine_t = -math.inf
+    self.across = None             # rad, the road's heading that the evidence and the correction are across
     self.matched_distance = 0.0
     self.undecided = 0.0           # m since the correction was last decided
     self.held_confidence = 0.0
@@ -509,6 +522,7 @@ class Localizer:
     self.t = t
     if dt > MAX_DT:
       self.pose.reset()
+      self.place.reset()
       self._forget()
       dt = 0.0
     pose = self.pose
@@ -516,6 +530,12 @@ class Localizer:
       pose.rebase(index.ref)
     elif pose.ref is None and fix is not None:
       pose.rebase((fix.lat, fix.lon))
+    if pose.ref is not None:
+      self.place.rebase(pose.ref, lambda e, n, old=self.place.ref: latlon_to_enu(*enu_to_latlon(e, n, *old), *pose.ref))
+    self.place.predict(t, dt, v, yaw_rate)
+    if fix is not None and pose.ref is not None and -MAX_DT <= t - fix.t <= GPS_MAX_AGE and fix.hacc < MAX_HACC:
+      z = np.array(latlon_to_enu(fix.lat, fix.lon, *pose.ref), dtype=np.float64)
+      self.place.fix(t, v, z, math.radians(90.0 - fix.bearing_deg), fix.speed, fix.t)
     dp, dpsi = pose.predict(t, dt, v, yaw_rate, self.heading_fix)
     # a fix can carry a slightly later time than the model frame it is used with
     if fix is not None and -MAX_DT <= t - fix.t <= GPS_MAX_AGE and fix.hacc < MAX_HACC and pose.correct(t, v, fix):
@@ -536,7 +556,14 @@ class Localizer:
     else:
       self.heading_fix *= math.exp(-dt / HEADING_FIX_TAU)
     psi = pose.psi + self.heading_fix
-    p = pose.p
+    res = self._on_road(t, dt, v, psi, dp, model, index)
+    res.place_sigma = self.place.sigma
+    if v >= TURN_MIN_SPEED:
+      res.turns = index.turns.near(self.place)
+    return res
+
+  def _on_road(self, t: float, dt: float, v: float, psi: float, dp: np.ndarray, model: ModelLines, index: MapIndex) -> Result:
+    p = self.pose.p
     if self.bias is not None and t - self.fine_t < LINES_HOLD:
       moved = float(np.dot(dp, [math.sin(psi), -math.cos(psi)]))
       self.bias -= moved
@@ -548,6 +575,7 @@ class Localizer:
       return Result('offMap')
     m = min(matches, key=lambda c: abs(c.d + (self.bias or 0.0)))
     road = index.roads[m.road]
+    prior = self._turn(m.heading)
 
     # evidence across the road
     k = int(np.clip(np.searchsorted(road.s, m.s), 0, len(road.s) - 1))
@@ -560,14 +588,13 @@ class Localizer:
       self.cost = drift(self.cost, DRIFT_STEPS, DRIFT_PENALTY) * decay + frame_cost
       self.terms = self.terms * decay + frame_terms
 
-    status, confidence = self._decide(v * dt)
+    status, confidence = self._decide(v * dt, prior)
     if status != 'matched':
       self.matched_distance = 0.0
       self.fine = None
       return Result(status, gps_bias=self.bias or 0.0, axis_offset=m.d + (self.bias or 0.0))
     self.matched_distance += v * dt
     self._place(t, dt, frame_cost, frame_terms)
-
     # the map's lines ahead in the car's frame
     offset = m.d + self.fine
     rel = wrap(psi - m.heading)
@@ -582,11 +609,37 @@ class Localizer:
                      t - self.fine_t < REGISTER_MAX_AGE)
 
     self._refine(res, model, dt)
+    if self.fine_t == t and confidence > HOLD_CONFIDENCE:
+      def project(q, rid=m.road):
+        near = np.flatnonzero(np.abs(road.s - m.s) < 25.0)
+        at = index._project(rid, int(near[np.argmin(np.sum((road.xy[near] - q) ** 2, axis=1))]), q) if len(near) else None
+        return None if at is None else (at.s, at.d, at.heading)
+      self.place.road(road, project, float(offset), float(rel) if self.refined_t == t else None)
     if res.valid:
       for i in (1, 2):
         if np.isfinite(res.disagreement[i]):
           self.hist[min(int(abs(res.disagreement[i]) / HIST_STEP), len(self.hist) - 1)] += 1
     return res
+
+  def _turn(self, heading: float) -> float | None:
+    """Follow the road round to a new heading, and return the correction across it that Place expects, if it knows.
+
+    The correction is of a position, two numbers, of which the lines of one road say one. Round a corner it is the other
+    that counts: 3 m too far along the old road is 3 m to the side on the new one. Place holds both."""
+    right = np.array([math.sin(heading), -math.cos(heading)])
+    known = self.place.ready and self.place.ref == self.pose.ref and self.place.sigma_along(right) < PLACE_SIGMA
+    c = self.place.p - self.pose.p if known else np.zeros(2)
+    if self.across is not None and heading != self.across:
+      keep = math.exp(-abs(wrap(heading - self.across)) / TURN_FORGET)
+      self.cost *= keep
+      self.terms *= keep
+      if known and self.bias is not None:
+        moved = float(c @ (right - np.array([math.sin(self.across), -math.cos(self.across)])))
+        self.bias += moved
+        if self.fine is not None:
+          self.fine += moved
+    self.across = heading
+    return float(np.clip(c @ right, -LAT_SEARCH, LAT_SEARCH)) if known else None
 
   def _frame_cost(self, d_gps: float, map_lines: np.ndarray, map_edges: np.ndarray, model: ModelLines) -> tuple[np.ndarray, float]:
     """Each lateral correction's cost from this frame's lines and edges at the car (x = 0), and the number of terms."""
@@ -621,9 +674,11 @@ class Localizer:
       self.fine += (b - self.fine) * min(1.0, dt / FINE_TAU)
     self.fine_t = t
 
-  def _hold(self, status: str, cost: np.ndarray, step: float) -> tuple[str, float]:
+  def _hold(self, status: str, cost: np.ndarray, step: float, prior: float | None) -> tuple[str, float]:
     """Undecided this frame: keep the last decision for a while, unless something else now fits clearly better."""
     self.undecided += step
+    if self.bias is not None and prior is not None and abs(self.bias - prior) > LAT_EXCLUDE:
+      self.bias = prior              # Place, which goes by more than the last decision, has the car in another lane
     if self.bias is not None and self.undecided < HOLD_DIST and self.terms > 0:
       near = np.flatnonzero(np.abs(self.B - self.bias) <= FINE_RANGE)
       floor = NOISE_FLOOR * self.terms
@@ -633,10 +688,10 @@ class Localizer:
     self.bias = None
     return status, 0.0
 
-  def _decide(self, step: float) -> tuple[str, float]:
+  def _decide(self, step: float, prior: float | None) -> tuple[str, float]:
     if self.terms < MIN_TERMS:
-      return self._hold('searching', self.cost, step)
-    total = self.cost + self.terms * PRIOR_WEIGHT * (self.B / LAT_PRIOR) ** 2
+      return self._hold('searching', self.cost, step, prior)
+    total = self.cost + self.terms * PRIOR_WEIGHT * ((self.B - (prior or 0.0)) / LAT_PRIOR) ** 2
     i = int(np.argmin(total))
     # another minimum (not the best's own flank) more than LAT_EXCLUDE away competes. The prior picks among equals but
     # must not make a tie look decided, so the test is on the fit alone.
@@ -646,10 +701,10 @@ class Localizer:
     rival = float(np.min(self.cost[far])) if len(far) else math.inf
     mean = self.cost[i] / self.terms
     if mean > LAT_MAX_COST:
-      return self._hold('searching', self.cost, step)
+      return self._hold('searching', self.cost, step, prior)
     ratio = (self.cost[i] + floor) / (rival + floor)
     if ratio > LAT_AMBIGUOUS:
-      return self._hold('ambiguous', self.cost, step)
+      return self._hold('ambiguous', self.cost, step, prior)
     b = refined_min(self.B, total, np.arange(len(self.B)))
     if self.bias is not None and abs(b - self.bias) > LAT_EXCLUDE:
       self.matched_distance = 0.0

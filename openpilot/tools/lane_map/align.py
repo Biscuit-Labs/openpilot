@@ -15,8 +15,12 @@ their corrections must differ, each as u . (d_B(s_B) - d_A(s_A)) [+ c] = value i
   lane      u = A's lane normal. B's ego lane center lies a whole number of lanes from A's: the drives' own lane
             changes are known within a lane group (lanes.py); the remaining integer for each pair of groups comes
             from the road edges, else through a third drive whose integers to both are known, else, once aligned,
-            from the alignment itself (held from then on, and dropped if the alignment later disagrees).
+            from the alignment itself (held from then on, and dropped if the alignment later disagrees). One missed
+            lane change would put the rest of a group, kilometres of it, a lane off, so where the edges say that the
+            integer changes along the way the pair is split there and each stretch decided on its own.
   edge      u = A's lane normal. The same road edge seen by both: no lane ambiguity, but noisier.
+  street    the same where either drive sees no lane lines: unmarked streets, which nothing else ties sideways. Both
+            edges must move together (a parked car moves one).
   along     u = A's direction. The along-road shift that best matches B's road grade and curvature, together, to
             A's over a window; only sharp matches count, and a window whose grade and curvature both lock but
             disagree is dropped.
@@ -33,6 +37,7 @@ correction is zero: the map sits at the average of the drives' GPS. The problem 
 second pass on, a measurement far from the current alignment (GATE_*) is dropped: a ramp, a bad frame, a false lock.
 """
 import argparse
+import math
 import os
 from dataclasses import dataclass, field
 
@@ -42,21 +47,32 @@ from scipy.ndimage import uniform_filter1d
 from scipy.sparse.linalg import spsolve
 from scipy.spatial import cKDTree
 
+from openpilot.starpilot.lane_map.geometry import LEVER
 from openpilot.tools.lane_map.lanes import observe, LaneObservations
 from openpilot.tools.lane_map.odometry import Trajectory
 
 KNOT = 50.0            # m between correction knots
 SIG_LANE = 0.3         # m, one lane-center measurement (they are correlated frame to frame, hence thinned and loose)
 SIG_EDGE = 1.0         # m
+SIG_STREET = 0.6       # m, both edges of an unmarked street, each drive seeing the same width
+STREET_WIDTH_TOL = 1.0  # m, how closely the two drives must agree on that width
+STREET_MATCH_DIST = 12.0  # m
 SIG_ALONG = 2.0        # m
+SIG_OPP_ALONG = 10.0   # m, between opposite directions: the same few metres wrong for every pair of drives past a place, not
+                       # noise that averages out. At 2 m they outvoted the wheels and stretched roads by 3 m in 700
+CURV_LAG = 0.09        # s: how late the car has the road's curvature, past LEVER ...
+GRADE_BEHIND, GRADE_LAG = 1.45, 0.03  # m, s ... and its grade; from opposite drives over 20 routes, by their speed
 SIG_SLOPE = 0.25       # m, first difference between consecutive knots: GPS error between drives drifts ~5 m/km at
                        # most, while a ramp converging on a road closes ~20 m/km; the field must not absorb that
 SIG_SMOOTH = 0.5       # m, second difference of the correction between consecutive knots
 GATE_LANE = 1.0        # m, once aligned a lane match missing by more is a different roadway (ramp) or a bad frame
 GATE_EDGE = 3.0        # m
 GATE_ALONG = 8.0       # m, a grade/curvature lock further off is a false one (they sit near the +-ALONG_MAX edge)
-MAX_LATERAL_RATE = 0.010  # m/m: raw lateral offset between drives changing faster than this over SLOPE_SPAN means
-                          # the roads converge or diverge (a ramp), which no position error between drives explains
+MAX_LATERAL_RATE = 0.020  # m/m: raw lateral offset between drives changing faster than this over SLOPE_SPAN means
+                          # the roads converge or diverge (a ramp), which no position error between drives explains. On
+                          # 20 drives one road's reached 0.015-0.020 (0.4% of stretches) and none lay at 0.020-0.030
+STREET_RATE = 0.035       # m/m, the same on unmarked streets: drives start and end there, their heading still 1-2 deg
+                          # out, and the edges being equally far apart already tells a street from its side street
 SLOPE_SPAN = 300.0     # m
 SIG_PRIOR = 5.0        # m, each knot's pull to zero (GPS). Odometry now follows GPS to ~1 m; at 15 m a drive tied to no other
                        # drive sideways (route 10 on a ramp) drifted 9 m; 5 m held-out scored best, 3 m hurt lanes
@@ -71,6 +87,10 @@ LANE_TOL = 0.3         # lanes: how close to a whole number a group pair's offse
 LANE_TOL_ALIGNED = 0.2  # lanes, the same when the alignment alone decides it
 EDGE_CORR = 100.0      # m over which a drive's edge errors are correlated: one independent sample per this
 LANE_MARGIN = 3.0      # standard errors between the edges' lanes apart and the nearest half lane
+STRETCH_SIGMA = 0.2    # lanes, one edge reading of the lanes apart ...
+STRETCH_CAP = 3.0      # ... which counts no more than this many sigmas against a number of lanes
+STRETCH_CORR = 50.0    # m of road that are worth one reading of each edge
+STRETCH_COST = 6.0     # log odds against the number of lanes changing between two samples
 NUIS_CHUNK = 1000.0    # m of B's distance sharing one opposite-direction edge separation
 ALONG_WINDOW = 300     # m
 ALONG_STEP = 100       # m
@@ -79,14 +99,11 @@ ALONG_SHARP = 0.35     # best / median window error for a match to count
 ALONG_AGREE = 5.0      # m, grade and curvature both locked further apart than this: the window is dropped
 ALONG_INFORM = 0.6     # best / median error for a cue to take part in a window's joint cost at all: a flat one
                        # (grade on a level road, curvature on a straight) would only blur the other's minimum
-PATH_LAG = 0.1         # s, the car's heading follows the road's curves this late (driver and sideslip; the VSA yaw
-                       # rate itself is within 30 ms of the IMU). It cancels between drives in the same direction
-                       # and doubles between opposite ones: uncorrected, their curvature locks were 2.6 m off
 SLOPE_SPLIT = 1001     # m: grade on shorter scales from the device pitch, longer from GPS altitude. On route 11 the two
                        # agree at 1 km (r 0.96; pitch = 1.05 x altitude slope - 0.043 rad of mount offset)
 ITERATIONS = 4
 HOLDOUT_BLOCK = 1000.0  # m
-KINDS = ('lane', 'edge', 'along', 'opp_edge', 'opp_along')
+KINDS = ('lane', 'edge', 'street', 'along', 'opp_edge', 'opp_along')
 
 
 def road_profiles(d, tr: Trajectory) -> dict:
@@ -103,7 +120,13 @@ def road_profiles(d, tr: Trajectory) -> dict:
     alt = uniform_filter1d(np.interp(t, d['gps_t'], d['gps_alt']), 201)
     slope = pitch - uniform_filter1d(pitch, SLOPE_SPLIT) + uniform_filter1d(np.gradient(alt), SLOPE_SPLIT)
   psi = np.unwrap(np.interp(s, tr.s, tr.psi))
-  road_psi = np.unwrap(np.interp(t + PATH_LAG, tr.t, tr.psi))
+  # The car takes the road's heading where its rear axle is, LEVER behind the device these positions are of, and its grade
+  # between the axles; both are then measured a little late. That cancels between drives in one direction and doubles
+  # between opposite ones: their locks were 2.0 m (curvature) and 3.3 m (grade) off what the drives of one direction
+  # agree on, and stretched the map along the road by up to 2 m to make up for it
+  late = np.interp(t, tr.t, tr.v)
+  road_psi = np.unwrap(np.interp(s + LEVER + CURV_LAG * late, tr.s, tr.psi))
+  pitch = np.interp(s + GRADE_BEHIND + GRADE_LAG * late, s, pitch)
   # across a data gap the profiles are interpolated, not measured; keep a margin for the filters
   in_gap = np.interp(s, tr.s, tr.gap.astype(float)) > 0
   bad = uniform_filter1d(in_gap.astype(float), 31) > 0
@@ -193,6 +216,8 @@ class Measurements:
 
 def thin(s: np.ndarray, idx: np.ndarray, step: float) -> np.ndarray:
   """The first of idx in each step of distance."""
+  if len(idx) == 0:  # e.g. a drive that never saw a usable left road edge
+    return idx
   b = np.floor(s[idx] / step)
   return idx[np.r_[True, b[1:] != b[:-1]]]
 
@@ -210,12 +235,16 @@ def match(xa, psia, xb, psib, opposite: bool, max_dist: float, min_cos: float, s
   sg = -1.0 if opposite else 1.0
   tree = cKDTree(np.c_[xa, HEADING_R * np.cos(psia), HEADING_R * np.sin(psia)])
   q = np.c_[xb, sg * HEADING_R * np.cos(psib), sg * HEADING_R * np.sin(psib)]
+  # nothing further than this passes the tests below, and bounding the search is most of its speed
+  reach = 1.0 + np.hypot(max_dist, HEADING_R * np.sqrt(2.0 * (1.0 - min_cos)))
   if sa is None:
-    _, j = tree.query(q)
+    _, j = tree.query(q, distance_upper_bound=reach)
+    j = np.where(j < len(xa), j, -1)
   else:
-    _, jj = tree.query(q, k=8)
+    _, jj = tree.query(q, k=8, distance_upper_bound=reach)
+    found = jj < len(xa)
     jj = np.minimum(jj, len(xa) - 1)
-    okk = sa[jj] < sb[:, None] - SELF_SEP
+    okk = found & (sa[jj] < sb[:, None] - SELF_SEP)
     j = np.where(okk.any(1), jj[np.arange(len(q)), np.argmax(okk, 1)], 0)
     j[~okk.any(1)] = -1
   ok = j >= 0
@@ -225,22 +254,32 @@ def match(xa, psia, xb, psib, opposite: bool, max_dist: float, min_cos: float, s
   return np.where(ok, j, -1)
 
 
-def parallel_roads(s: np.ndarray, *values: np.ndarray) -> np.ndarray:
+def parallel_roads(s: np.ndarray, *values: np.ndarray, rate: float | None = None) -> np.ndarray:
   """Per sample: whether the raw lateral offsets around it change slowly enough to be the same road.
 
   Uses the first of values with an estimate there; samples with no estimate are kept."""
   order = np.argsort(s)
   ss = s[order]
   out = np.ones(len(s), dtype=bool)
-  for i in range(len(ss)):
-    lo, hi = np.searchsorted(ss, ss[i] - SLOPE_SPAN / 2), np.searchsorted(ss, ss[i] + SLOPE_SPAN / 2)
-    for v in values:
-      x, y = ss[lo:hi], v[order][lo:hi]
-      ok = np.isfinite(y)
-      if ok.sum() >= 8 and np.ptp(x[ok]) > SLOPE_SPAN / 3:
-        slope = np.polyfit(x[ok], y[ok], 1)[0]
-        out[order[i]] = abs(slope) <= MAX_LATERAL_RATE
-        break
+  undecided = np.ones(len(s), dtype=bool)
+  lo, hi = np.searchsorted(ss, ss - SLOPE_SPAN / 2), np.searchsorted(ss, ss + SLOPE_SPAN / 2)
+  x = ss - (ss[len(ss) // 2] if len(ss) else 0.0)
+  for v in values:
+    y = v[order]
+    ok = np.isfinite(y)
+    if not ok.any():
+      continue
+    # least-squares slope over each window from running sums
+    yy = np.where(ok, y - np.median(y[ok]), 0.0)
+    n, sx, sy, sxx, sxy = (np.r_[0.0, np.cumsum(c)][hi] - np.r_[0.0, np.cumsum(c)][lo]
+                           for c in (ok.astype(float), x * ok, yy, x * x * ok, x * yy))
+    at = np.flatnonzero(ok)
+    first, last = np.searchsorted(at, lo), np.searchsorted(at, hi) - 1
+    span = np.where(last >= first, ss[at[np.minimum(last, len(at) - 1)]] - ss[at[np.minimum(first, len(at) - 1)]], 0.0)
+    use = undecided & (n >= 8) & (span > SLOPE_SPAN / 3)
+    slope = (n[use] * sxy[use] - sx[use] * sy[use]) / (n[use] * sxx[use] - sx[use] ** 2)
+    out[order[use]] = np.abs(slope) <= (MAX_LATERAL_RATE if rate is None else rate)
+    undecided &= ~use
   return out
 
 
@@ -277,7 +316,7 @@ class LateralPair:
   L: np.ndarray              # lanes apart, plus position error, in raw coordinates
   edges: list                # [(e_raw, ok)] left and right
   parallel: np.ndarray       # by the edges alone, for deciding integers
-  groups: dict               # (ga, gb) -> GroupPair
+  groups: dict               # (ga, gb, stretch) -> GroupPair
 
 
 def lateral_match(A: Drive, B: Drive, ai: int, bi: int) -> LateralPair | None:
@@ -306,13 +345,40 @@ def lateral_match(A: Drive, B: Drive, ai: int, bi: int) -> LateralPair | None:
   L = lat_raw - w * rel
   groups = {}
   for ga, gb in set(zip(oa.group[ja], ob.group[jb], strict=True)):
-    g = (oa.group[ja] == ga) & (ob.group[jb] == gb)
-    gp = GroupPair(g, {ai: set(np.floor(oa.s[ja][g] / EDGE_CORR).astype(int)),
-                       bi: set(np.floor(ob.s[jb][g] / EDGE_CORR).astype(int))})
-    gp.x_edges, gp.margin = edges_lanes_apart(L, edges, g & parallel, np.median(w[g]), ob.s[jb])
-    gp.x_aligned = np.median((L + cur)[g & parallel]) / np.median(w[g]) if (g & parallel).any() else np.nan
-    groups[(int(ga), int(gb))] = gp
+    both = np.flatnonzero((oa.group[ja] == ga) & (ob.group[jb] == gb))
+    wg = np.median(w[both])
+    x = np.array([np.where(ok & parallel, (L - e) / wg, np.nan)[both] for e, ok in edges]).T
+    for q, part in enumerate(stretches(ob.s[jb[both]], x)):
+      g = np.zeros(len(ja), dtype=bool)
+      g[both[part]] = True
+      gp = GroupPair(g, {ai: set(np.floor(oa.s[ja][g] / EDGE_CORR).astype(int)),
+                         bi: set(np.floor(ob.s[jb][g] / EDGE_CORR).astype(int))})
+      gp.x_edges, gp.margin = edges_lanes_apart(L, edges, g & parallel, wg, ob.s[jb])
+      gp.x_aligned = np.median((L + cur)[g & parallel]) / wg if (g & parallel).any() else np.nan
+      groups[(int(ga), int(gb), q)] = gp
   return LateralPair(ai, bi, ja, jb, n, lat_raw, cur, w, rel, L, edges, parallel, groups)
+
+
+def stretches(s: np.ndarray, x: np.ndarray) -> list[np.ndarray]:
+  """Sample indices of each stretch of road over which the lanes apart x (n, 2: by the left and the right edge, nan
+  unseen) stay the same whole number: the likeliest sequence of them (Viterbi), where a change costs STRETCH_COST."""
+  order = np.argsort(s, kind='stable')
+  seen = x[np.isfinite(x)]
+  if not len(seen):
+    return [order]
+  ks = np.arange(math.floor(np.percentile(seen, 1)), math.ceil(np.percentile(seen, 99)) + 1)
+  miss = np.minimum(np.abs(x[order][:, :, None] - ks) / STRETCH_SIGMA, STRETCH_CAP) ** 2
+  cost = 0.5 * np.nansum(miss, axis=1) * SAMPLE / STRETCH_CORR
+  best, came = cost[0], np.zeros(cost.shape, dtype=int)
+  for i in range(1, len(order)):
+    low = int(np.argmin(best))
+    came[i] = np.where(best <= best[low] + STRETCH_COST, np.arange(len(ks)), low)
+    best = np.minimum(best, best[low] + STRETCH_COST) + cost[i]
+  k = np.zeros(len(order), dtype=int)
+  k[-1] = int(np.argmin(best))
+  for i in range(len(order) - 1, 0, -1):
+    k[i - 1] = came[i, k[i]]
+  return np.split(order, np.flatnonzero(np.diff(k)) + 1)
 
 
 def edges_lanes_apart(L, edges, g, wg, sb) -> tuple[float, float]:
@@ -339,36 +405,27 @@ def edges_lanes_apart(L, edges, g, wg, sb) -> tuple[float, float]:
 
 def resolve(pairs: list[LateralPair], drives: list[Drive], aligned: bool, state: dict):
   """Decides each group pair's lanes apart: edges, then a third drive, then the alignment (held across iterations)."""
-  gps = {(p.ai, ga, p.bi, gb): gp for p in pairs for (ga, gb), gp in p.groups.items()}
-  for gp in gps.values():
+  gps = {(p.ai, ga, p.bi, gb, q): gp for p in pairs for (ga, gb, q), gp in p.groups.items()}
+  known = {}                 # (drive, group) -> [(drive, group, lanes to it, pair)], as the edges say
+  for (a, ga, b, gb, _), gp in gps.items():
     if np.isfinite(gp.x_edges) and abs(gp.x_edges - round(gp.x_edges)) <= LANE_TOL and gp.margin >= LANE_MARGIN:
       gp.k, gp.how = round(gp.x_edges), 'edges'
-
-  def known(d0, g0, d1, g1):
-    """Lanes from (d0, g0) to (d1, g1) if decided by evidence, with the pair."""
-    if (d0, g0, d1, g1) in gps and gps[(d0, g0, d1, g1)].how == 'edges':
-      return gps[(d0, g0, d1, g1)].k, gps[(d0, g0, d1, g1)]
-    if (d1, g1, d0, g0) in gps and gps[(d1, g1, d0, g0)].how == 'edges':
-      return -gps[(d1, g1, d0, g0)].k, gps[(d1, g1, d0, g0)]
-    return None, None
+      known.setdefault((a, ga), []).append((b, gb, gp.k, gp))
+      known.setdefault((b, gb), []).append((a, ga, -gp.k, gp))
 
   # a third drive's group C:gc seen together with both: A -> C -> B
-  for (a, ga, b, gb), gp in gps.items():
+  for (a, ga, b, gb, _), gp in gps.items():
     if gp.k is not None:
       continue
-    found = {}
-    for c0, gc0, c1, gc1 in gps:
-      for (c, gc) in ((c0, gc0), (c1, gc1)):
-        if c in (a, b) or (c, gc) in found:
-          continue
-        k_ac, p_ac = known(a, ga, c, gc)
-        k_cb, p_cb = known(c, gc, b, gb)
-        if k_ac is None or k_cb is None:
-          continue
-        if gp.bins[a] & p_ac.bins[a] and gp.bins[b] & p_cb.bins[b] and p_ac.bins[c] & p_cb.bins[c]:
-          found[(c, gc)] = k_ac + k_cb
-    if found and len(set(found.values())) == 1:
-      gp.k, gp.how = next(iter(found.values())), 'via ' + ', '.join(drives[c].name[:8] for c, _ in found)
+    found = {}               # lanes apart -> the drives that say so
+    for c, gc, k_ac, p_ac in known.get((a, ga), ()):
+      for c2, gc2, k_bc, p_bc in known.get((b, gb), ()):
+        if (c, gc) == (c2, gc2) and c not in (a, b) and \
+           gp.bins[a] & p_ac.bins[a] and gp.bins[b] & p_bc.bins[b] and p_ac.bins[c] & p_bc.bins[c]:
+          found.setdefault(k_ac - k_bc, []).append(drives[c].name[:8])
+    if len(found) == 1:
+      k, names = next(iter(found.items()))
+      gp.k, gp.how = k, 'via ' + ', '.join(dict.fromkeys(names))
     elif found:
       gp.how = 'conflict (third drives disagree)'
 
@@ -411,6 +468,32 @@ def lateral_add(p: LateralPair, drives: list[Drive], m: Measurements, holdout, a
     gate_edge = np.abs(p.cur + e_raw) <= GATE_EDGE if aligned and gate else True
     sel = ok & ~hold & gate_edge & parallel
     m.add('edge', p.ai, sa[sel], p.bi, sb[sel], p.n[sel], -e_raw[sel], SIG_EDGE)
+
+
+def street(A: Drive, B: Drive, ai: int, bi: int, m: Measurements, holdout, aligned: bool, gate: bool):
+  """Road edges where not both drives have a lane to compare (lateral_match needs one on each side)."""
+  oa, ob = A.obs, B.obs
+  ia = thin(oa.s, np.flatnonzero((oa.edge_stds < EDGE_MAX_STD).all(1) & np.isfinite(oa.edges).all(1) & (oa.moving)), 1.0)
+  ib = thin(ob.s, np.flatnonzero((ob.edge_stds < EDGE_MAX_STD).all(1) & np.isfinite(ob.edges).all(1) & (ob.moving)), SAMPLE)
+  if len(ia) == 0 or len(ib) == 0:
+    return
+  j = match(oa.car_xy[ia] + A.offset(oa.s[ia]), oa.psi[ia], ob.car_xy[ib] + B.offset(ob.s[ib]), ob.psi[ib], False, STREET_MATCH_DIST, 0.95)
+  ja, jb = ia[j[j >= 0]], ib[j >= 0]
+  new = (oa.group[ja] < 0) | (ob.group[jb] < 0)
+  ja, jb = ja[new], jb[new]
+  if len(ja) == 0:
+    return
+  n = np.c_[np.sin(oa.psi[ja]), -np.cos(oa.psi[ja])]
+  left, right = (((edge_xy(ob, jb, k) - edge_xy(oa, ja, k)) * n).sum(1) for k in (0, 1))
+  value = -0.5 * (left + right)
+  sb = ob.s[jb]
+  cur = ((B.offset(sb) - A.offset(oa.s[ja])) * n).sum(1)
+  sel = (np.abs(left - right) < STREET_WIDTH_TOL) & parallel_roads(sb, value, rate=STREET_RATE)
+  if holdout is not None:
+    sel &= ~holdout[bi](sb)
+  if aligned and gate:
+    sel &= np.abs(cur - value) <= GATE_EDGE
+  m.add('street', ai, oa.s[ja][sel], bi, sb[sel], n[sel], value[sel], SIG_STREET)
 
 
 # --- road edges: opposite direction ---
@@ -531,7 +614,7 @@ def along(A: Drive, B: Drive, ai: int, bi: int, m: Measurements, holdout, opposi
     if aligned and gate and abs(t @ (B.offset(pb['s'][cb:cb + 1])[0] - A.offset(np.array([sa]))[0]) - value) > GATE_ALONG:
       stats['gated'] = stats.get('gated', 0) + 1
       continue
-    m.add('opp_along' if opposite else 'along', ai, [sa], bi, [pb['s'][cb]], [t], [value], SIG_ALONG)
+    m.add('opp_along' if opposite else 'along', ai, [sa], bi, [pb['s'][cb]], [t], [value], SIG_OPP_ALONG if opposite else SIG_ALONG)
 
 
 def measure(drives: list[Drive], holdout, aligned: bool, gate: bool = True, state: dict | None = None):
@@ -550,6 +633,7 @@ def measure(drives: list[Drive], holdout, aligned: bool, gate: bool = True, stat
         p = lateral_match(A, B, ai, bi)
         if p is not None:
           pairs.append(p)
+        street(A, B, ai, bi, m, holdout, aligned, gate)
         along(A, B, ai, bi, m, holdout, False, stats, aligned, gate)
       opposite_lateral(A, B, ai, bi, checks, holdout, aligned, gate)
       along(A, B, ai, bi, m, holdout, True, stats, aligned, gate)
@@ -685,7 +769,7 @@ def main():
   print(f'  {stats.get("pairs", 0)} drive pairs measured; along-road windows dropped: {stats.get("disagree", 0)} where ' +
         f'grade and curvature disagreed, {stats.get("gated", 0)} too far from the alignment')
   for pr in pairs:
-    for (ga, gb), gp in sorted(pr.groups.items()):
+    for (ga, gb, _), gp in sorted(pr.groups.items()):
       if gp.sel.sum() >= 20:
         x = f'edges say {gp.x_edges:+.2f} lanes ({gp.margin:.1f} se)' if np.isfinite(gp.x_edges) else 'no edges'
         print(f'  lane groups {drives[pr.ai].name}:{ga} / {drives[pr.bi].name}:{gb}: {gp.sel.sum()} samples, ' +

@@ -7,9 +7,12 @@ yaw are smooth and locally accurate but drift. Two sparse least-squares solves o
   heading   psi[k+1] - psi[k] = (1 + yaw_scale) * dpsi_yaw[k] + yaw_bias * dt     (tight: process noise Q_PSI)
             psi(t_gps - lag)  = GPS bearing, when moving                         (loose, robust)
   position  p[k+1] - p[k]     = (1 + speed_scale) * v dt [cos psi, sin psi]      (tight: Q_POS)
-            p(t_gps - lag)    = GPS position                                     (loose, robust)
+            p(t_gps - GPS_POS_LAG) = GPS position                                (loose, robust)
             with a correction to psi solved alongside (same process noise and bearings), so that GPS positions
             also steer the heading
+
+p is the device: its camera sees the lane lines and its antenna takes the fixes. Wheel speed and yaw describe the rear
+axle, which the device is LEVER ahead of, so while the car turns the device also moves sideways (geometry.side_step).
 
 Headings are ENU (radians counter-clockwise from east); positions are metres in the UTM zone of the drive's first
 fix, so drives in the same area share a frame without the distortion of a flat-earth projection.
@@ -24,6 +27,8 @@ from scipy.linalg import solveh_banded
 from scipy.sparse.linalg import spsolve
 from pyproj import Transformer
 
+from openpilot.starpilot.lane_map.geometry import GPS_POS_LAG, ground_speed, side_step
+
 DT = 0.1                 # s, node spacing
 MIN_GPS_SPEED = 4.0      # m/s, below which GPS bearing is ignored
 Q_PSI = 0.0015           # rad / sqrt(s), heading random walk not explained by yaw rate
@@ -34,13 +39,18 @@ MAX_CS_GAP = 0.25        # s, a longer hole in carState is a data gap (truncated
 GAP_PSI_SIGMA = 0.5      # rad per step across a gap: effectively unconstrained
 GAP_POS_SIGMA = 10.0     # m per step across a gap
 HUBER_K = 2.0            # residuals beyond this many sigmas are down-weighted
-LAG_SEARCH = np.arange(-1.0, 1.51, 0.1)  # s, GPS fix time behind logMonoTime
+LAG_SEARCH = np.arange(-1.0, 1.51, 0.1)  # s, GPS bearing time behind logMonoTime
 
 
 def utm_transformer(lat: float, lon: float) -> tuple[Transformer, int]:
   zone = int((lon + 180) // 6) + 1
   epsg = (32600 if lat >= 0 else 32700) + zone
   return Transformer.from_crs('EPSG:4326', f'EPSG:{epsg}', always_xy=True), epsg
+
+
+MODEL = 3   # of the car's motion, kept with every trajectory: 2 has the device LEVER ahead of the rear axle and tires that grow,
+            # 3 GPS 0.62 s late and not 0.65. Trajectories of different models do not line up in turns; cloud/build.py rebuilds
+            # the older ones
 
 
 @dataclass
@@ -62,7 +72,7 @@ class Trajectory:
   gap: np.ndarray      # bool per node: no carState between this node and the next
 
   def save(self, path: str):
-    np.savez_compressed(path, **{k: getattr(self, k) for k in self.__dataclass_fields__})
+    np.savez_compressed(path, model=MODEL, **{k: getattr(self, k) for k in self.__dataclass_fields__})
 
   @classmethod
   def load(cls, path: str) -> 'Trajectory':
@@ -82,27 +92,19 @@ def huber_weights(r: np.ndarray, sigma: float) -> np.ndarray:
   return np.where(a <= HUBER_K, 1.0, HUBER_K / np.maximum(a, 1e-9))
 
 
-def solve_weighted(rows: list, n: int, banded: bool = False) -> np.ndarray:
-  """rows: list of (A block (sparse, m x n), b (m,), w (m,) = 1/sigma).
-
-  banded: the unknowns are already ordered so the normal matrix is banded (bar the last few columns); factor it in that
-  order rather than let a fill-reducing ordering scatter it."""
+def solve_weighted(rows: list, border: int) -> np.ndarray:
+  """rows: list of (A block (sparse, m x n), b (m,), w (m,) = 1/sigma). The unknowns are ordered along the drive, so the
+  normal matrix is banded but for the last `border` of them, which touch every row (scales and biases)."""
   A = sp.vstack([sp.diags(w) @ a for a, _, w in rows]).tocsr()
   b = np.concatenate([w * bb for _, bb, w in rows])
-  N = (A.T @ A).tocsc()
-  if banded:
-    return solve_bordered_banded(N, A.T @ b, border=BANDED_BORDER)
-  return spsolve(N, A.T @ b)
-
-
-BANDED_BORDER = 1  # trailing unknowns outside the band (solve_position: the speed scale)
+  return solve_bordered_banded((A.T @ A).tocsc(), A.T @ b, border)
 
 
 def solve_bordered_banded(N, rhs: np.ndarray, border: int) -> np.ndarray:
   """Solve the symmetric positive definite N x = rhs where N is banded except its last `border` rows and columns.
 
-  Banded Cholesky on the band and a Schur complement for the border. SuperLU in its natural order did this before,
-  and segfaulted on a 43-minute drive (77k unknowns) while COLAMD ran for minutes without finishing."""
+  Banded Cholesky on the band and a Schur complement for the border. SuperLU did this before: in its natural order it
+  segfaulted on a 43-minute drive (77k unknowns), and COLAMD ran for minutes without finishing on some drives."""
   n = N.shape[0] - border
   N = N.tocsr()
   B = N[:n, :n].tocoo()
@@ -152,7 +154,7 @@ def solve_heading(t, dpsi, gap, gt, gb, moving, lag, iters=4):
 
   wg = np.full(k, 1.0 / GPS_BEARING_SIGMA)
   for _ in range(iters):
-    sol = solve_weighted([(D, dpsi, w_proc),(G, bear_u, wg), (prior, np.zeros(2), np.array([1 / 0.05, 1 / 0.01]))], nv)
+    sol = solve_weighted([(D, dpsi, w_proc),(G, bear_u, wg), (prior, np.zeros(2), np.array([1 / 0.05, 1 / 0.01]))], border=2)
     r = G @ sol - bear_u
     # re-unwrap against the current solution, then robustly reweight
     bear_u = (G @ sol) + wrap(bear_u - G @ sol)
@@ -181,20 +183,23 @@ def solve_position(t, v, psi, gap, gt, gx, gy, gb, moving, lag, iters=4, passes=
   w_proc = np.where(gap[:m], 1.0 / GAP_POS_SIGMA, 1.0 / (Q_POS * np.sqrt(dt)))
   w_dpsi = np.where(gap[:m], 1.0 / GAP_PSI_SIGMA, 1.0 / (Q_PSI * np.sqrt(dt)))
   Dd = sp.csr_matrix((np.r_[-np.ones(m), np.ones(m)], (np.r_[ar, ar], np.r_[Dk[ar], Dk[ar + 1]])), shape=(m, nv))
+  side = np.where(gap[:m], 0.0, side_step(0.5 * (v[1:] + v[:-1]), np.diff(psi)))  # m, the device's own step to the left
 
-  tg = gt - lag
-  keep = (tg > t[0]) & (tg < t[-1])
-  tg, px, py = tg[keep], gx[keep], gy[keep]
-  i, f = interp_weights(t, tg)
-  k = len(tg)
+  tp = gt - GPS_POS_LAG
+  keep = (tp > t[0]) & (tp < t[-1])
+  px, py = gx[keep], gy[keep]
+  i, f = interp_weights(t, tp[keep])
+  k = len(px)
   kr = np.r_[np.arange(k), np.arange(k)]
   Gx = sp.csr_matrix((np.r_[1 - f, f], (kr, np.r_[X[i], X[i + 1]])), shape=(k, nv))
   Gy = sp.csr_matrix((np.r_[1 - f, f], (kr, np.r_[Y[i], Y[i + 1]])), shape=(k, nv))
-  mv = moving[keep]
-  kb = mv.sum()
+  tb = gt - lag
+  mv = moving & (tb > t[0]) & (tb < t[-1])
+  tb, bear = tb[mv], gb[mv]
+  i, f = interp_weights(t, tb)
+  kb = len(tb)
   kbr = np.r_[np.arange(kb), np.arange(kb)]
-  Gb = sp.csr_matrix((np.r_[1 - f[mv], f[mv]], (kbr, np.r_[Dk[i[mv]], Dk[i[mv] + 1]])), shape=(kb, nv))
-  bear = gb[keep][mv]
+  Gb = sp.csr_matrix((np.r_[1 - f, f], (kbr, np.r_[Dk[i], Dk[i + 1]])), shape=(kb, nv))
   prior = sp.csr_matrix(([1.0], ([0], [sc])), shape=(1, nv))
 
   wx = np.full(k, 1.0 / GPS_POS_SIGMA)
@@ -208,11 +213,11 @@ def solve_position(t, v, psi, gap, gt, gx, gy, gb, moving, lag, iters=4, passes=
                         (rows6, np.r_[X[ar], X[ar + 1], np.full(m, sc), Dk[ar], Dk[ar + 1]])), shape=(m, nv))
     Dy = sp.csr_matrix((np.r_[-np.ones(m), np.ones(m), -ds * s, -0.5 * ds * c, -0.5 * ds * c],
                         (rows6, np.r_[Y[ar], Y[ar + 1], np.full(m, sc), Dk[ar], Dk[ar + 1]])), shape=(m, nv))
-    bres = wrap(bear - np.interp(tg[mv], t, psi))  # bearing minus the current heading
+    bres = wrap(bear - np.interp(tb, t, psi))  # bearing minus the current heading
     for _ in range(iters):
-      rows = [(Dx, ds * c, w_proc), (Dy, ds * s, w_proc), (Dd, np.zeros(m), w_dpsi), (Gx, px, wx), (Gy, py, wx),
+      rows = [(Dx, ds * c - side * s, w_proc), (Dy, ds * s + side * c, w_proc), (Dd, np.zeros(m), w_dpsi), (Gx, px, wx), (Gy, py, wx),
               (Gb, bres, wb), (prior, np.zeros(1), np.array([1 / 0.05]))]
-      sol = solve_weighted(rows, nv, banded=True)
+      sol = solve_weighted(rows, border=1)
       wx = huber_weights(np.hypot(Gx @ sol - px, Gy @ sol - py), GPS_POS_SIGMA) / GPS_POS_SIGMA
       wb = huber_weights(Gb @ sol - bres, GPS_BEARING_SIGMA) / GPS_BEARING_SIGMA
     psi = psi + sol[Dk]
@@ -226,7 +231,7 @@ def build_trajectory(d) -> Trajectory:
   # integrate the 100 Hz yaw rate exactly between nodes
   yaw_cum = np.r_[0, np.cumsum(0.5 * (d['cs_yaw_rate'][1:] + d['cs_yaw_rate'][:-1]) * np.diff(cs_t))]
   dpsi = np.diff(np.interp(t, cs_t, yaw_cum))
-  v = np.interp(t, cs_t, d['cs_v'])
+  v = ground_speed(np.interp(t, cs_t, d['cs_v']))
   # node intervals that a hole in carState overlaps
   holes = np.flatnonzero(np.diff(cs_t) > MAX_CS_GAP)
   gap = np.zeros(len(t), dtype=bool)

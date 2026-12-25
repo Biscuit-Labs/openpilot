@@ -92,7 +92,8 @@ DRIVE, YIELD = meps_protocol.V3_DRIVE, 0x0C   # YIELD (the prototype builds' fra
 
 
 def e4(ci, lat, angle_des, measured, v=10.0, pressed=False, t=[2_000_000_000]):
-  ci.CS.out = structs.CarState(vEgo=float(v), steeringAngleDeg=float(measured), steeringPressed=bool(pressed)).as_reader()
+  ci.CS.out = structs.CarState(vEgo=float(v), steeringAngleDeg=float(measured), steeringPressed=bool(pressed),
+                            steeringTorque=2500.0 if pressed else 0.0).as_reader()
   cc = structs.CarControl(latActive=lat)
   cc.actuators.steeringAngleDeg = float(angle_des)
   t[0] += 10_000_000
@@ -421,6 +422,61 @@ def test_follow_opens_beyond_the_gate_and_holds_until_the_release():
     assert s.apply_rate == 0.0  # at rest at the wheel: the release does not inherit the wheel's speed
   s.update(True, 0.0, w, 5.0, True, -45.0, override_follow=True)
   assert not s.follow_open and s.handback
+
+
+def _press(torques, wheel=lambda k: 300.0):
+  """A press in a tight turn, plan 30 deg away from the wheel; returns the sender and the frames in which it followed."""
+  s = cam.AngleModeSender(PROFILE)
+  s.update(False, 270.0, 270.0, 3.0, True)
+  for _ in range(300):
+    s.update(True, 270.0, 270.0, 3.0, True, override_follow=True, driver_torque=0.0)
+  opened = []
+  for k, tq in enumerate(torques):
+    s.update(True, 270.0, wheel(k), 3.0, True, driver_pressed=True, override_follow=True, driver_torque=tq)
+    if s.follow_open:
+      opened.append(k)
+  return s, opened
+
+
+def test_a_swinging_torque_sensor_does_not_open_the_follow():
+  # 12-24 drive, start of the unwind: 1-3 Nm, 40-60 ms per direction, over the press level. Not a hand: the target stays on the plan
+  s, opened = _press([2500.0 if (k // 6) % 2 else -2500.0 for k in range(60)])
+  assert not opened and not s.handback
+  assert s.apply_angle == pytest.approx(270.0, abs=0.1)
+  # one direction with gaps below the level is not a hand either
+  assert not _press([2500.0 if k % 10 < 8 else 300.0 for k in range(60)])[1]
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_a_hand_opens_the_follow_after_the_hold_time(sign):
+  hold = round(cam.FOLLOW_HOLD_S / cam.DT_CTRL)
+  _, opened = _press([sign * 2500.0] * 40)
+  assert opened == list(range(hold - 1, 40))
+  # a hand after a swing opens it the hold time after the last change of direction
+  _, opened = _press([-sign * 2500.0] * 5 + [sign * 2500.0] * 40)
+  assert opened[0] == 5 + hold - 1
+  # once open it stays open until the release, also when the hand lets the torque drop or reverses it
+  _, opened = _press([sign * 2500.0] * 20 + [0.0] * 5 + [-sign * 2500.0] * 10)
+  assert opened == list(range(hold - 1, 35))
+
+
+def test_torque_before_the_press_level_counts_for_the_hold():
+  # a hand that builds up its torque has kept its direction before the press is detected: no delay at all
+  s = cam.AngleModeSender(PROFILE)
+  s.update(False, 270.0, 270.0, 3.0, True)
+  for k in range(300):
+    s.update(True, 270.0, 270.0, 3.0, True, override_follow=True, driver_torque=1200.0 if k >= 280 else 0.0)
+  s.update(True, 270.0, 300.0, 3.0, True, driver_pressed=True, override_follow=True, driver_torque=2100.0)
+  assert s.follow_open
+
+
+def test_each_press_needs_its_own_hold():
+  s, opened = _press([2500.0] * 30)
+  assert opened
+  s.update(True, 270.0, 300.0, 3.0, True, override_follow=True, driver_torque=0.0)
+  assert not s.follow_open and not s.press_held
+  s.update(True, 270.0, 300.0, 3.0, True, driver_pressed=True, override_follow=True, driver_torque=-2500.0)
+  assert not s.follow_open
 
 
 def test_release_fade_is_shorter_than_the_engage_fade():

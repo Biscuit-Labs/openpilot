@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Lane-map host for your own server: the same API as the Cloudflare Worker (../worker/src/index.js), over a directory
-instead of an R2 bucket. Devices, Galaxy and build.py cannot tell the two apart.
+instead of an R2 bucket, plus a web map at /. Devices, Galaxy and build.py cannot tell the two apart.
 
+  GET    /                                  the web map: the published map on a street map (web/), drawn by Galaxy's code
   POST   /v1/register                       device registers its public key under its dongle ID (trust on first use)
   PUT    /v1/segments/<dongle>/<segment>    device uploads one packed segment extract, with a JWT signed by its key
   GET    /v1/map/<path>                     anyone reads the published aligned map (map/ in the store)
@@ -15,7 +16,8 @@ Store layout under LANE_MAP_DATA (default /data), the bucket's keys as paths:
   .meta/<key>.json                          an upload's custom metadata (format, uploaded)
 
 Environment: ADMIN_TOKEN (required for /v1/admin), ALLOW_DONGLES (comma-separated, or * for any device),
-MAX_UPLOAD_BYTES (default 8 MiB), LANE_MAP_DATA, PORT (default 8080).
+MAX_UPLOAD_BYTES (default 8 MiB), LANE_MAP_DATA, PORT (default 8080), GALAXY_JS (Galaxy's web/js, default web/galaxy,
+where deploy.sh copies the files the web map uses).
 """
 import hmac
 import json
@@ -47,6 +49,22 @@ META = os.path.join(DATA, '.meta')
 ADMIN_TOKEN = os.environ.get('ADMIN_TOKEN', '')
 ALLOW = os.environ.get('ALLOW_DONGLES', '*').strip() or '*'
 MAX_UPLOAD = int(os.environ.get('MAX_UPLOAD_BYTES', 8 * 1024 * 1024))
+
+WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'web')
+GALAXY_JS = os.environ.get('GALAXY_JS') or os.path.join(WEB, 'galaxy')
+JS = 'text/javascript; charset=utf-8'
+# Every file of the web map, by URL. Galaxy's two map modules import its Vue UI too, which this page does not use:
+# those imports get stubs.
+WEB_FILES = {
+  '/': (os.path.join(WEB, 'index.html'), 'text/html; charset=utf-8'),
+  '/web/map.css': (os.path.join(WEB, 'map.css'), 'text/css; charset=utf-8'),
+  '/web/map.js': (os.path.join(WEB, 'map.js'), JS),
+  '/galaxy/js/lane-map.js': (os.path.join(GALAXY_JS, 'lane-map.js'), JS),
+  '/galaxy/js/navigation-map.js': (os.path.join(GALAXY_JS, 'navigation-map.js'), JS),
+  **{url: (os.path.join(WEB, 'galaxy-stubs.js'), JS) for url in (
+    '/galaxy/js/notice.js', '/galaxy/js/settings.js', '/galaxy/js/startup.js', '/galaxy/js/state.js',
+    '/galaxy/vendor/vue/vue.esm-browser.js')},
+}
 
 
 class HttpError(Exception):
@@ -199,7 +217,10 @@ class Handler(BaseHTTPRequestHandler):
     url = urlsplit(self.path)
     path = url.path
     try:
-      if path in ('/', '/v1') and self.command in ('GET', 'HEAD'):
+      if path in WEB_FILES and self.command in ('GET', 'HEAD'):
+        file, content_type = WEB_FILES[path]
+        return self.send_file(file, content_type, {'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff'})
+      if path == '/v1' and self.command in ('GET', 'HEAD'):
         return self.send_json(200, {'service': 'lane-map', 'version': 1})
       if path == '/v1/register' and self.command == 'POST':
         return self.register()
@@ -274,11 +295,14 @@ class Handler(BaseHTTPRequestHandler):
   def read_map(self, path: str):
     if not MAP_PATH.match(path):
       raise HttpError(404, 'not found')
+    self.send_file(key_path(f'map/{path}'), 'application/json',
+                   {'Cache-Control': 'public, max-age=300', 'Access-Control-Allow-Origin': '*'})
+
+  def send_file(self, path: str, content_type: str, headers: dict):
     try:
-      with open(key_path(f'map/{path}'), 'rb') as f:
-        st = os.fstat(f.fileno())
-        tag = f'"{etag(st)}"'
-        headers = {'Cache-Control': 'public, max-age=300', 'Access-Control-Allow-Origin': '*', 'ETag': tag}
+      with open(path, 'rb') as f:
+        tag = f'"{etag(os.fstat(f.fileno()))}"'
+        headers = {**headers, 'ETag': tag}
         if self.headers.get('if-none-match') == tag:
           self.send_response(304)
           for k, v in headers.items():
@@ -288,7 +312,7 @@ class Handler(BaseHTTPRequestHandler):
         body = f.read()
     except FileNotFoundError:
       raise HttpError(404, 'not found') from None
-    self.send(200, body, headers=headers)
+    self.send(200, body, content_type, headers)
 
   def admin(self, rest: str, query: dict):
     auth = self.headers.get('authorization', '')

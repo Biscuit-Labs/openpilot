@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Lane Map</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./web/map.css">
+</head>
+<body>
+  <canvas id="map" tabindex="0" aria-label="Lane map. Drag to pan, scroll, pinch or double-tap to zoom"></canvas>
+  <header class="panel">
+    <h1>Lane Map</h1>
+    <p id="summary">Loading the lane map…</p>
+    <p id="hint" role="status" hidden></p>
+  </header>
+  <nav class="controls" aria-label="Map controls">
+    <button type="button" id="fit" aria-label="Show the whole map" title="Show the whole map">⛶</button>
+    <button type="button" id="in" aria-label="Zoom in" title="Zoom in">+</button>
+    <button type="button" id="out" aria-label="Zoom out" title="Zoom out">−</button>
+    <button type="button" id="lanes" aria-label="Zoom to lane level" title="Zoom to lane level">⇈</button>
+  </nav>
+  <footer>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a></footer>
+  <script type="module" src="./web/map.js"></script>
+</body>
+</html>

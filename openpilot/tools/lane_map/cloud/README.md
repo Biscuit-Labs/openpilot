@@ -30,6 +30,18 @@ address: set the device's host on Galaxy's Lane Map page (Settings) to e.g. `htt
 and downloads the map only while on that network. For anywhere else, use Tailscale (below), or put the host behind
 TLS (a tunnel or reverse proxy).
 
+### Web map
+
+Open the host in a browser (`http://192.168.2.250:8790/`, or its Tailscale address) to see the published map: every
+drive's lane lines and road edges, merged, over OpenStreetMap. It is the "Shared aligned" layer of Galaxy's Lane Map
+page, drawn by the same code: `deploy.sh` copies Galaxy's `lane-map.js` and `navigation-map.js` into the image, so
+deploy again after changing them. The page checks for a new map every minute. Lines start at zoom 12; further out it
+shades the areas the map covers.
+
+It needs no login, like `/v1/map` itself, and shows roads only: uploaded drives, with their GPS tracks and times, stay
+behind the admin token. The browser loads the street map from openstreetmap.org, which therefore sees the area being
+viewed; without internet the lane lines still show on a plain background. The Cloudflare Worker has no web map.
+
 ### From anywhere: Tailscale
 
 The device can join your tailnet itself (`starpilot/tailnet`, the `tailnetd` process), so the host stays private and

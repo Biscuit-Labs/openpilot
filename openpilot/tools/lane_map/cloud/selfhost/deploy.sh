@@ -14,6 +14,9 @@ OP="$(cd "$HERE/../../../.." && pwd)"   # the openpilot package (…/openpilot/o
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 cp "$HERE/server.py" "$HERE/builder.sh" "$HERE/Dockerfile" "$HERE/docker-compose.yml" "$HERE/.dockerignore" "$STAGE/"
+cp -R "$HERE/web" "$STAGE/"
+mkdir -p "$STAGE/web/galaxy"   # the web map draws with Galaxy's own map code
+cp "$OP/starpilot/galaxy/web/js/lane-map.js" "$OP/starpilot/galaxy/web/js/navigation-map.js" "$STAGE/web/galaxy/"
 mkdir -p "$STAGE/src/openpilot/starpilot" "$STAGE/src/openpilot/tools"
 touch "$STAGE/src/openpilot/__init__.py" "$STAGE/src/openpilot/starpilot/__init__.py" "$STAGE/src/openpilot/tools/__init__.py"
 cp -R "$OP/starpilot/lane_map" "$STAGE/src/openpilot/starpilot/"
@@ -24,7 +27,7 @@ echo "shipping to $TARGET:$DIR"
 COPYFILE_DISABLE=1 tar -C "$STAGE" -czf - . | ssh "$TARGET" "
   set -eu
   mkdir -p '$DIR' && cd '$DIR'
-  rm -rf src
+  rm -rf src web
   tar -xzf - --no-same-owner
   mkdir -p data work && chown 1000:1000 data work
   if [ ! -f .env ]; then

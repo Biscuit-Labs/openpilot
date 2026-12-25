@@ -299,8 +299,9 @@ class CarController(CarControllerBase):
                         and not CS.out.brakeHoldActive and not CS.out.parkingBrake)
       assert self.bosch_longitudinal is not None
       self.bosch_longitudinal.observe_insight_response(CC, CS, insight_active, now_nanos)
-      if not insight_active and self.frame % 2:
-        self.bosch_longitudinal.reset_insight_propulsion()
+      if not insight_active:
+        self.bosch_longitudinal.observe_insight_override(self.frame, CC, CS.out,
+                                                         self.insight_panda_ready and (CS.out.gasPressed or self.insight_panda_authority))
 
     if CC.longActive:
       accel = actuators.accel
@@ -489,7 +490,7 @@ class CarController(CarControllerBase):
           bl = self.bosch_longitudinal
           if self.insight_gas_offset and not insight_active:
             assert bl is not None
-            bl.reset_insight_propulsion()
+            bl.reset_insight_propulsion(CC, CS.out)
             self.gas = self.accel = 0.
           if not self.insight_gas_offset or self.insight_panda_ready:
             state = CS.out

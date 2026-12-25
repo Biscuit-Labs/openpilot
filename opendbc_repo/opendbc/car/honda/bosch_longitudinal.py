@@ -11,7 +11,7 @@ from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, clamp_decel
 from opendbc.car.honda.bosch_launch import LaunchGainLearner, LaunchWindow
 from opendbc.car.honda.brake_onset import BRAKE_ONSET_CALIB, BrakeOnsetCompensation, OVERSHOOT_GAIN, OVERSHOOT_TAU_S
 from opendbc.car.honda.bosch_low_speed_brake import LowSpeedBrakeAssist
-from opendbc.car.honda.insight_long import INSIGHT_BRAKE_ALPHA_MAX, INSIGHT_BRAKE_HILL_TAU_S, InsightLearners, InsightLongGuard, update_insight_braking
+from opendbc.car.honda.insight_long import INSIGHT_BRAKE_HILL_TAU_S, InsightLearners, InsightLongGuard, update_insight_braking
 from opendbc.car.honda.insight_response import RESPONSE_MAX_SPEED, InsightResponse
 from opendbc.car.honda import odyssey_gas_response
 from opendbc.car.honda.bosch_gas_learner import CIVIC_CALIB, CRV_CALIB, ODYSSEY_CALIB, CivicGasLearner, LEARN_VERSION, gas_lookup_accel
@@ -349,6 +349,8 @@ class BoschLongitudinal:
     self.insight_response = InsightResponse()  # signed-offset Insight only, see observe_insight_response
     self.insight_response_active = False
     self.insight_creep_target = 0.
+    self.insight_active = False
+    self.insight_override_reduction = 0.  # m/s^2, see observe_insight_override
     bosch_a = self.insight_learners is None and bosch_a_harness(cp)
     # Insight uses Zakaria/MVL's brake_pid (k_i=1.0, neg_limit=-2.0, standstill-only release) + stopping ramp
     # instead of the Civic-fitted BrakeOnsetCompensation and LowSpeedBrakeAssist (V_RESET=0.3 dump, -0.5 cap).
@@ -631,22 +633,30 @@ class BoschLongitudinal:
       target = self.insight_response.update(accel, target, CS.out.vEgo, CS.out.aEgo)
     if CC.actuators.longControlState == LongCtrlState.stopping:
       target = max(target, min(self.last_applied_brake, 0.0) - BOSCH_STOPPING_DECEL_RATE * 2 * DT_CTRL)
+    if self.insight_active:
+      if target <= 0. or CC.actuators.longControlState == LongCtrlState.stopping:
+        self.insight_override_reduction = 0.
+      elif self.insight_override_reduction > 0.:
+        self.insight_override_reduction = max(0., self.insight_override_reduction - 2 * DT_CTRL)
+        # Never cross into negative pedal force on a downhill.
+        available = target + drag * self.bosch_wind_factor + hill_brake + self.gas_alpha
+        target -= max(0., min(self.insight_override_reduction, target, available))
     self.last_applied_brake = target
     self.accel = float(np.clip(target, self.params.BOSCH_ACCEL_MIN, self.params.BOSCH_ACCEL_MAX))
 
     # Alpha is the learned 0..0.4 force bias in this profile. The zero-based gas
-    # lookup gets all of it, the brake hysteresis at most INSIGHT_BRAKE_ALPHA_MAX.
+    # lookup and the brake hysteresis both get all of it.
     force = target + drag * self.bosch_wind_factor + hill_brake + self.gas_alpha
     lookup = float(np.interp(force * self.bosch_gas_factor, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     self.gas = min(lookup, max(60.0, self.bosch_last_gas + 60.0))
     _, self.guard_withhold = self.insight_guard.update(bool(CC.longActive), CS.out.vEgo, CC.hudControl.setSpeed, self.accel)
-    # The inactive word is not a ramp sample. Do not build up a launch while
-    # the driver is on a pedal or the controller is not sending propulsion.
-    if not CC.enabled or not CC.longActive or CS.out.gasPressed or CS.out.brakePressed or self.guard_withhold:
+    self.bosch_braking = update_insight_braking(self.bosch_braking, force - hill_brake + self.insight_hill_brake, CC.longActive)
+    # The inactive word is not a ramp sample. Do not build up a launch while the driver is on a pedal or
+    # the controller is not sending propulsion, so gas after a brake or stop ramps from zero.
+    if (not CC.enabled or not CC.longActive or CS.out.gasPressed or CS.out.brakePressed or self.guard_withhold or
+        self.stopping_flag(CC.actuators.longControlState) or self.bosch_braking or force <= 0.):
       self.gas = 0.
     self.bosch_last_gas = self.gas
-    brake_force = force - hill_brake + self.insight_hill_brake - max(0., self.gas_alpha - INSIGHT_BRAKE_ALPHA_MAX)
-    self.bosch_braking = update_insight_braking(self.bosch_braking, brake_force, CC.longActive)
     self.insight_force = force
     self.insight_drag = drag
     self.insight_limited = self.gas < lookup or target != accel or self.accel != target
@@ -660,9 +670,14 @@ class BoschLongitudinal:
 
   def observe_insight_response(self, CC, CS, insight_active: bool, now_ns: int):
     """Every 100 Hz tick, so a pedal, fault or stop between two ACC sends also clears the feedback history."""
+    assert self.insight_learners is not None
     state, actuators = CS.out, CC.actuators
+    self.insight_active = insight_active
+    if not insight_active or actuators.longControlState != LongCtrlState.pid or state.standstill or not CS.lowspeed_source > 0.:
+      # Even if this clears before the next ACC send, the factor learner restarts its full delay.
+      self.insight_learners.factor.reset()
     self.insight_response_active = bool(
-      insight_active and actuators.longControlState in (LongCtrlState.pid, LongCtrlState.stopping)
+      insight_active and self.insight_override_reduction == 0. and actuators.longControlState in (LongCtrlState.pid, LongCtrlState.stopping)
       and not (state.standstill or state.regenBraking or state.espActive or state.espDisabled or state.accFaulted or state.canTimeout)
       and len(CC.orientationNED) == 3 and abs(CC.orientationNED[1]) < 0.10
       and math.isfinite(state.aEgo) and abs(state.vEgo - state.vEgoRaw) < 0.28
@@ -673,11 +688,30 @@ class BoschLongitudinal:
     else:
       self.insight_response.observe_creep(self.insight_creep_target if state.vEgo < CV.MPH_TO_MS else 0., now_ns)
 
-  def reset_insight_propulsion(self):
-    assert self.insight_learners is not None
+  def observe_insight_override(self, frame, CC, state, panda_ok: bool):
+    """Zakaria's driver override handoff, every 100 Hz tick without insight_active. While the driver presses the gas below
+    3 m/s the measured acceleration adds up, and the first launch request after it is lowered by that sum, decaying 1 m/s^2
+    per second. It only lowers positive propulsion: it never requests braking and never persists."""
+    self.reset_insight_propulsion(CC, state)
+    healthy = (CC.enabled and state.canValid and not state.brakePressed and not state.stockAeb and not state.brakeHoldActive
+               and not state.parkingBrake and not state.standstill and 1e-3 <= state.vEgo < 3. and math.isfinite(state.aEgo) and panda_ok)
+    # The pedal can clear on the 100 Hz tick just before longActive resumes: carry the sum only to the next ACC send.
+    if not healthy or (not state.gasPressed and frame % 2 == 0):
+      self.insight_override_reduction = 0.
+    elif frame % 2 == 0:
+      self.insight_override_reduction = min(2., max(0., self.insight_override_reduction + state.aEgo * 2 * DT_CTRL))
+
+  def reset_insight_propulsion(self, CC, state):
+    assert self.insight_learners is not None and self.brake_pid is not None
     self.bosch_last_gas = 0.
+    # Only a pedal or a disengagement ends the brake request. A short gap in the panda report must not: the stopping
+    # ramp would restart at zero and rebuild at BOSCH_STOPPING_DECEL_RATE (simulation: -0.9 m/s^2 became -0.3 after 3 s).
+    if not CC.enabled or not CC.longActive or state.gasPressed or state.brakePressed:
+      self.last_applied_brake = 0.
+      self.bosch_braking = False
+      self.brake_pid.reset()
     self.insight_learners.last_propulsion_frame = -3
-    self.insight_learners.last_factor_frame = -3
+    self.insight_learners.factor.reset()
     self.insight_learners.alpha.last_frame = -3
 
   def observe_insight_commands(self, frame, CC, state, acc_commands, profile_valid):

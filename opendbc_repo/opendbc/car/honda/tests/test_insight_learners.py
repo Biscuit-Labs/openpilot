@@ -7,7 +7,7 @@ from opendbc.can import CANPacker
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.honda import bosch_gas_alpha, hondacan
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal, get_honda_bosch_wind_brake_mps2
-from opendbc.car.honda.insight_long import InsightGasAlphaLearner, insight_gas_word
+from opendbc.car.honda.insight_long import InsightGasAlphaLearner, InsightGasFactorLearner, insight_gas_word
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR, DBC, CarControllerParams, configure_insight_gas_offset
 
@@ -110,7 +110,7 @@ def test_force_and_ramp(drive):
   assert c.bosch_gas_factor == 1.  # Wind counts ramp frames. Gas factor does not.
   for _ in range(6):
     tick()
-  assert c.bosch_gas_factor == pytest.approx(1. + .5 / (150 * 3) * force)
+  assert c.bosch_gas_factor == pytest.approx(1. + .5 / 150 * force)
   tick(3.5)
   assert c.accel == 2.
 
@@ -204,7 +204,7 @@ def test_driver_launch_does_not_accumulate_brake_assist(drive):
   dict(canValid=False), dict(standstill=True), dict(gasPressed=True), dict(brakePressed=True),
   dict(brakeHoldActive=True), dict(parkingBrake=True), dict(stockAeb=True), dict(active=False),
   dict(enabled=False), dict(pitch=None), dict(pitch=float("nan")), dict(measured=float("nan")),
-  dict(skip=True), dict(profile=False), dict(mode="off"), dict(cruise=16.), dict(accel=3.5),
+  dict(skip=True), dict(profile=False), dict(mode="off"), dict(accel=3.5),
   dict(accel=-.04), dict(accel=-1.), dict(accel=1.8),
 ])
 def test_factor_needs_continuous_unlimited_propulsion(drive, invalid):
@@ -251,3 +251,83 @@ def test_factor_rejects_ambiguous_response(drive, requests, measured):
   for _ in range(18):
     tick(.5, measured)
   assert c.bosch_gas_factor > 1.
+
+
+def test_factor_learns_at_the_set_speed(drive):
+  c, tick = drive
+  c.bosch_last_gas = 600.
+  for _ in range(14):
+    tick(.5, .3, speed=15., cruise=15.)
+  assert c.bosch_gas_factor > 1.
+
+
+def test_factor_does_not_grow_at_high_demand():
+  def learn(measured):
+    learner, factor = InsightGasFactorLearner(.25), 1.
+    for frame in range(0, 60, 2):
+      factor = learner.update(frame, factor, 1.9, measured, CarControllerParams.BOSCH_ACCEL_MAX, True, False, 1000)
+    return factor
+  assert learn(1.) == 1.
+  assert learn(2.5) < 1.
+
+
+@pytest.mark.parametrize("interrupt", [dict(accel=-.8), dict(accel=-.5, mode="stopping")])
+def test_gas_ramps_from_zero_after_a_brake_or_stop(drive, interrupt):
+  c, tick = drive
+  for _ in range(10):
+    word = tick(1.)
+  assert word > 300
+  assert tick(**interrupt) == -30000
+  c.bosch_braking = False
+  assert tick(1.) == -68
+
+
+def test_driver_launch_handoff_only_lowers_propulsion(drive):
+  c, tick = drive
+  cc = structs.CarControl(enabled=True)
+
+  def press(frames=40, panda_ok=True, **changes):
+    state = structs.CarState(vEgo=2., aEgo=1., canValid=True, gasPressed=True)
+    for k, value in changes.items():
+      setattr(state, k, value)
+    for frame in range(frames):
+      c.observe_insight_override(frame, cc, state, panda_ok)
+    return c.insight_override_reduction
+
+  for blocked in (dict(brakePressed=True), dict(vEgo=3.), dict(standstill=True), dict(canValid=False), dict(panda_ok=False)):
+    press()
+    assert press(1, **blocked) == 0.
+  assert press(aEgo=-1.) == 0.
+  assert press() == pytest.approx(.4)
+  # The pedal clears on the odd tick before the next ACC send: carried. A second even tick without it: dropped.
+  released = structs.CarState(vEgo=2., aEgo=1., canValid=True)
+  c.observe_insight_override(41, cc, released, True)
+  c.insight_active = True
+  tick(1., 1., speed=2.)
+  assert c.accel == pytest.approx(.62)
+  tick(1., 1., speed=2.)
+  assert c.accel == pytest.approx(.64)
+  c.insight_override_reduction = 2.
+  tick(.5, 1., speed=2.)
+  assert c.accel == 0.
+  tick(-.2, 1., speed=2.)
+  assert c.accel < 0. and c.insight_override_reduction == 0.
+  c.insight_override_reduction = .4
+  c.observe_insight_override(42, cc, released, True)
+  assert c.insight_override_reduction == 0.
+
+
+@pytest.mark.parametrize("cause, kept", [(dict(), True), (dict(gasPressed=True), False), (dict(brakePressed=True), False)])
+def test_panda_report_gap_does_not_restart_the_stopping_brake(drive, cause, kept):
+  c, tick = drive
+  c.last_applied_brake = -.8
+  tick(-.8, -.8, mode="stopping", speed=2.)
+  before = c.accel
+  cc = structs.CarControl(enabled=True, longActive=True)
+  state = structs.CarState(vEgo=2., aEgo=-.8, canValid=True)
+  for k, value in cause.items():
+    setattr(state, k, value)
+  for frame in range(10):
+    c.observe_insight_override(frame, cc, state, False)
+  tick(-.8, -.8, mode="stopping", speed=2.)
+  assert before < -.75 and (c.accel < -.75) == kept

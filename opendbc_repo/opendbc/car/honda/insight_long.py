@@ -2,6 +2,7 @@ import math
 from collections import deque
 
 from opendbc.car import DT_CTRL, structs
+from opendbc.car.honda.values import CarControllerParams
 
 LongCtrlState = structs.CarControl.Actuators.LongControlState
 
@@ -12,9 +13,6 @@ INSIGHT_BRAKE_FORCE_RELEASE = -0.02
 # steady speed do not flicker BRAKE_REQUEST (39:57-40:12 replay: 16 -> 4 transitions; 14-segment short holds < 1 s: 6 -> 1),
 # while leaving accel itself unfiltered.
 INSIGHT_BRAKE_HILL_TAU_S = 0.5
-# Most of the learned gas bias (0..0.4) the brake latch may count. A higher bias delays BRAKE_REQUEST: at 8 m/s a steady
-# -0.4 m/s^2 request never braked in 8 s with 0.4, and braked at once with 0.2, the bias limit before #400 (simulation only).
-INSIGHT_BRAKE_ALPHA_MAX = 0.2
 
 
 def update_insight_braking(braking: bool, gas_pedal_force: float, long_active: bool) -> bool:
@@ -131,7 +129,6 @@ class InsightGasAlphaLearner:
     return float(min(0.4, max(0., alpha + correction)))
 
   def confirmed_error(self, requests, measured):
-    # Both gas learners use the same delay, with separate eligibility histories.
     recent = list(requests)[-self.STABLE_SAMPLES:]
     lo, hi = min(recent), max(recent)
     if hi - lo > self.MAX_REQUEST_SPAN or lo <= measured <= hi:
@@ -143,6 +140,66 @@ class InsightGasAlphaLearner:
       delayed += self.fraction * (requests[-2 - self.steps] - delayed)
     error = delayed - measured
     return error if error * (requests[-1] - measured) > 0. else 0.
+
+
+class InsightGasFactorLearner:
+  """Zakaria's gas factor learner. Uses the bias learner's stability window, but only on positive propulsion on the wire:
+  a signed coast is never a gain observation."""
+  LEARN_SPEED = 150.
+  MIN_FACTOR, MAX_FACTOR = .1, 3.
+
+  def __init__(self, delay):
+    samples = delay / (2 * DT_CTRL)
+    self.steps = math.floor(samples)
+    self.fraction = samples - self.steps
+    self.history = deque(maxlen=max(InsightGasAlphaLearner.STABLE_SAMPLES, math.ceil(samples) + 1))
+    self.last_frame = -3
+    self.before_max = None
+
+  def reset(self):
+    self.history.clear()
+    self.before_max = None
+
+  def delayed(self, index):
+    value = self.history[-1 - self.steps][index]
+    if self.fraction:
+      value += self.fraction * (self.history[-2 - self.steps][index] - value)
+    return value
+
+  def update(self, frame, factor, request, measured, force, valid, limited, gas_word):
+    if frame != self.last_frame + 2:
+      self.reset()
+    self.last_frame = frame
+    if not valid or limited or gas_word is None or gas_word <= 0 or force <= 0.:
+      self.reset()
+      return factor
+
+    # At high demand never increase beyond the last unsaturated factor.
+    if self.before_max is None or force < CarControllerParams.BOSCH_ACCEL_MAX:
+      self.before_max = factor
+    self.history.append((request, force))
+    assert self.history.maxlen is not None
+    if len(self.history) < self.history.maxlen:
+      return factor
+
+    recent = [p[0] for p in list(self.history)[-InsightGasAlphaLearner.STABLE_SAMPLES:]]
+    lo, hi = min(recent), max(recent)
+    if hi - lo > InsightGasAlphaLearner.MAX_REQUEST_SPAN or lo <= measured <= hi:
+      return factor
+
+    # Learn only the part of the error that the current and the delayed request agree on, scaled by the
+    # smaller demand and by the effort actually sent through the linear, unrestricted lookup.
+    current = request - measured
+    delayed = self.delayed(0) - measured
+    if current * delayed <= 0.:
+      return factor
+    error = min(current, delayed, key=abs)
+    effort = min(force, self.delayed(1), factor * force)
+    updated = min(self.MAX_FACTOR, max(self.MIN_FACTOR, factor + error * effort / self.LEARN_SPEED))
+    if force >= CarControllerParams.BOSCH_ACCEL_MAX:
+      return min(self.before_max, updated)
+    self.before_max = updated
+    return updated
 
 
 def insight_set_speed(state, hud_control):
@@ -162,12 +219,7 @@ class InsightLearners:
     self.wind_learn_speed = wind_learn_speed
     self.wind_bounds = wind_bounds
     self.alpha = InsightGasAlphaLearner(delay)
-    self.last_factor_frame = -3
-    self.factor_requests = deque(maxlen=self.alpha.requests.maxlen)
-    # Reduce the 50 Hz gain by the number of 100 ms stability windows
-    # covered by one actuator delay (three windows on the Insight).
-    stable_time = (self.alpha.STABLE_SAMPLES - 1) * 2 * DT_CTRL
-    self.factor_learn_speed = 150. * max(1, math.ceil(delay / stable_time))
+    self.factor = InsightGasFactorLearner(delay)
     self.last_propulsion_frame = -3
     self.propulsion_start = 0
 
@@ -185,6 +237,8 @@ class InsightLearners:
     alpha = self.alpha.update(frame, alpha, request, state.aEgo, force, valid and state.vEgo >= 3.,
                               limited or at_ceiling, gas_word, state.vEgo >= set_speed)
 
+    factor = self.factor.update(frame, factor, request, state.aEgo, force, valid, limited or at_ceiling, gas_word)
+
     # Alpha can learn from coasting. Wind needs sustained propulsion on the wire,
     # even when a positive force becomes a nonpositive word after the offset.
     if not valid or force <= 0. or gas_word is None or gas_word <= 0:
@@ -192,14 +246,6 @@ class InsightLearners:
     # Use feedback only after a continuous actuator delay of positive,
     # unconstrained sends. Ramps, overrides and gaps restart the interval.
     error = request - state.aEgo
-    if not limited and not at_ceiling and force < params.BOSCH_ACCEL_MAX and state.vEgo < set_speed - 2.:
-      if frame != self.last_factor_frame + 2:
-        self.factor_requests.clear()
-      self.last_factor_frame = frame
-      self.factor_requests.append(request)
-      if len(self.factor_requests) == self.factor_requests.maxlen:
-        delayed_error = self.alpha.confirmed_error(self.factor_requests, state.aEgo)
-        factor = min(3., max(.1, factor + delayed_error / self.factor_learn_speed * force))
 
     if frame != self.last_propulsion_frame + 2:
       self.propulsion_start = frame

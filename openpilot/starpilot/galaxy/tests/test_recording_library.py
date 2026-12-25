@@ -51,6 +51,17 @@ class RecordingLibraryTest(unittest.TestCase):
     self.history = DriveHistory(self.root)
     self.library = RecordingLibrary(self.history)
 
+  def test_archive_size_includes_buffered_bytes(self):
+    # The buffer follows the disk's block size, so on some disks a whole small archive is still in it.
+    temporary = tempfile.TemporaryFile
+    with patch.object(tempfile, 'TemporaryFile', lambda **kwargs: temporary(buffering=1 << 20, **kwargs)):
+      lease = self.library.open_archive(ROUTE, permitted=lambda: True)
+    try:
+      with tarfile.open(fileobj=io.BytesIO(os.pread(lease.video_fd, lease.size, 0))) as archive:
+        self.assertEqual(archive.getnames(), [f'{ROUTE}--0/rlog.zst'])
+    finally:
+      lease.close()
+
   def test_empty_auxiliary_files_do_not_block_verified_downloads_or_cleanup(self):
     for filename in ('qcamera.ts', 'qlog.zst'):
       (self.segment / filename).touch()

@@ -28,6 +28,9 @@ env:
   CI: 1
   PYTHONPATH: ${{ github.workspace }}
 
+# Jobs run on the self-hosted pool (tools/ci/runner) when the repository variables CI_LOCAL_X64 / CI_LOCAL_ARM64 are 1.
+# Pull requests from forks stay on GitHub's machines, but a fork can edit this file: the repository's approval setting
+# for outside contributors is the real guard. Unset a variable to go back to GitHub's machines.
 jobs:
   stable_pr_phone_bridge:
     if: github.event_name == 'pull_request' && github.base_ref == 'stable'
@@ -37,7 +40,7 @@ jobs:
 
   source_integrity:
     name: source integrity
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (vars.CI_LOCAL_X64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-x64' || 'ubuntu-24.04' }}
     permissions:
       contents: read
     steps:
@@ -94,7 +97,7 @@ jobs:
 
   params_registry:
     name: params registry
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ (vars.CI_LOCAL_ARM64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-arm64' || 'ubuntu-24.04-arm' }}
     permissions:
       contents: read
     steps:
@@ -106,7 +109,7 @@ jobs:
 
   build_release:
     name: build release
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ (vars.CI_LOCAL_ARM64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-arm64' || 'ubuntu-24.04-arm' }}
     env:
       STRIPPED_DIR: /tmp/releasepilot
       PYTHONPATH: /tmp/releasepilot
@@ -194,7 +197,8 @@ jobs:
       ((github.event_name != 'pull_request') ||
       (github.event.pull_request.head.repo.full_name == 'commaai/openpilot'))
       && fromJSON('["namespace-profile-amd64-8x16"]')
-      || fromJSON('["ubuntu-24.04"]') }}
+      || (vars.CI_LOCAL_X64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-x64'
+      || 'ubuntu-24.04' }}
     steps:
     - uses: actions/checkout@v7
     - run: ./tools/op.sh setup
@@ -205,7 +209,7 @@ jobs:
   build_host:
     name: build host
     needs: static_analysis
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (vars.CI_LOCAL_X64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-x64' || 'ubuntu-24.04' }}
     permissions:
       contents: read
     steps:
@@ -236,7 +240,8 @@ jobs:
       ((github.event_name != 'pull_request') ||
       (github.event.pull_request.head.repo.full_name == 'commaai/openpilot'))
       && fromJSON('["namespace-profile-amd64-8x16"]')
-      || fromJSON('["ubuntu-24.04"]') }}
+      || (vars.CI_LOCAL_X64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-x64'
+      || 'ubuntu-24.04' }}
     steps:
     - uses: actions/checkout@v7
     - name: Provide JavaScript runtime for Galaxy contract tests
@@ -315,7 +320,7 @@ jobs:
     name: custom pytest (${{ matrix.group }})
     needs: [static_analysis, build_host]
     if: ${{ !(github.event_name == 'pull_request' && github.base_ref == 'Honda-PTM-Testing') }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (vars.CI_LOCAL_X64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-x64' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -389,7 +394,7 @@ jobs:
     name: complete custom pytest catalog
     needs: custom_pytest
     if: ${{ always() && !cancelled() && !(github.event_name == 'pull_request' && github.base_ref == 'Honda-PTM-Testing') }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (vars.CI_LOCAL_X64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-x64' || 'ubuntu-24.04' }}
     permissions:
       contents: read
     steps:
@@ -414,7 +419,7 @@ jobs:
     # Still runs, compiling for itself, if the native build failed: a skipped required check would pass.
     # Skipped only when static analysis failed, which is a required check itself and blocks the merge.
     if: ${{ !cancelled() && needs.static_analysis.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (vars.CI_LOCAL_X64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-x64' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -451,7 +456,7 @@ jobs:
     name: complete AOL lifecycle catalog
     needs: aol_lifecycles
     if: ${{ always() && !cancelled() }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (vars.CI_LOCAL_X64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-x64' || 'ubuntu-24.04' }}
     permissions:
       contents: read
     steps:
@@ -472,7 +477,7 @@ jobs:
 
   map_provider:
     name: map provider
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (vars.CI_LOCAL_X64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-x64' || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -500,7 +505,7 @@ jobs:
     # Still runs, compiling for itself, if the native build failed: a skipped required check would pass.
     # Skipped only when static analysis failed, which is a required check itself and blocks the merge.
     if: ${{ !cancelled() && needs.static_analysis.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (vars.CI_LOCAL_X64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-x64' || 'ubuntu-24.04' }}
     timeout-minutes: 35
     permissions:
       contents: read
@@ -546,7 +551,7 @@ jobs:
     # Still runs, compiling for itself, if the native build failed: a skipped required check would pass.
     # Skipped only when static analysis failed, which is a required check itself and blocks the merge.
     if: ${{ !cancelled() && needs.static_analysis.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (vars.CI_LOCAL_X64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-x64' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -583,7 +588,7 @@ jobs:
     name: complete RELEASE vehicle catalog
     needs: safety_release_contracts
     if: ${{ always() && !cancelled() }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (vars.CI_LOCAL_X64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-x64' || 'ubuntu-24.04' }}
     permissions:
       contents: read
     steps:
@@ -604,7 +609,7 @@ jobs:
 
   recorded_vehicles:
     name: recorded vehicles (${{ matrix.variant }})
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (vars.CI_LOCAL_X64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-x64' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -636,7 +641,7 @@ jobs:
 
   panda_build_variants:
     name: Panda compile (${{ matrix.variant }})
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (vars.CI_LOCAL_X64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-x64' || 'ubuntu-24.04' }}
     timeout-minutes: 35
     permissions:
       contents: read
@@ -681,7 +686,8 @@ jobs:
       ((github.event_name != 'pull_request') ||
       (github.event.pull_request.head.repo.full_name == 'commaai/openpilot'))
       && fromJSON('["namespace-profile-amd64-8x16"]')
-      || fromJSON('["ubuntu-24.04"]') }}
+      || (vars.CI_LOCAL_X64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-x64'
+      || 'ubuntu-24.04' }}
     steps:
     - uses: actions/checkout@v7
     - run: ./tools/op.sh setup
@@ -769,7 +775,8 @@ jobs:
       ((github.event_name != 'pull_request') ||
       (github.event.pull_request.head.repo.full_name == 'commaai/openpilot'))
       && fromJSON('["namespace-profile-amd64-8x16"]')
-      || fromJSON('["ubuntu-24.04"]') }}
+      || (vars.CI_LOCAL_X64 == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'openpilot-x64'
+      || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@v7
       - run: ./tools/op.sh setup

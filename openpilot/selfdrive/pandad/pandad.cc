@@ -4,6 +4,7 @@
 #include "selfdrive/pandad/pandad.h"
 #include "selfdrive/pandad/aol_protocol.h"
 #include "selfdrive/pandad/aol_wire.h"
+#include "selfdrive/pandad/xcp_tx_channel.h"
 #include "openpilot/starpilot/car/honda/aol_policy.h"
 #include "openpilot/starpilot/car/mazda/aol_policy.h"
 #include "openpilot/starpilot/car/rivian/aol_policy.h"
@@ -21,10 +22,16 @@
 #include "openpilot/selfdrive/pandad/panda_faults.h"
 #include <cassert>
 #include <cerrno>
+#include <cinttypes>
 #include <cstring>
 #include <memory>
 #include <thread>
 #include <utility>
+
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "openpilot/cereal/gen/cpp/car.capnp.h"
 #include "openpilot/cereal/messaging/messaging.h"
@@ -91,11 +98,18 @@ Panda *connect(std::string serial, uint32_t index) {
   return panda.release();
 }
 
-void can_send_thread(std::vector<Panda *> pandas, bool fake_send) {
-  util::set_thread_name("pandad_can_send");
+namespace {
+
+void can_send_thread_for_service(
+    std::vector<Panda *> pandas,
+    bool fake_send,
+    const char *service_name,
+    const char *thread_name,
+    bool (*extract_can)(const cereal::Event::Reader &, capnp::List<cereal::CanData>::Reader &)) {
+  util::set_thread_name(thread_name);
 
   AlignedBuffer aligned_buf;
-  std::unique_ptr<SubSocket> subscriber(SubSocket::create("sendcan", false, services.at("sendcan").queue_size));
+  std::unique_ptr<SubSocket> subscriber(SubSocket::create(service_name, false, services.at(service_name).queue_size));
   assert(subscriber != NULL);
   subscriber->setTimeout(100);
 
@@ -109,18 +123,100 @@ void can_send_thread(std::vector<Panda *> pandas, bool fake_send) {
     capnp::FlatArrayMessageReader cmsg(aligned_buf.align(msg.get()));
     cereal::Event::Reader event = cmsg.getRoot<cereal::Event>();
 
+    capnp::List<cereal::CanData>::Reader can_data_list;
+    if (!extract_can(event, can_data_list)) {
+      continue;
+    }
+
     // Don't send if older than 1 second
     if ((nanos_since_boot() - event.getLogMonoTime() < 1e9) && !fake_send) {
       for (const auto& panda : pandas) {
-        LOGT("sending sendcan to panda: %s", (panda->hw_serial()).c_str());
-        panda->can_send(event.getSendcan());
-        LOGT("sendcan sent to panda: %s", (panda->hw_serial()).c_str());
+        LOGT("sending %s to panda: %s", service_name, (panda->hw_serial()).c_str());
+        panda->can_send(can_data_list);
+        LOGT("%s sent to panda: %s", service_name, (panda->hw_serial()).c_str());
       }
-    } else {
-      LOGE("sendcan too old to send: %" PRIu64 ", %" PRIu64, nanos_since_boot(), event.getLogMonoTime());
+    } else if (!fake_send) {
+      LOGE("%s too old to send: %" PRIu64 ", %" PRIu64, service_name, nanos_since_boot(), event.getLogMonoTime());
     }
-
   }
+}
+
+bool extract_sendcan(const cereal::Event::Reader &event, capnp::List<cereal::CanData>::Reader &out) {
+  if (!event.isSendcan()) {
+    return false;
+  }
+  out = event.getSendcan();
+  return true;
+}
+
+}  // namespace
+
+void can_send_thread(std::vector<Panda *> pandas, bool fake_send) {
+  can_send_thread_for_service(std::move(pandas), fake_send, "sendcan", "pandad_can_send", extract_sendcan);
+}
+
+// Receives xcpd's XCP request frames on a local datagram socket (see xcp_tx_channel.h) and sends each
+// one to the panda immediately, like the sendcan thread does. Any socket failure only disables XCP TX.
+void xcp_can_send_thread(std::vector<Panda *> pandas, bool fake_send) {
+  util::set_thread_name("pandad_xcp_send");
+  const char *path = xcp_tx_default_path();
+  sockaddr_un addr = {};
+  addr.sun_family = AF_UNIX;
+  if (strlen(path) >= sizeof(addr.sun_path)) {
+    LOGE("xcp tx: socket path too long: %s", path);
+    return;
+  }
+  strncpy(addr.sun_path, path, sizeof(addr.sun_path) - 1);
+
+  unlink(path);
+  int fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+  if (fd < 0) {
+    LOGE("xcp tx: socket() failed: %s", strerror(errno));
+    return;
+  }
+  if (bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
+    LOGE("xcp tx: bind(%s) failed: %s", path, strerror(errno));
+    close(fd);
+    return;
+  }
+  chmod(path, 0666);
+  timeval tv = {0, 100000};  // 100 ms, so do_exit is checked like the sendcan thread's 100 ms timeout
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+  uint64_t rejected = 0, last_reject_log_ns = 0;
+  uint8_t buf[64];
+  while (!do_exit && check_all_connected(pandas)) {
+    const ssize_t n = recv(fd, buf, sizeof(buf), 0);
+    if (n < 0) {
+      continue;  // timeout or EINTR
+    }
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);  // xcpd stamps with time.monotonic_ns(), not BOOTTIME
+    const uint64_t now = static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + ts.tv_nsec;
+    XcpTxFrame frame;
+    if (!parse_xcp_tx(buf, static_cast<size_t>(n), now, &frame)) {
+      rejected++;
+      if (now - last_reject_log_ns > 1000000000ULL) {
+        LOGE("xcp tx: rejected %" PRIu64 " datagrams (bad size/magic/address or stale)", rejected);
+        last_reject_log_ns = now;
+      }
+      continue;
+    }
+    if (fake_send) {
+      continue;
+    }
+    MessageBuilder msg;
+    auto list = msg.initEvent().initSendcan(1);
+    list[0].setAddress(frame.addr);
+    list[0].setDat(kj::arrayPtr(frame.data, frame.len));
+    list[0].setSrc(frame.bus);
+    const auto can_data_list = list.asReader();
+    for (const auto &panda : pandas) {
+      panda->can_send(can_data_list);
+    }
+  }
+  close(fd);
+  unlink(path);
 }
 
 void can_recv(std::vector<Panda *> &pandas, PubMaster *pm) {
@@ -203,7 +299,7 @@ void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const 
   cs.setCanCoreResetCnt(can_health.can_core_reset_cnt);
 }
 
-std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> &pandas, bool is_onroad, bool spoofing_started,
+std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> &pandas, PandaSafety &safety, bool is_onroad, bool spoofing_started,
                                       AolPandaStateSnapshot *snapshot = nullptr) {
   if (snapshot) *snapshot = {};
   bool ignition_local = false;
@@ -270,7 +366,9 @@ std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> 
     }
 
     auto ps = pss[i];
+    if (pandas.size() == 1) safety.observeHealth(health);
     fill_panda_state(ps, panda->hw_type, health);
+    ps.setHondaInsightGasOffsetSupported(panda->insight_gas_offset_supported);
 
     auto cs = std::array{ps.initCanState0(), ps.initCanState1(), ps.initCanState2()};
     for (uint32_t j = 0; j < PANDA_CAN_CNT; j++) {
@@ -322,7 +420,7 @@ void send_peripheral_state(Panda *panda, PubMaster *pm) {
   pm->send("peripheralState", msg);
 }
 
-void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, bool engaged, bool is_onroad,
+void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, PandaSafety &safety, bool engaged, bool is_onroad,
                          bool spoofing_started, AolPandaStateSnapshot *snapshot = nullptr) {
   if (snapshot) *snapshot = {};
   std::vector<std::string> connected_serials;
@@ -331,7 +429,7 @@ void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, bool engag
   }
 
   {
-    auto ignition_opt = send_panda_states(pm, pandas, is_onroad, spoofing_started, snapshot);
+    auto ignition_opt = send_panda_states(pm, pandas, safety, is_onroad, spoofing_started, snapshot);
     if (!ignition_opt) {
       LOGE("Failed to get ignition_opt");
       return;
@@ -454,8 +552,9 @@ void pandad_run(std::vector<Panda *> &pandas) {
   const char *aol_env = getenv("AOL_REPLAY_RUNTIME");
   const bool aol_replay = aol_env != nullptr && strcmp(aol_env, "1") == 0;
 
-  // Start helper thread for event-driven sendcan.
+  // Start helper threads for event-driven sendcan and the XCP datagram socket.
   std::thread send_thread(can_send_thread, pandas, fake_send);
+  std::thread xcp_send_thread(xcp_can_send_thread, pandas, fake_send);
   hwmon_power.store(0);
   std::thread hardware_thread;
   if (Hardware::get_device_type() == cereal::InitData::DeviceType::TICI) {
@@ -474,10 +573,23 @@ void pandad_run(std::vector<Panda *> &pandas) {
   const AolProfileRegistry aol_registry{aol_profiles, std::size(aol_profiles)};
   AolAxisNegotiator aol_negotiator(aol_registry);
   VolkswagenManualAolStartupPoll vw_startup_poll;
+  bool retry_lightning_axis = false;
+  double last_can_publish_ms = 0.;
+  double last_debug_ms = 0.;
+  double last_gap_logged_ms = 0.;
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
   while (!do_exit) {
     if (!check_all_connected(pandas)) { break; }
+    const double can_started_ms = millis_since_boot();
     { can_recv(pandas, &pm); }
+    const double can_published_ms = millis_since_boot();
+    const double gap_ms = can_published_ms - last_can_publish_ms;
+    if (last_can_publish_ms > 0. && gap_ms >= 20. && can_published_ms - last_gap_logged_ms >= 1000.) {
+      LOGW("pandad CAN gap %.2f ms (receive %.2f ms, previous debug %.2f ms)",
+           gap_ms, can_published_ms - can_started_ms, last_debug_ms);
+      last_gap_logged_ms = can_published_ms;
+    }
+    last_can_publish_ms = can_published_ms;
 
     // Process peripheral state at 20 Hz
     if (rk.frame() % 5 == 0) {
@@ -485,7 +597,8 @@ void pandad_run(std::vector<Panda *> &pandas) {
     }
 
     // Process Panda state at 10 Hz, with one midpoint confirmation for pending manual MQB startup.
-    if (rk.frame() % 10 == 0 || vw_startup_poll.due(rk.frame())) {
+    if (rk.frame() % 10 == 0 || vw_startup_poll.due(rk.frame()) || retry_lightning_axis) {
+      const bool retrying_lightning_axis = std::exchange(retry_lightning_axis, false);
       sm.update(0);
       const bool ordinary_engaged = sm.allAliveAndValid({"selfdriveState"}) && sm["selfdriveState"].getSelfdriveState().getEnabled();
       engaged = ordinary_engaged;
@@ -531,7 +644,7 @@ void pandad_run(std::vector<Panda *> &pandas) {
         engaged = engaged || (plan.request_mask & 0x3U) != 0U || plan.retain_lateral_arm;
       }
       AolPandaStateSnapshot inventory;
-      { process_panda_state(pandas, &pm, engaged, is_onroad, spoofing_started, &inventory); }
+      { process_panda_state(pandas, &pm, panda_safety, engaged, is_onroad, spoofing_started, &inventory); }
       std::optional<aol_safety_health_t> aol_after;
       { aol_after = (aol_write_ok && panda_safety.aolOwner() == panda) ? panda->get_aol_safety_state() : std::nullopt; }
       if (aol_after && !panda_safety.aolStatusMatches(panda, *aol_after)) aol_after.reset();
@@ -541,6 +654,10 @@ void pandad_run(std::vector<Panda *> &pandas) {
           return !slot.safety_rx_checks_invalid && !slot.heartbeat_lost && slot.faults == 0U;
         });
       vw_startup_poll.observe(is_onroad, ordinary_engaged, healthy_inventory, plan, outcome);
+      // Keep the expired request withdrawn. Sample once on the next CAN tick
+      // so an already-arrived successor can negotiate without the 10 Hz wait.
+      retry_lightning_axis = !retrying_lightning_axis && is_onroad && ordinary_engaged && healthy_inventory &&
+          panda_safety.lightningCombinedAol() && ford_retry_combined_after_expiry(aol_status, axis_input, plan, outcome, now_ns);
       if (aol_runtime) {
         MessageBuilder axis_status_msg;
         auto axis_status_event = axis_status_msg.initEvent();
@@ -576,10 +693,12 @@ void pandad_run(std::vector<Panda *> &pandas) {
       { send_peripheral_state(peripheral_panda, &pm); }
     }
 
-    // Forward logs from panda to cloudlog if available
+    // Debug reads share the CAN transport. Poll only in the remaining time before the next CAN tick.
+    const double debug_started_ms = millis_since_boot();
+    const double debug_deadline_ms = std::min(debug_started_ms + 2., rk.nextFrameTime() * 1000.);
     for (auto *panda : pandas) {
-      std::string log;
-      { log = panda->serial_read(); }
+      if (millis_since_boot() >= debug_deadline_ms) break;
+      const std::string log = panda->serial_read(debug_deadline_ms);
       if (!log.empty()) {
         if (log.find("Register 0x") != std::string::npos) {
           // Log register divergent faults as errors
@@ -589,6 +708,7 @@ void pandad_run(std::vector<Panda *> &pandas) {
         }
       }
     }
+    last_debug_ms = millis_since_boot() - debug_started_ms;
     { rk.keepTime(); }
   }
 
@@ -600,6 +720,7 @@ void pandad_run(std::vector<Panda *> &pandas) {
   }
 
   send_thread.join();
+  xcp_send_thread.join();
   if (hardware_thread.joinable()) hardware_thread.join();
 }
 

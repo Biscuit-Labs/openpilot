@@ -44,7 +44,7 @@ class TestUpstreamPlanner(unittest.TestCase):
         method(acceleration_jerk=0.25)
       with self.assertRaises(TypeError):
         method = getattr(stock, 'up' + 'date')
-        method(None, follow_seconds=3.)
+        method(None, follow_distance=3.)
 
   def test_actual_stock_planner_uses_isolated_mpc_and_preserves_cp(self):
     cp = SimpleNamespace(openpilotLongitudinalControl=True, pcmCruise=False)
@@ -78,7 +78,9 @@ class TestUpstreamPlanner(unittest.TestCase):
     self.assertIn(('planner', cp, {}), calls)
     self.assertEqual([item for item in calls if item[0] == 'publish'], [('publish', ['longitudinalPlan', 'driverAssistance'])])
     subscribed = next(item[1] for item in calls if item[0] == 'subscribe')
-    self.assertEqual(subscribed, ['carControl', 'carState', 'controlsState', 'vehicleParameters', 'radarState', 'modelV2', 'selfdriveState'])
+    # deviceState (optional, ignored for liveness) carries the drive id the Faster Lead Takeoff port keys on
+    self.assertEqual(subscribed, ['carControl', 'carState', 'controlsState', 'vehicleParameters', 'radarState', 'modelV2', 'selfdriveState',
+                                  'deviceState'])
     self.assertFalse(any('starpilot' in value.lower() or value.startswith('slc') for value in subscribed))
     root = Path(__file__).parents[1] / 'upstream'
     self.assertEqual(Path(plannerd.__file__).resolve(), (root / 'plannerd.py').resolve())

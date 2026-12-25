@@ -9,6 +9,8 @@ from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.nidec_interceptor import NidecInterceptor, create_command, pedal_crc, qualified
 from opendbc.car.honda.values import CAR, DBC, HondaFlags
 
+pytestmark = pytest.mark.usefixtures("stock_pid_startup")
+
 IDENTITIES = (
   CAR.ACURA_ILX, CAR.HONDA_CRV, CAR.HONDA_CRV_EU, CAR.HONDA_CRV_SA,
   CAR.HONDA_FIT, CAR.HONDA_FREED, CAR.HONDA_HRV, CAR.HONDA_CLARITY,
@@ -20,6 +22,8 @@ IDENTITIES = (
 
 def factory(identity, *, bus=0, length=6, sensor=True):
   fp = gen_empty_fingerprint()
+  if identity == CAR.HONDA_FIT:
+    fp[0][0x191] = 8   # the CVT Fit: with no gearbox message it is the manual one (MANUAL_TRANS_CARS)
   if sensor:
     fp[bus][0x201] = length
   return CarInterface.get_params(identity, fp, [], False, False, False)

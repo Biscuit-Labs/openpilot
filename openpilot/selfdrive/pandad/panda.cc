@@ -12,6 +12,7 @@
 #include "common/hardware/hw.h"
 #include "common/swaglog.h"
 #include "common/util.h"
+#include "opendbc/safety/modes/honda_insight_gas_offset.h"
 
 const bool PANDAD_MAXOUT = getenv("PANDAD_MAXOUT") != nullptr;
 
@@ -60,16 +61,15 @@ void Panda::set_alternative_experience(uint16_t alternative_experience) {
   handle->control_write(0xdf, alternative_experience, 0);
 }
 
-std::string Panda::serial_read(int port_number) {
+std::string Panda::serial_read(double deadline_ms) {
   std::string ret;
   char buffer[USBPACKET_MAX_SIZE] = {};
 
   // Firmware exposes one debug ring; bound each drain so CAN work keeps its cadence.
-  (void)port_number;
   constexpr size_t max_debug_bytes = 1024;
   while (ret.size() < max_debug_bytes) {
     const uint16_t length = std::min<size_t>(USBPACKET_MAX_SIZE, max_debug_bytes - ret.size());
-    int bytes_read = handle->control_read(0xb6, 0, 0, (unsigned char *)buffer, length);
+    int bytes_read = handle->read_debug(reinterpret_cast<unsigned char *>(buffer), length, deadline_ms);
     if (bytes_read <= 0 || bytes_read > length) {
       break;
     }
@@ -139,7 +139,21 @@ std::optional<std::string> Panda::get_serial() {
   return err >= 0 ? std::make_optional(serial_buf) : std::nullopt;
 }
 
+Panda::FirmwareMatch Panda::match_firmware(cereal::PandaState::PandaType board, std::string_view file,
+                                          std::string_view image, std::string_view signature) {
+  if (signature.size() != 128 || image.size() <= signature.size() ||
+      image.substr(image.size() - signature.size()) != signature) {
+    return FirmwareMatch::mismatch;
+  }
+  // Only the signed body can advertise this policy. Match the whole versioned string.
+  const auto body = image.substr(0, image.size() - signature.size());
+  constexpr std::string_view marker(HONDA_INSIGHT_GAS_OFFSET_CAPABILITY, sizeof(HONDA_INSIGHT_GAS_OFFSET_CAPABILITY));
+  return board == cereal::PandaState::PandaType::CUATRO && file == "panda_h7.bin.signed" &&
+         body.find(marker) != std::string_view::npos ? FirmwareMatch::insightGasOffset : FirmwareMatch::baseline;
+}
+
 bool Panda::up_to_date() {
+  insight_gas_offset_supported = false;
   const char *filename = nullptr;
   switch (hw_type) {
     case cereal::PandaState::PandaType::DOS:
@@ -163,6 +177,9 @@ bool Panda::up_to_date() {
     const std::string key = "STARPILOT_PANDA_FIRMWARE_" + serial;
     const char *selected = getenv(key.c_str());
     if (!selected) return false;
+    if (hw_type == cereal::PandaState::PandaType::DOS && std::string(selected).rfind("panda_paired", 0) == 0) {
+      filename = "panda_paired.bin.signed";
+    }
     bool allowed = std::string(selected) == filename;
     // Match the wrapper's existing alternate-image hardware eligibility exactly.
     if (hw_type == cereal::PandaState::PandaType::DOS || hw_type == cereal::PandaState::PandaType::TRES ||
@@ -178,8 +195,10 @@ bool Panda::up_to_date() {
   }
   if (auto fw_sig = get_firmware_version()) {
     auto content = util::read_file(std::string("../../../panda/board/obj/") + filename);
-    return content.size() >= fw_sig->size() &&
-      memcmp(content.data() + content.size() - fw_sig->size(), fw_sig->data(), fw_sig->size()) == 0;
+    const std::string_view signature(reinterpret_cast<const char *>(fw_sig->data()), fw_sig->size());
+    const auto match = match_firmware(hw_type, filename, content, signature);
+    insight_gas_offset_supported = match == FirmwareMatch::insightGasOffset;
+    return match != FirmwareMatch::mismatch;
   }
   return false;
 }

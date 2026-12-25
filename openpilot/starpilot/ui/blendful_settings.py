@@ -11,6 +11,7 @@ if TYPE_CHECKING:
 
 
 def row(owner: FeatureSettingsOwner, allowed: bool) -> FeatureRow:
+  """Blendful runs with every picker model, Scarab (the shipped default) included, so the row has no model gate."""
   base = owner._bool_row("Blendful", "Blendful (Alpha)", allowed)
   return replace(base, reason=base.reason if not base.available else
                  ("Adds a gentle nudge toward lane center on top of the model's own steering, stronger when lane " +

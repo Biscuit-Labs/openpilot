@@ -52,8 +52,13 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"VoltOnePedalMode", {PERSISTENT, BOOL, "0"}},
     {"RadarRecoveryAlert", {PERSISTENT, BOOL, "0"}},
     {"HondaBoschARadar", {PERSISTENT, BOOL, "1"}},
+    {"AlphaHondaXcpRadarAssist", {PERSISTENT, BOOL, "1"}},  // Honda Bosch-A XCP radar assist + lead policy; default on, inert until XCP unlock
+    {"AlphaHondaXcpDaemon", {PERSISTENT, BOOL, "0"}},  // Honda Bosch-A XCP Array B radar logger daemon (xcpd)
+    {"HondaXcpLeadPolicy", {PERSISTENT, BOOL, "0"}},  // DEPRECATED 2026-12-18: merged into AlphaHondaXcpRadarAssist; kept so old params files load, nothing reads it
+    {"HondaXcpAnchorOnly", {PERSISTENT, BOOL, "1"}},
     {"HondaCivicCluster", {PERSISTENT, BOOL, "0"}},
     {"HondaGasFactorParams", {PERSISTENT, FLOAT, "1.0"}},
+    {"HondaInsightGasOffsetLearners", {PERSISTENT, JSON}},
     {"HondaWindFactorParams", {PERSISTENT, FLOAT, "1.0"}},
     {"FordHandsFreeCluster", {PERSISTENT, BOOL, "0"}},
     {"disable_BP_lat_UI", {PERSISTENT, BOOL, "0"}},
@@ -244,6 +249,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AutomaticTurnInitiation", {PERSISTENT, BOOL, "0"}},
     {"HighwaySmoothingDefaultApplied", {PERSISTENT, BOOL}},
     {"HighwaySmoothingZeroDefaultApplied", {PERSISTENT, BOOL}},
+    {"DmTestingModeDefaultOffApplied", {PERSISTENT, BOOL}},
     {"HighwaySmoothingLevel", {PERSISTENT, FLOAT, "10.0"}},
     {"GMPedalLongitudinal", {PERSISTENT, BOOL, "0"}},
     {"ApiCache_Device", {PERSISTENT, STRING}},
@@ -282,6 +288,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ExperimentalSpeedNudge", {PERSISTENT, BOOL, "0"}},
     {"ConvergeToSetSpeed", {PERSISTENT, BOOL, "1"}},
     {"SetSpeedAssist", {PERSISTENT, BOOL, "0"}},
+    {"StockFollowMpcWins", {PERSISTENT, BOOL, "0"}},
     {"ExperimentalEngageAtSetSpeed", {PERSISTENT, BOOL, "0"}},
     {"TestingDrivingDefaultsApplied", {PERSISTENT | DONT_LOG, BOOL}},
     {"AggressivePersonalityBoost", {PERSISTENT, FLOAT, "100"}},
@@ -389,11 +396,14 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ShowDebugInfo", {PERSISTENT, BOOL}},
     {"DeveloperSidebar", {PERSISTENT, BOOL, "0"}},
     {"ShowBrakeStatus", {PERSISTENT, BOOL, "0"}},
+    {"BrakeLightVehicles", {PERSISTENT, BYTES}},
+    {"WheelBrakeLights", {PERSISTENT, BOOL, "0"}},
     {"HideDMIcon", {PERSISTENT, BOOL, "0"}},
     {"HidePersonalityAlerts", {PERSISTENT, BOOL, "0"}},
     {"ShowSpeedLimits", {PERSISTENT, BOOL, "1"}},
     {"SLCOnEngage", {PERSISTENT, BOOL, "0"}},
     {"SLCConfirmation", {PERSISTENT, INT, "0"}},
+    {"SLCVisionMinimumMPH", {PERSISTENT, INT, "0"}},
     {"SLCAdvanceHigherSeconds", {PERSISTENT, INT, "0"}},
     {"SLCAdvanceLowerSeconds", {PERSISTENT, INT, "0"}},
     {"SLCOverrideMode", {PERSISTENT, INT, "1"}},
@@ -428,6 +438,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"CurveSpeedController", {PERSISTENT | DONT_LOG, BOOL, "0"}},
     {"CurveSpeedControllerNoLead", {PERSISTENT | DONT_LOG, BOOL, "0"}},
     {"GentleCurveSlowdown", {PERSISTENT | DONT_LOG, BOOL, "1"}},
+    {"CurveComfortFloor", {PERSISTENT, FLOAT, "1.2"}},
     {"ShowCSCStatus", {PERSISTENT | DONT_LOG, BOOL, "0"}},
     {"CurvatureData", {PERSISTENT | DONT_LOG, JSON}},
     {"CurveComfortData", {PERSISTENT | DONT_LOG, JSON}},
@@ -474,9 +485,11 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // Honda angle mode (opendbc/car/honda/meps/angle_mode.py, modified_eps.py)
     {"HondaEpsAngleRateLimit", {PERSISTENT, INT, "170"}},  // deg/s ceiling on desired wheel-angle slew (EPS slew ~170); 0 disables
     {"HondaMepsAngleMode", {PERSISTENT, BOOL, "1"}},  // modified-EPS angle mode (EPS build 0x15): steer by angle; read at car start. Was HondaClarityAngleMode (migrated once, honda_eps_settings)
+    {"HondaAccordForceAngleMode", {PERSISTENT, BOOL, "0"}},  // 2018-22 Accord, EPS firmware unread (no comma power): assume the ATM Apollo angle image; temporary test aid
     {"HondaAccordT2FAngleEps", {PERSISTENT, BOOL, "0"}},  // 9th-gen Accord: the T2F EPS runs the angle image (39990+T2F+L310); declared, the EPS has no CAN diagnostics
     {"HondaAngleLookaheadMs", {PERSISTENT, INT, "0"}},  // Steering Prediction Time (nrdr 25f309ef): Honda angle mode, absolute lateral horizon 5-400 ms step 5 for a timed action head; 0 = previous timing; read at modeld start (offroad). Was NrdrClarityAngleLookaheadMs (migrated once, honda_eps_settings)
     {"DisableSeatbeltCheck", {PERSISTENT, BOOL, "0"}},  // Night Star: card clears seatbeltUnlatched
+    {"HondaEpsOverrideFollow", {PERSISTENT, BOOL, "1"}},  // angle mode: the steering target follows the wheel while the driver presses, capped hand-back after the release
     {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},  // mph; angle mode sends no steering below this
     // B-CAN turn signals in the car controller (opendbc/car/honda/bcan_blinker.py)
     {"HondaBcanTurnSignals", {PERSISTENT, BOOL, "0"}},
@@ -484,8 +497,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaClearDashFaults", {PERSISTENT, BOOL, "0"}},
     // Reveals the hidden Testing Mode row in the device Developer settings (five quick taps on the software version)
     {"DeveloperOptionsUnlocked", {PERSISTENT, BOOL, "0"}},
-    // Testing Mode: driver monitoring uses the 24-hour timing, on by default (selfdrive/monitoring/policy.py)
-    {"DmSilentMode", {PERSISTENT, BOOL, "1"}},
+    // Testing Mode: driver monitoring uses the 24-hour timing; off by default (stock timing) (selfdrive/monitoring/policy.py)
+    {"DmSilentMode", {PERSISTENT, BOOL, "0"}},
     // Angle-loop Accord: the EPS firmware rack map in place of the measured one (opendbc/car/honda/steer_ratio.py)
     {"HondaAngleUndersteerCorrection", {PERSISTENT, BOOL, "0"}},
     // Launch tune for the Bosch-A Accord gas request (opendbc/car/honda/bosch_longitudinal.py)
@@ -501,4 +514,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // Honda steering auto-learner (opendbc/car/honda/lateral_model.py, by mvl-boston); torque-tune Hondas only, read at car start
     {"HondaSteerLearner", {PERSISTENT, BOOL, "1"}},
     {"HondaSteerLearnerState", {PERSISTENT | DONT_LOG, JSON}},
+    // Honda steer-threshold learner (opendbc/car/honda/steer_threshold_learner.py, ported from mvl-boston/opendbc c950f161); off by default, read at car start
+    {"HondaSteerThresholdLearner", {PERSISTENT, BOOL, "0"}},
+    {"HondaSteerThresholdFactorParams", {PERSISTENT, FLOAT, "1.0"}},
 };

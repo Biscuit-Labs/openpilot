@@ -11,6 +11,7 @@ import numpy as np
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.starpilot.models.catalog import BUNDLED_CURRENT
 
 LANE_WIDTH_DEFAULT = 3.6  # m
 LANE_WIDTH_CLIP = (2.8, 4.5)  # m
@@ -41,6 +42,32 @@ def read_min_speed(params) -> float:
   except Exception:
     return MIN_SPEED
   return MIN_SPEED if raw is None else clamp_min_speed(raw.decode() if isinstance(raw, bytes) else raw)
+
+
+def custom_model_driving(model, jetlink_model, defaults) -> bool:
+  """True when a non-default model is driving: a picker model with a model_id outside `defaults`, or the Jetson
+  big model while Jetlink has handed over (big_model_state == 'running')."""
+  try:
+    if jetlink_model is not None and model is jetlink_model and getattr(model, "big_model_state", None) == "running":
+      return True
+    model_id = getattr(model, "model_id", None)
+    return isinstance(model_id, str) and model_id not in defaults
+  except Exception:
+    return False
+
+
+# Models Blendful leaves alone. Only the bundled big (chestnut) ModelState: its outputs are not checked against what
+# Blendful reads. Every catalog small model, Scarab (ch3, the shipped default) included, must carry lane_lines,
+# lane_lines_prob and plan to load at all (runner.REQUIRED_OUTPUTS), and Scarab's output slices are the same as the
+# custom v16 models'. The default used to be excluded too; that was an allow-list keyed on the default's id, not a
+# missing input.
+BLENDFUL_EXCLUDED_MODELS = (BUNDLED_CURRENT,)
+
+
+def blendful_model_driving(model, jetlink_model) -> bool:
+  """True when a model Blendful steers with is driving: any picker model with a model_id, Scarab included, or the
+  Jetson big model while Jetlink has handed over."""
+  return custom_model_driving(model, jetlink_model, BLENDFUL_EXCLUDED_MODELS)
 
 
 class Blendful:

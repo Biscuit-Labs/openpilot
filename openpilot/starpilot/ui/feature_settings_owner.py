@@ -34,9 +34,11 @@ from openpilot.starpilot.longitudinal.encouragement import BOOST_DEFAULT_PERCENT
 from openpilot.starpilot.longitudinal.downhill_coast import KEY as DOWNHILL_KEY, SURPLUS_KEY
 from openpilot.selfdrive.car.cruise import LOW_SPEED_CRUISE_ON_SET
 from openpilot.starpilot.longitudinal.set_speed_assist.controller import PARAM as SET_SPEED_ASSIST_KEY
+from openpilot.starpilot.longitudinal.follow_gate import PARAM as FOLLOW_MPC_WINS_KEY
 from openpilot.selfdrive.car.cruise import (ENGAGE_AT_SET_SPEED_KEY, ENGAGE_SPEED_DEFAULT_MPH, ENGAGE_SPEED_KEY, ENGAGE_SPEED_MAX_MPH,
                                             ENGAGE_SPEED_MIN_MPH)
 from openpilot.starpilot.longitudinal.planner_selection import KEY as PLANNER_SELECTION_KEY, save_selection
+from openpilot.starpilot.longitudinal.sp_planner_only import SP_ONLY_KEYS, sp_planner_notes, starpilot_planner_selected
 
 from openpilot.starpilot.longitudinal.profile_document import (
   ACCELERATION_SPEEDS_MPH, CURVE_BOUNDS,
@@ -59,10 +61,13 @@ from openpilot.starpilot.speed_limits.offset_document import MPH_TO_MPS
 from openpilot.starpilot.speed_limits.runtime_settings import (
   ADVANCE_BYTES, ADVANCE_KEYS, CONFIRMATION_CHOICES,
   PEDAL_OVERRIDE_BYTES, PEDAL_OVERRIDE_CHOICES, PEDAL_OVERRIDE_KEY, SOURCE_PRIORITY_KEYS, WHEEL_OVERRIDE_KEY, PedalOverride,
+  VISION_MINIMUM_KEY, VISION_MINIMUM_MPH,
 )
 from opendbc.car.honda.cluster_profile import CLUSTER_KEY, cluster_supported
 from openpilot.starpilot.aol.vehicle import policy_for as aol_policy_for
 from openpilot.starpilot.car.hyundai import software_cruise_settings as hyundai_software_cruise, stock_slc_settings
+from openpilot.starpilot.car.honda.icbm_planner import icbm_planner_active
+from openpilot.starpilot.ui.icbm_notes import icbm_note
 from openpilot.starpilot.car.subaru import software_cruise_settings as subaru_software_cruise
 from openpilot.starpilot.car.volkswagen.preferences import MUTE_CLUSTER_TAKEOVER, cluster_takeover_mute_supported
 from openpilot.starpilot.feature_capabilities import longitudinal_supported as feature_longitudinal_supported
@@ -70,7 +75,7 @@ from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, LEGACY_KEY
 from openpilot.starpilot.ui.torque_feature import TorqueFeature
 from openpilot.starpilot.ui.controller_feature import ControllerFeature, SETUP_ACTION
 from openpilot.starpilot.ui.slc_offset_feature import SlcOffsetOwner
-from openpilot.starpilot.ui.slc_policy_feature import SLC_ADVANCE_CHOICES, policy_rows
+from openpilot.starpilot.ui.slc_policy_feature import SLC_ADVANCE_CHOICES, VISION_MINIMUM_CHOICES, policy_rows, vision_minimum_row
 from openpilot.starpilot.longitudinal.profile_preferences import read_document_value, read_profile_health
 from openpilot.starpilot.ui.long_profile_feature import (
   LongProfileFeature,
@@ -98,6 +103,9 @@ from openpilot.starpilot.ui.preap_radar_feature import PreAPRadarFeature, KEYS a
 from openpilot.starpilot.ui.gm_tune_feature import GmTuneFeature, GmTruckFeature, GmEvPresetFeature
 from openpilot.starpilot.car.gm.tune_preferences import KEY as GM_TUNE_KEY
 from openpilot.starpilot.car.gm.radar_recovery import KEY as RADAR_RECOVERY_KEY
+from openpilot.starpilot.car.honda.xcp_radar_assist import ANCHOR_ONLY_KEY as XCP_ANCHOR_ONLY_KEY, KEY as XCP_RADAR_ASSIST_KEY
+from openpilot.starpilot.car.honda.xcp_auto_setup import KEY as XCP_AUTO_SETUP_KEY, LOCK_KEY as XCP_AUTO_LOCK_KEY
+from openpilot.starpilot.ui.honda_xcp_radar_feature import HondaXcpRadarFeature
 from openpilot.starpilot.ui.volt_radar_feature import VoltRadarFeature
 from openpilot.starpilot.ui.panda_wake_feature import PandaWakeFeature
 from openpilot.starpilot.panda_wake import KEYS as PANDA_WAKE_KEYS
@@ -112,8 +120,17 @@ from openpilot.starpilot.curve_speed.actions import ACTION_KEYS as CURVE_ACTION_
 from openpilot.starpilot.controllers.toyota_cruise import capability as toyota_cruise_capability
 
 
+# The large menu links the manual tune page from its hub. Nothing on the device linked it before; Galaxy lists it itself.
+def large_hub(state: FeatureSettingsState) -> FeatureSettingsState:
+  if state.page != FeaturePage.HUB:
+    return state
+  return replace(state, rows=state.rows + (
+    FeatureRow("", "Manual Steering Tune", "Manual torque overrides; pauses Auto Learn", page=FeaturePage.TUNING, available=True),))
+
+
 EXCLUSIVE_PREFERENCES = {NUDGE_KEY: SET_SPEED_ASSIST_KEY, SET_SPEED_ASSIST_KEY: NUDGE_KEY}
 GLOBAL_BOOL_PREFERENCES = frozenset((LEAD_APPROACH_KEY, LEAD_TAKEOFF_KEY, NUDGE_KEY, LOW_SPEED_CRUISE_ON_SET, SET_SPEED_ASSIST_KEY, ENGAGE_AT_SET_SPEED_KEY,
+                                     FOLLOW_MPC_WINS_KEY,
                                      "DisengageOnAccelerator", AGGRESSIVE_COOLING_KEY))
 
 
@@ -138,7 +155,7 @@ LANE_LIVE_KEYS = frozenset(("LaneCentering", "LaneCenteringPauseOnSignal", "Lane
                             "LaneCenteringE2EAuthority", "LaneCenteringStrength", "Blendful",
                             "BlendfulMinSpeed"))
 CURVE_KEYS = frozenset((CURVE_MASTER_KEY, CURVE_NO_LEAD_KEY))
-CURVE_PAGE_KEYS = CURVE_KEYS | {"ShowCSCStatus", GENTLE_KEY}
+CURVE_PAGE_KEYS = CURVE_KEYS | {"ShowCSCStatus", GENTLE_KEY, "CurveComfortFloor"}
 
 
 class FeatureSettingsOwner:
@@ -149,11 +166,13 @@ class FeatureSettingsOwner:
                configuration_longitudinal: Callable[[], bool] = lambda: False,
                configuration_vehicle: Callable[[], bool] = lambda: False,
                galaxy: Callable[[], bool] = lambda: False,
+               on_device: bool = False,
                maps_available: Callable[[], bool] | None = None,
                learning_messages: Callable[[], object | None] = lambda: None):
     self.params = params
     self.learning_messages = learning_messages
     self._galaxy = galaxy
+    self.on_device = on_device  # the comma's own settings screen (False in Galaxy, also while it edits a saved vehicle)
     self._snapshot_reads: ContextVar[dict[tuple[str, int], tuple[bytes | None, bool]] | None] = ContextVar(
       "feature_snapshot_reads", default=None)
     self.authority = authority
@@ -188,6 +207,7 @@ class FeatureSettingsOwner:
     self.gm_truck = GmTruckFeature(self)
     self.gm_ev_preset = GmEvPresetFeature(self)
     self.volt_radar = VoltRadarFeature(self, galaxy=galaxy)
+    self.honda_xcp_radar = HondaXcpRadarFeature(self, galaxy=galaxy)
     self.panda_wake = PandaWakeFeature(self, galaxy=galaxy)
     self.traffic_profiles = TrafficFeature(self)
     self.lane_changes = LaneChangeFeature(
@@ -253,7 +273,7 @@ class FeatureSettingsOwner:
       ('Off', 'On') if valid else (), default_value='Off', capability=capability, vehicle_fingerprint=self.vehicle_fingerprint(),
       available=valid and parked and self.authority('parked_preferences') and self.authority('preferences'),
       reason='Let StarPilot control acceleration and braking instead of factory ACC. ' +
-             'Takes effect next drive. May disable factory Automatic Emergency Braking.', level=SettingLevel.ADVANCED),)
+             'Takes effect next drive. May disable factory Automatic Emergency Braking.', level=SettingLevel.SIMPLE),)
 
   def _apply_alpha_long(self, request):
     from openpilot.starpilot.saved_document import commit_exact
@@ -448,7 +468,7 @@ class FeatureSettingsOwner:
     def authorized():
       return (bool(request.vehicle_fingerprint) and request.vehicle_fingerprint == self.vehicle_fingerprint() and
               request.capability is not None and request.capability == self._honda_cluster_capability() and
-              self.authority("vehicle") and self.authority("parked_preferences"))
+              self.authority("parked_preferences"))
 
     return commit_exact(self.params, key=CLUSTER_KEY, max_bytes=8, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".honda-cluster-").verified
@@ -762,7 +782,9 @@ class FeatureSettingsOwner:
     if toyota_cruise_capability(cp) is not None:
       return None
     try:
-      if (cp is None or not cp.carFingerprint or not self.longitudinal_available() or
+      # ICBM: card's VCruiseHelper steps the max speed by these intervals and ICBM walks the dash to it (cruise.py adjust_v_cruise).
+      if (cp is None or not cp.carFingerprint or
+          not (self.longitudinal_available() or icbm_planner_active(cp, self.params)) or
           cp.notCar or cp.passive or cp.dashcamOnly):
         return None
       return (str(cp.carFingerprint), self.longitudinal_available(), bool(cp.pcmCruise and not self.configuration_longitudinal()),
@@ -871,7 +893,7 @@ class FeatureSettingsOwner:
     if key == "HighwaySmoothingLevel":
       from openpilot.selfdrive.controls.lib.highway_correction_gain import default_strength, setting_for_strength
       return str(setting_for_strength(default_strength(self.vehicle_params())))
-    if key in ("KonaRadarTesting", "SLCCruiseAdjustments"):
+    if key in (CLUSTER_KEY, "KonaRadarTesting", "SLCCruiseAdjustments"):
       return "0"
     if key == "AlwaysOnLateral":
       from openpilot.starpilot.aol.defaults import default_enabled
@@ -886,6 +908,8 @@ class FeatureSettingsOwner:
       return "0"
     if key in SLC_OFFSET_KEYS or key in ("ForceStopDistanceOffset", *ADVANCE_KEYS):
       return "0"
+    if key == "CurveComfortFloor":
+      return "1.2"
     value = self.params.get_default_value(key)
     return str(value) if value is not None else ""
 
@@ -1139,7 +1163,6 @@ class FeatureSettingsOwner:
               FeatureRow("", "Curve Speed Controller", "Adjust how speed is reduced for curves ahead", page=FeaturePage.CURVE, available=True),
               FeatureRow("", "Speed Limit Controller", "Choose speed-limit sources, offsets, and confirmation behavior", page=FeaturePage.SLC, available=True),
               FeatureRow("", "Long Planner", "Tune acceleration, braking, and following distances", page=FeaturePage.PROFILES, available=True),
-              FeatureRow("", "Driving Modes", "Choose Automatic, Chill or End to End", page=FeaturePage.CONDITIONAL, available=True),
               FeatureRow("", "Developer Parameters", "Advanced acceleration and braking parameters",
                          page=FeaturePage.DEVELOPER_LONGITUDINAL, available=True),
               FeatureRow("", "Wheel Controls", "Assign steering-wheel buttons and cruise behavior", page=FeaturePage.WHEEL, available=True),
@@ -1154,6 +1177,7 @@ class FeatureSettingsOwner:
           self._toyota_dash_gap_capability() is not None or
           self._toyota_sng_capability() is not None or self._jeep_hold_capability() is not None or
           self._pacifica_eco_capability() is not None or
+          self._honda_cluster_capability() is not None or
           self._mqb_cluster_takeover_capability() is not None or self._pedal_setup_capability() is not None or
           self.subaru_smoothing.capability() is not None or
           self._subaru_avh_capability() is not None or self._subaru_startup_capability() is not None or self._subaru_sng_capability() is not None or
@@ -1163,6 +1187,7 @@ class FeatureSettingsOwner:
           self._gm_stop_capability("GMAutoHold") is not None or self.tesla_screen.capability() is not None or self.tesla_coop.capability() is not None or
           self.gm_tune.capability() is not None or self.gm_truck.capability() is not None or
           self.gm_ev_preset.capability() is not None or self.volt_radar.capability() is not None or
+          self.honda_xcp_radar.capability() is not None or
           self.panda_wake.capability() is not None or FordRearFogFeature(self).capability() is not None or
           self._honda_bcan_turn_signals_capability() is not None or
           self._honda_clear_dash_faults_capability() is not None or
@@ -1181,15 +1206,12 @@ class FeatureSettingsOwner:
     elif page == FeaturePage.VEHICLE:
       title = "Vehicle Settings"
       rows = vehicle_rows(self, parked=parked, configurable=configurable, system_long=system_long)
-    elif page in (FeaturePage.CONDITIONAL, FeaturePage.CONDITIONAL_CEM):
-      title = "Driving Modes" if page == FeaturePage.CONDITIONAL else \
-              "Automatic Conditions"
-      rows.extend(self.conditional.rows(page, parked))
     elif page == FeaturePage.CURVE:
       title = "Curve Speed Controller"
-      allowed = configurable and system_long and self.authority("long")
       vehicle_cp = self.vehicle_params()
-      curve_supported = feature_longitudinal_supported(vehicle_cp)
+      icbm_curve = vehicle_cp is not None and icbm_planner_active(vehicle_cp, self.params)
+      allowed = configurable and (system_long or icbm_curve) and self.authority("curve")
+      curve_supported = feature_longitudinal_supported(vehicle_cp) or icbm_curve
       learning = learning_snapshot(self.params)
       document_raw = self._raw(CURVE_DOCUMENT_KEY)
       dependencies = ((CURVE_DOCUMENT_KEY, document_raw),)
@@ -1210,6 +1232,9 @@ class FeatureSettingsOwner:
                                  "Unavailable with the current vehicle or feature settings"))
       rows.append(self._bool_row(GENTLE_KEY, "Gentle Curve Slowdown", allowed,
                                  reason="Gently slows for curves in End to End when Curve Speed Controller has no speed target"))
+      floor_row = self._number_row("CurveComfortFloor", "Curve Minimum Cornering Force", allowed)
+      rows.append(replace(floor_row, reason=floor_row.reason or
+                          "Lowest sideways acceleration the curve controller plans for, in m/s². Higher = faster through curves. 1.2 is the default."))
       rows.append(self._bool_row("ShowCSCStatus", "Show Curve status", allowed,
                                  reason="Display preference only; it does not enable control"))
       rows.append(FeatureRow("", "Saved learning", "Valid" if learning.valid else "Unavailable",
@@ -1340,7 +1365,8 @@ class FeatureSettingsOwner:
       cp = self.vehicle_params()
       button_cruise = hyundai_software_cruise.slc_configurable(cp, self.params)
       slc_available = system_long if cp is None else (self.longitudinal_available() or button_cruise or
-                                                       stock_slc_settings.slc_configurable(cp, self.params))
+                                                       stock_slc_settings.slc_configurable(cp, self.params) or
+                                                       icbm_planner_active(cp, self.params))
       system_long = slc_available and self.authority("slc")
       allowed = configurable and system_long
       offsets_ready, offset_rows = self.slc_offsets.rows(allowed, repair_allowed=parked and allowed)
@@ -1360,7 +1386,7 @@ class FeatureSettingsOwner:
       control_row = self._bool_row("SpeedLimitController", "Speed Limit Controller",
                                    allowed and (offsets_ready or control == "1"), reason=control_reason)
       rows.append(replace(control_row, reason=control_reason) if control_row.choices else control_row)
-      if cp is not None and (not cp.pcmCruise or button_cruise):
+      if cp is not None and (not cp.pcmCruise or button_cruise or icbm_planner_active(cp, self.params)):
         rows.append(self._bool_row("SLCOnEngage", "Match Speed Limit on Engage", allowed and control == "1",
                                    reason="Start SET at the speed limit plus offset on a new Redneck Cruise SET"
                                    if button_cruise else "Start SET at the SLC limit plus offset. RES restores your previous SET"))
@@ -1390,6 +1416,7 @@ class FeatureSettingsOwner:
           (source, *choices) if valid and source not in choices else choices,
           available=source_allowed and valid and readable and (len(choices) > 1 or source != "Dashboard"),
           reason=reason, capability=source_capability))
+      rows.append(vision_minimum_row(self._value, allowed=allowed))
       rows.extend(offset_rows)
       title = "Speed Limit Controller"
     elif page == FeaturePage.LANE:
@@ -1417,19 +1444,21 @@ class FeatureSettingsOwner:
     elif page == FeaturePage.LANE_CHANGE:
       title = "Lane Changes"
       rows.extend(self.lane_changes.rows(parked))
-      rows.extend(self.conditional.rows(page, parked))
     elif page == FeaturePage.PROFILES:
       title = "Long Planner"
       rows.append(self._bool_row(PLANNER_SELECTION_KEY, "Use StarPilot Longitudinal Planner", self.authority("preferences"),
                                  reason="Off uses the upstream planner. Supported longitudinal control stays active. Changes apply on the next drive.",
                                  level=SettingLevel.ADVANCED))
       allowed = configurable and system_long
+      # Saved profile documents and their editor still need an op-long vehicle; ICBM only opens the planner-side keys.
+      doc_allowed = allowed and self.authority("long")
       force_enabled, _, _ = self._value("ForceStops")
       rows.append(self._bool_row(
         "ForceStops", "Enhanced Stops", allowed or (force_enabled == "1" and self.authority("preferences")),
         reason=("Improves stopping behavior at traffic lights and enables automatic stopping at detected stop signs. Press the accelerator to continue."
                 if system_long else "Inactive with factory cruise. Enhanced Stops requires StarPilot longitudinal control.")))
       offset_row = self._number_row("ForceStopDistanceOffset", "Stop Distance Adjustment", allowed and force_enabled == "1")
+      rows.extend(self.conditional.rows(page, parked))
       rows.append(replace(offset_row, default_reset_available=allowed and parked and offset_row.step > 0,
                           reason="Positive values stop farther forward; negative values stop earlier"))
       approach_row = self._bool_row(LEAD_APPROACH_KEY, "Approaching lead buffer",
@@ -1442,9 +1471,11 @@ class FeatureSettingsOwner:
       rows.append(self._bool_row(NUDGE_KEY, "Add Extra Boost", self.authority("preferences"),
                                 reason="Turning this on turns off Set Speed Assist; the two never run together."))
       rows.append(self._bool_row(SET_SPEED_ASSIST_KEY, "Set Speed Assist", self.authority("preferences"),
-                                reason="In Experimental mode, pulls toward your set speed and following distance when the driving " +
-                                       "model holds back. The model still makes every slowdown. Turns off Accel Boost while on. " +
-                                       "Turning this on turns off Add Extra Boost; the two never run together."))
+                                reason="Drive toward your set speed and following distance whenever the driving model holds back. " +
+                                       "The model still makes every slowdown."))
+      rows.append(self._bool_row(FOLLOW_MPC_WINS_KEY, "Follow Distance From Planner", self.authority("preferences"),
+                                reason="On the stock planner, while steadily following a radar-confirmed lead, use the planner's follow " +
+                                       "distance for your personality instead of letting the driving model hang back. Off: stock behavior."))
       engage_at_set_speed = self._bool_row(ENGAGE_AT_SET_SPEED_KEY, "Engage at set speed in Experimental", self.authority("preferences"),
                                            reason="With the upstream planner in Experimental mode, engaging sets the engage speed " +
                                                   "below (30-66 mph) or the current speed if faster. Off keeps the current speed. " +
@@ -1452,7 +1483,7 @@ class FeatureSettingsOwner:
       rows.append(engage_at_set_speed)
       if engage_at_set_speed.value == "On":
         rows.append(self._engage_speed_row(self.authority("preferences")))
-      downhill_allowed = allowed and self.authority("long") and self._value(PLANNER_SELECTION_KEY)[0] == "1"
+      downhill_allowed = allowed and self.authority("long_plan") and self._value(PLANNER_SELECTION_KEY)[0] == "1"
       downhill = self._bool_row(DOWNHILL_KEY, "Coast Downhills", downhill_allowed,
                                 "Lets gravity carry the car above set speed without targeting a higher speed. Changes apply while driving.")
       rows.append(downhill)
@@ -1463,6 +1494,7 @@ class FeatureSettingsOwner:
                                        "Factory cruise still uses the car’s minimum speed."))
       if self._galaxy():
         rows.append(self._bool_row("DisengageOnAccelerator", "Disengage on Accelerator Pedal", self.authority("preferences")))
+        rows.extend(self.honda_xcp_radar.toggle_rows())
       document, raw, valid = self._document()
       for category, field, label, choices in (
         ('acceleration', 'selectedAccelerationProfile', 'Selected Acceleration Profile',
@@ -1474,7 +1506,7 @@ class FeatureSettingsOwner:
         rows.append(FeatureRow('profile:global_' + category, label,
                                preset_label(selected) if valid else 'Invalid document', raw,
                                tuple(preset_label(choice) for choice in choices) if valid else (),
-                               available=allowed and valid,
+                               available=doc_allowed and valid,
                                reason=(CATEGORY_HELP[category] if category == 'braking' else
                                        'Personalities set to Use global preset follow this choice; explicit overrides stay unchanged.'),
                                default_value=preset_label('dom_default' if category == 'acceleration' else DEFAULT_DECELERATION_PROFILE)))
@@ -1484,14 +1516,14 @@ class FeatureSettingsOwner:
       gap = document.get("extraStoppedGapM", 0.0) if document is not None else 0.0
       rows.append(FeatureRow("profile:stopped_gap", "Extra stopped-lead distance", str(round(gap * scale, 3)), raw,
                              step=0.1 if unit_value == "1" else 0.5, minimum=0., maximum=round(MAX_EXTRA_STOPPED_GAP_M * scale, 3),
-                             unit="m" if unit_value == "1" else "ft", available=allowed and valid and unit_valid,
+                             unit="m" if unit_value == "1" else "ft", available=doc_allowed and valid and unit_valid,
                              dependencies=(("IsMetric", unit_raw),), display_unit="m" if unit_value == "1" else "ft",
                              default_value="0", reason="Adds space behind slow or stopped leads with the StarPilot planner; zero keeps the normal gap.",
                              level=SettingLevel.ADVANCED))
       health = read_profile_health(self.params)
       master = health.values["CustomPersonalities"]
       master_row = self._bool_row("CustomPersonalities", "Custom Following and Jerk",
-                                  allowed and (health.dependencies_valid or master.value is True), level=SettingLevel.ADVANCED)
+                                  doc_allowed and (health.dependencies_valid or master.value is True), level=SettingLevel.ADVANCED)
       reason = ("Invalid saved profile settings; restore defaults below" if not health.dependencies_valid else
                 "Enables saved following and jerk settings, plus preserved legacy curves. New acceleration/deceleration selections apply independently.")
       rows.append(replace(master_row, related_source=raw, dependencies=self.long_profiles.dependencies(health),
@@ -1500,19 +1532,19 @@ class FeatureSettingsOwner:
       if not master.valid:
         rows.append(FeatureRow("long_repair:CustomPersonalities", "Restore saved profiles switch to Off",
                                "Invalid saved switch", master.raw,
-                               available=parked and allowed and master.readable and self.long_profiles.capability() is not None,
+                               available=parked and doc_allowed and master.readable and self.long_profiles.capability() is not None,
                                capability=self.long_profiles.capability(), dependencies=self.long_profiles.dependencies(health), level=SettingLevel.ADVANCED))
       if not valid:
         rows.append(FeatureRow("reset_profiles", "Invalid profile document", "", raw,
-                               available=parked and allowed and health.values[PERSONALITY_PROFILES_PARAM].readable,
+                               available=parked and doc_allowed and health.values[PERSONALITY_PROFILES_PARAM].readable,
                                reason="Resets saved curves and presets" if health.values[PERSONALITY_PROFILES_PARAM].readable else
                                       "Saved document unreadable or too large", level=SettingLevel.ADVANCED))
     elif page == FeaturePage.TRAFFIC:
       level = SettingLevel.ADVANCED
       title = "Traffic Profile"
       rows.append(self._number_row(BOOST_KEYS["traffic"], "End to End Boost Strength",
-                                   configurable and system_long and self._value(PLANNER_SELECTION_KEY)[0] == "1",
-                                   level=SettingLevel.ADVANCED))
+                                   configurable and system_long and self.authority("long") and
+                                   self._value(PLANNER_SELECTION_KEY)[0] == "1", level=SettingLevel.ADVANCED))
       rows.extend(self.traffic_profiles.rows(configurable, system_long, repair_allowed=parked))
       for category in PRESETS:
         rows.append(FeatureRow("", category.title(), ""))
@@ -1542,7 +1574,8 @@ class FeatureSettingsOwner:
                     if health.values[key].readable else
                     FeatureRow(key, label, "Invalid saved value", health.values[key].raw,
                                reason="Saved source unreadable or too large"))
-      rows.extend(self.long_profiles.rows(page, health, allowed, repair_allowed=parked and allowed))
+      rows.extend(self.long_profiles.rows(page, health, allowed and self.authority("long"),
+                                           repair_allowed=parked and allowed and self.authority("long")))
       for category in PRESETS:
         rows.append(FeatureRow("", category.title(), ""))
         rows.extend(self.snapshot(f"{page}/{category}", parked=parked, system_long=system_long, lateral_context=lateral_context, metric=False,
@@ -1560,8 +1593,8 @@ class FeatureSettingsOwner:
         capability = (self.traffic_profiles.capability() if name == "traffic" else
                       self.long_profiles.curve_capability() if seed_from_named_acceleration else None)
         traffic_dependencies, traffic_readable = self.traffic_profiles._sources() if name == "traffic" else ((), True)
-        allowed = configurable and system_long and valid and (name != "traffic" or
-                                                      capability is not None and self.authority("long") and traffic_readable)
+        allowed = configurable and system_long and self.authority("long") and valid and (
+          name != "traffic" or capability is not None and traffic_readable)
         config = (document["profiles"][name][category] if document is not None else
                   default_personality_profiles(False, False)[name][category])
         choices = (tuple(choice for choice in PRESETS[category] if choice != "custom")
@@ -1600,6 +1633,9 @@ class FeatureSettingsOwner:
                                           "Braking magnitude; higher values allow stronger braking",
                                    capability=capability, dependencies=traffic_dependencies,
                                    default_value=str(round(max(low, min(high, default_curve[index])), 4))))
+    icbm_cp = self.vehicle_params()
+    if icbm_cp is not None and icbm_planner_active(icbm_cp, self.params):
+      rows = [replace(row, reason=(row.reason + " " + icbm_note(row.key)).strip()) if icbm_note(row.key) else row for row in rows]
     fingerprint = self.vehicle_fingerprint()
     # The engage speed is a global preference like the toggles; _apply_engage_speed rejects a vehicle binding.
     rows = [replace(row, vehicle_fingerprint=None if row.key in GLOBAL_BOOL_PREFERENCES or row.key == ENGAGE_SPEED_KEY or
@@ -1607,6 +1643,11 @@ class FeatureSettingsOwner:
                     row.key.startswith('conditional:') and not row.key.startswith(BUTTON_PREFIX) else fingerprint)
             for row in rows]
     subtitle = (
+        "Turn on the car and wait for vehicle identification."
+        if not fingerprint and page.partition("/")[0] in (
+          FeaturePage.WHEEL, FeaturePage.AOL, FeaturePage.TORQUE, FeaturePage.LANE, FeaturePage.LANE_CHANGE,
+          FeaturePage.PROFILES, FeaturePage.PERSONALITIES, FeaturePage.CURVE, FeaturePage.SLC, *DOCUMENT_PROFILE_NAMES,
+        ) and page != FeaturePage.DEVELOPER_LATERAL else
         "Parked changes apply after the next drive starts. These are explicit manual overrides, separate from Auto Learn."
         if page == FeaturePage.TUNING else
         "Configure features supported by this vehicle. Restart requirements are shown with each setting."
@@ -1620,6 +1661,7 @@ class FeatureSettingsOwner:
         if page == FeaturePage.LANE_CHANGE else
         "Adjust these preferences for your vehicle."
     )
+    rows = sp_planner_notes(rows, lambda: starpilot_planner_selected(self.params))
     return FeatureSettingsState(page, title, subtitle, tuple(self._with_default(row) for row in rows), parked, level=level)
 
   def apply(self, request: FeatureSettingsRequest, *, reset_default: bool = False) -> bool:
@@ -1635,6 +1677,8 @@ class FeatureSettingsOwner:
 
   def _apply(self, request: FeatureSettingsRequest, *, reset_default: bool = False) -> bool:
     key = request.key
+    if key in SP_ONLY_KEYS and not starpilot_planner_selected(self.params):
+      return False
     if key in ("LaneCentering", "Blendful"):
       return blendful_settings.apply_toggle(self, request)
     if key == "AlwaysOnLateral" and request.value == "On":
@@ -1700,6 +1744,12 @@ class FeatureSettingsOwner:
       return self.panda_wake.apply(request)
     if key == RADAR_RECOVERY_KEY:
       return self.volt_radar.apply(request)
+    if key in (XCP_RADAR_ASSIST_KEY, XCP_ANCHOR_ONLY_KEY):
+      return self.honda_xcp_radar.apply(request)
+    if key == XCP_AUTO_SETUP_KEY:
+      return self.honda_xcp_radar.apply_setup(request)
+    if key == XCP_AUTO_LOCK_KEY:
+      return self.honda_xcp_radar.apply_lock(request)
     if key == "EVTuning":
       return self.gm_ev_preset.apply(request)
     if key == "TruckTuning":
@@ -1781,7 +1831,7 @@ class FeatureSettingsOwner:
         return False
       def authorized() -> bool:
         return (self.vehicle_fingerprint() == request.vehicle_fingerprint and
-                self.authority("long") and self.authority("parked_preferences"))
+                self.authority("curve") and self.authority("parked_preferences"))
       if not authorized():
         return False
       learning = learning_snapshot(self.params)
@@ -1815,7 +1865,7 @@ class FeatureSettingsOwner:
     elif key == "ForceAutoTuneOff":
       source_key, group = key, "torque"
     elif key in CURVE_PAGE_KEYS:
-      source_key, group = key, "long"
+      source_key, group = key, "curve"
     elif key in AOL_BUTTONS:
       source_key, group = key, "aol_wheel"
     elif key in ("AlwaysOnLateral", "NostalgiaMode", AOL_THRESHOLD):
@@ -1823,7 +1873,7 @@ class FeatureSettingsOwner:
     elif key.startswith(LONG_PREFIX):
       source_key = PERSONALITY_PROFILES_PARAM
       group = "long"
-    elif key in BOOL_DEFAULTS or key in FLOAT_SPECS or key in (*SOURCE_PRIORITY_KEYS, *ADVANCE_KEYS, 'SLCConfirmation', PEDAL_OVERRIDE_KEY):
+    elif key in BOOL_DEFAULTS or key in FLOAT_SPECS or key in (*SOURCE_PRIORITY_KEYS, *ADVANCE_KEYS, 'SLCConfirmation', PEDAL_OVERRIDE_KEY, VISION_MINIMUM_KEY):
       source_key = key
       long_key = (key in ("CustomPersonalities", "ForceStops", "ForceStopDistanceOffset", DOWNHILL_KEY, SURPLUS_KEY, *DRIVE_MODE_KEYS) or
                   "Personality" in key or key.endswith(("Follow", "FollowHigh")) or "Jerk" in key)
@@ -1832,7 +1882,8 @@ class FeatureSettingsOwner:
       elif key in LANE_LIVE_KEYS and not self.authority("lane"):
         group = "lane_live"
       else:
-        group = "lane" if key.startswith(("LaneCenter", "Blendful")) else "long" if long_key else "slc"
+        group = ("lane" if key.startswith(("LaneCenter", "Blendful")) else "long" if key == "CustomPersonalities" else
+                 "long_plan" if long_key else "slc")
     else:
       return False
     try:
@@ -1967,6 +2018,10 @@ class FeatureSettingsOwner:
         if request.value not in CONFIRMATION_CHOICES.values():
           return False
         encoded = next(mode for mode, label in CONFIRMATION_CHOICES.items() if label == request.value)
+      elif key == VISION_MINIMUM_KEY:
+        if request.value not in VISION_MINIMUM_CHOICES:
+          return False
+        encoded = VISION_MINIMUM_MPH[VISION_MINIMUM_CHOICES.index(request.value)]
       elif key in ADVANCE_KEYS:
         _, raw, valid = self._value(key)
         if (request.value not in SLC_ADVANCE_CHOICES or request.value != 'Off' and
@@ -1986,7 +2041,8 @@ class FeatureSettingsOwner:
           return False
         if key in ("SLCOnEngage", WHEEL_OVERRIDE_KEY):
           cp = self.vehicle_params()
-          button_match = key == "SLCOnEngage" and hyundai_software_cruise.slc_configurable(cp, self.params)
+          button_match = key == "SLCOnEngage" and (hyundai_software_cruise.slc_configurable(cp, self.params) or
+                                                   icbm_planner_active(cp, self.params))
           if (not (button_match or cp is not None and not cp.pcmCruise and self.longitudinal_available()) or
               request.value == "On" and self._raw("SpeedLimitController") != b"1"):
             return False
@@ -2080,7 +2136,7 @@ class FeatureSettingsOwner:
         return result.committed and result.verified
       if source_key in BOOL_DEFAULTS:
         self.params.put_bool(source_key, encoded == "1", block=True)
-      elif source_key in (*ADVANCE_KEYS, 'SLCConfirmation', PEDAL_OVERRIDE_KEY):
+      elif source_key in (*ADVANCE_KEYS, 'SLCConfirmation', PEDAL_OVERRIDE_KEY, VISION_MINIMUM_KEY):
         self.params.put(source_key, int(encoded), block=True)
       elif source_key == AOL_THRESHOLD:
         self.params.put(source_key, encoded, block=True)

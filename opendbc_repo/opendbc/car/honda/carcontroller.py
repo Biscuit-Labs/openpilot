@@ -298,7 +298,7 @@ class CarController(CarControllerBase):
                         and not CS.out.gasPressed and not CS.out.brakePressed and not CS.out.stockAeb
                         and not CS.out.brakeHoldActive and not CS.out.parkingBrake)
       assert self.bosch_longitudinal is not None
-      self.bosch_longitudinal.observe_insight_response(CC, CS, insight_active)
+      self.bosch_longitudinal.observe_insight_response(CC, CS, insight_active, now_nanos)
       if not insight_active and self.frame % 2:
         self.bosch_longitudinal.reset_insight_propulsion()
 

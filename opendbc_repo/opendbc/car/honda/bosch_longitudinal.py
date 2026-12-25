@@ -348,6 +348,7 @@ class BoschLongitudinal:
                              if insight_gas_offset_enabled(cp) else None)
     self.insight_response = InsightResponse()  # signed-offset Insight only, see observe_insight_response
     self.insight_response_active = False
+    self.insight_creep_target = 0.
     bosch_a = self.insight_learners is None and bosch_a_harness(cp)
     # Insight uses Zakaria/MVL's brake_pid (k_i=1.0, neg_limit=-2.0, standstill-only release) + stopping ramp
     # instead of the Civic-fitted BrakeOnsetCompensation and LowSpeedBrakeAssist (V_RESET=0.3 dump, -0.5 cap).
@@ -651,7 +652,13 @@ class BoschLongitudinal:
     self.insight_limited = self.gas < lookup or target != accel or self.accel != target
     return self.accel, self.gas, force, self.bosch_braking
 
-  def observe_insight_response(self, CC, CS, insight_active: bool):
+  def set_insight_decel(self, target: float, now_ns: int):
+    self.insight_creep_target = target
+    if target >= 0.:
+      # A missing or invalid carControl can also skip apply() on this tick.
+      self.insight_response.observe_creep(0., now_ns)
+
+  def observe_insight_response(self, CC, CS, insight_active: bool, now_ns: int):
     """Every 100 Hz tick, so a pedal, fault or stop between two ACC sends also clears the feedback history."""
     state, actuators = CS.out, CC.actuators
     self.insight_response_active = bool(
@@ -663,6 +670,8 @@ class BoschLongitudinal:
       and 0. < CS.lowspeed_source * CV.KPH_TO_MS < RESPONSE_MAX_SPEED)
     if not self.insight_response_active or actuators.accel >= 0.:
       self.insight_response.reset()
+    else:
+      self.insight_response.observe_creep(self.insight_creep_target if state.vEgo < CV.MPH_TO_MS else 0., now_ns)
 
   def reset_insight_propulsion(self):
     assert self.insight_learners is not None

@@ -44,6 +44,7 @@ from openpilot.selfdrive.car.cruise import LOW_SPEED_CRUISE_ON_SET, SlcWheelCont
 from openpilot.starpilot.speed_limits import physical_actions as slc_physical, tesla_set_speed_card
 from openpilot.starpilot.aol.intent import AolProcessFaultContext, claim_remapped_lkas, independent_axis_requested, read_settings
 from openpilot.starpilot.aol.transport_pause import TransportPauseFeedback, cp_identity
+from opendbc.car.honda.insight_response import no_lead_decel
 from opendbc.car.honda.stock_aol import qualified as qualified_honda_stock_aol, native_observation as honda_native_observation
 from opendbc.car.volkswagen.stock_aol import safety_config as volkswagen_aol_safety_config
 from openpilot.starpilot.car.rivian.aol import retained_brake_lateral_intent as rivian_brake_intent_retained
@@ -511,6 +512,9 @@ class Car(VehicleKeepalive):
     self.slc_control_enabled = self.slc_replay and self.slc_configuration[1].enabled
     self.slc_match_on_engage = self.slc_transport_available and self.read_slc_match_on_engage()
     self.slc_source_floor_ns = 0
+    # Keep the optional Insight input independent of Card's normal control health checks.
+    if getattr(self.CI.CC, "insight_gas_offset", False):
+      self.insight_sm = messaging.SubMaster(['modelV2', 'longitudinalPlan', 'radarState'])
     # Separate display subscriber so radar loss cannot affect Card's control health checks.
     self.vw_lead_radar = (messaging.SubMaster(['radarState'])
                           if getattr(self.CI.CC, 'lead_icon', None) is not None else None)
@@ -640,6 +644,7 @@ class Car(VehicleKeepalive):
     self.sm.update(0)
     if getattr(self.CI.CC, "insight_gas_offset", False):
       insight.update_state(self, CS)
+      self.insight_sm.update(0)
     self.update_vehicle_state_context(CS)
 
     can_rcv_valid = len(can_strs) > 0
@@ -652,6 +657,9 @@ class Car(VehicleKeepalive):
 
     self.slc_receipts = []
     now_ns = int(self.can_log_mono_time) if REPLAY and hasattr(self, 'can_log_mono_time') else time.monotonic_ns()
+    if getattr(self.CI.CC, "insight_gas_offset", False):
+      target = self.insight_sm['longitudinalPlan'].aTarget if no_lead_decel(self.insight_sm, self.sm, now_ns) else 0.
+      self.CI.CC.bosch_longitudinal.set_insight_decel(target, now_ns)
     settings_worker = getattr(self, 'conditional_settings_worker', None)
     if settings_worker is not None:
       settings_worker.adopt()

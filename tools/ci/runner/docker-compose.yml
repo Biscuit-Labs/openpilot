@@ -1,0 +1,39 @@
+# The dispatcher is the only long-lived service. It holds the GitHub token and the Docker socket and never runs
+# repository code; it starts one throwaway container per job. Settings come from .env, the token from ./secrets/github_token.
+name: openpilot-ci
+
+services:
+  dispatcher:
+    build:
+      context: .
+      dockerfile: Dockerfile.dispatcher
+    image: openpilot-ci-dispatcher:latest
+    network_mode: host      # the firewall rules belong to the server, not to a container
+    cap_add: [NET_ADMIN, NET_RAW]
+    environment:
+      GITHUB_REPO: ${GITHUB_REPO:-Biscuit-Labs/openpilot}
+      X64_RUNNERS: ${X64_RUNNERS:-8}
+      X64_CORES: ${X64_CORES:-4}
+      ARM64_RUNNERS: ${ARM64_RUNNERS:-0}
+      RUNNER_MEMORY: ${RUNNER_MEMORY:-14g}
+      RUNNER_DISK: ${RUNNER_DISK:-40G}
+      HOST_DIR: ${PWD}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./secrets:/run/secrets:ro
+      - ./cpus:/cpus
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  # Runs arm64 containers through QEMU. Unraid does not mount binfmt_misc, and the kernel forgets the handler once no
+  # mount of it is left, so this container stays up to hold it. Started only when ARM64_RUNNERS is above 0 (deploy.sh).
+  emulation:
+    profiles: [arm64]
+    build:
+      context: .
+      dockerfile: Dockerfile.emulation
+    image: openpilot-ci-emulation:latest
+    network_mode: none
+    privileged: true        # registering a kernel binary handler needs it; no repository code runs here
+    init: true
+    restart: unless-stopped

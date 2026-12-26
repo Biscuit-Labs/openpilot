@@ -2,10 +2,14 @@
 panda. The linear angle is the firmware map inverted from 0x14A (meps/tva_angle.py == panda honda_tva_linear_of), the status
 comes from stock frames (meps/stock_status.py). Harness: test_accord_angle_mode.Car (real CarInterface, every 0xE4 through
 libsafety)."""
+from types import SimpleNamespace
+
+import numpy as np
 import pytest
 
 from opendbc.can import CANPacker
-from opendbc.car.honda.meps import stock_status, tva_angle
+from opendbc.car.honda.meps import angle_profiles, stock_status, tva_angle
+from opendbc.car.honda.meps.linear_angle import LinearAngle
 from opendbc.car.honda.tests.test_accord_angle_mode import Car, accord, wire_of_linear
 from opendbc.car.honda.tests.test_rdx_angle_mode import DRIVE, SAFETY, request
 from opendbc.safety.tests.libsafety import libsafety_py
@@ -39,6 +43,45 @@ def test_inverse_known_points():
     if prev is not None:
       assert v >= prev - 1, w
     prev = v
+
+
+def test_tva_map_by_eps_version():
+  for v in (b'39990-TVA-A340\x00\x00', b'39990+TVA+A340\x00\x00', b'39990-TVA,A34C\x00\x00', b'39990-TVA-A150\x00\x00', b'39990+TVA+A150\x00\x00'):
+    assert tva_angle.map_for_fw([v]) is tva_angle.MAP_A150_A340, v
+    assert tva_angle.map_for_fw([v, b'L-000000-00000000   ']) is tva_angle.MAP_A150_A340, v   # as an Accord's query answers
+  for vs in ([], [b'L-000000-00000000   '], [b'39990-TVA-A160\x00\x00'], [b'39990+TVA+A160\x00\x00'],
+             [b'39990-TVA-A140\x00\x00'], [b'39990-TBA-A340\x00\x00'], [b''],
+             [b'39990+TVA+A340\x00\x00', b'39990+TVA+A160\x00\x00']):
+    assert tva_angle.map_for_fw(vs) is tva_angle.MAP_A160, vs
+
+
+def test_inverse_of_the_a340_map():
+  m = tva_angle.MAP_A150_A340
+  for d in range(-tva_angle.D_MAX, tva_angle.D_MAX + 1, 97):
+    assert abs(tva_angle.linear_raw(tva_angle.wire_of_d(d, m), m) - tva_angle.theta_of_d(d)) <= 2, d
+
+
+def test_tva_maps_within_panda_step():
+  # panda always evaluates A160's map, and only to bound the first target after not steering: within one step (honda.h
+  # honda_angle_tx_violation) of the wheel. The other map must stay inside that step wherever such an angle is allowed.
+  jump_v, jump = (0., 5., 8., 10., 12., 15., 20., 25., 30.), (40., 40., 31., 25., 19., 10., 10., 10., 10.)
+  profile = angle_profiles.PANDA_ROWS[8]
+  for w in range(-4000, 4001, 7):
+    a, b = tva_angle.linear_raw(w), tva_angle.linear_raw(w, tva_angle.MAP_A150_A340)
+    diff = abs(a - b)
+    assert diff <= (2 if abs(w) < 900 else 3), w
+    for v in range(1, 36):
+      lim = 10. * angle_profiles.vm_angle_limit(v, profile)
+      if abs(b) <= lim:   # the angle can be commanded at this speed at all
+        assert diff <= int(min(lim / 100., float(np.interp(v, jump_v, jump))) + 1.), (w, v)
+
+
+def test_a340_car_reads_its_own_map():
+  la = LinearAngle(True, from_14a=True, tva_map=tva_angle.MAP_A150_A340)
+  cp = SimpleNamespace(ts_nanos={"STEERING_SENSORS": {"STEER_ANGLE": 1}},
+                       vl={"STEERING_SENSORS": {"STEER_ANGLE": 130., **{f"STEER_SENSOR_STATUS_{i}": 1 for i in (1, 2, 3)}}})
+  assert la.update(cp, 0x15) == ""
+  assert la.angle_deg == tva_angle.linear_deg(130., tva_angle.MAP_A150_A340) != tva_angle.linear_deg(130.)
 
 
 def test_panda_inverse_is_bit_identical():

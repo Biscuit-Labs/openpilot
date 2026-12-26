@@ -8,7 +8,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.values import CarControllerParams, HondaFlags, CAR, HondaSafetyFlags, MANUAL_TRANS_CARS, MODIFIED_EPS_FW, DBC, \
-                                     is_accord_eps_angle_loop_fw
+                                     is_accord_eps_angle_loop_fw, has_radar_relay_fw
 from opendbc.car.honda.steer_ratio import ACCORD_ANGLE_LOOP_STEER_RATIO
 from opendbc.car.lateral import MAX_LATERAL_ACCEL
 from opendbc.car.honda.carcontroller import CarController
@@ -61,6 +61,9 @@ class CarInterface(CarInterfaceBase):
       ret.alphaLongitudinalAvailable = not (ret.flags & HondaFlags.BOSCH_CANFD) and not (candidate in RADARLESS_PORTS and is_release)
       ret.openpilotLongitudinalControl = alpha_long and ret.alphaLongitudinalAvailable
       ret.pcmCruise = not ret.openpilotLongitudinalControl
+      # from car_fw, never from a setting: a stock radar can not get what needs the patched one
+      if not ret.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD) and has_radar_relay_fw(car_fw):
+        ret.flags |= HondaFlags.RADAR_RELAY_FW.value
     else:
       ret.safetyConfigs = [get_safety_config(structs.CarParams.SafetyModel.hondaNidec)]
       ret.openpilotLongitudinalControl = True

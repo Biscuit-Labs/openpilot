@@ -163,6 +163,8 @@ class HondaFlags(IntFlag):
   # 9th-gen Accord's T2F EPS has no CAN diagnostics. Stands in for the '+' firmware version; the 0x6A4 build interlock
   # still decides whether anything steers.
   EPS_DECLARED = 524288
+  # The forward radar runs one of RADAR_RELAY_FW_VERSIONS below (set in _get_params from car_fw); what follows from it is off until chosen
+  RADAR_RELAY_FW = 4194304
   INSIGHT_GAS_OFFSET = 1048576  # Selected once, after identification and before the controller is built.
 
 
@@ -586,6 +588,18 @@ def is_angle_image(fw_version: bytes) -> bool:
   """An angle image: '+' in both separator slots (39990+TJB+A220; EPS build 0x0C on). Its torque mode is the STOCK
   firmware (protocol v2 MODE 0), so it gets the stock tune and calibration whenever angle mode is off."""
   return fw_version[5:6] == b"+" and fw_version[9:10] == b"+"
+
+
+# Patched Bosch radars, by the part number they report ('+' where the stock one has '-'). Such a radar can stay on under openpilot
+# longitudinal (radar_relay.py) and sends its own tracks on CAN (starpilot radar_can_tracks.py). This is the only list: a new one
+# goes here and into its car's FW_VERSIONS (fingerprints.py). Until it is here, openpilot treats it as a stock radar.
+RADAR_RELAY_FW_VERSIONS = frozenset((
+  b"36802+TVA+A170",  # Accord 10G
+))
+
+
+def has_radar_relay_fw(car_fw) -> bool:
+  return any(str(fw.ecu) == "fwdRadar" and bytes(fw.fwVersion).split(b"\x00", 1)[0] in RADAR_RELAY_FW_VERSIONS for fw in car_fw)
 
 
 # EPS images openpilot talks to the 0x6A4 interlock on (HondaFlags.EPS_MODIFIED): angle PTM images, '+' in both separator

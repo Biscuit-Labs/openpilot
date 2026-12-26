@@ -56,6 +56,8 @@ _DETECTED |= int(HondaFlags.HYBRID_ALT_BRAKEHOLD | HondaFlags.EPS_ANGLE_LOOP_FW 
 # (safety bit ANGLE with the car's profile, which only tightens 0xE4) and keeps AOL. The words below are compared with
 # the angle bits masked out, and the angle bits must be set exactly when the flag is.
 _DETECTED |= int(HondaFlags.MEPS_ANGLE_MODE)
+# The patched radar's firmware changes nothing about steering.
+_DETECTED |= int(HondaFlags.RADAR_RELAY_FW)
 _ALLOWED_FLAGS = {str(car): int(car.config.flags) | _DETECTED
                   for car in CLASSIC_BOSCH | NIDEC | RADARLESS | CANFD_STOCK | ALT_RADAR_STOCK | {CAR.HONDA_ACCORD_11G}}
 _ALLOWED_FLAGS[str(CAR.HONDA_INSIGHT)] |= int(HondaFlags.INSIGHT_GAS_OFFSET)

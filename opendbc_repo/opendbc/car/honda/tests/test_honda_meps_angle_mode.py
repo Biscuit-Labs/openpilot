@@ -898,6 +898,70 @@ def test_torque_mode_press_threshold_is_the_stock_threshold_at_every_angle():
   assert not _press_at(ci, 60.0, 1100)
 
 
+def _launch(spin, pressed, accel=5.0, unwind=100.0, sees_spin=True):
+  """A hard launch out of a tight turn: 1 s at 6 m/s, then 1.5 s of acceleration, the wheel unwinding from 95 % of the limit; spin = how far the
+  transmission speed runs above the car's. Returns (steering, sent deg, wheel deg, transmission speed) per frame."""
+  s = cam.AngleModeSender(PROFILE)
+  start = 0.95 * cam.std_angle_limit(6.0, PROFILE)
+  out = []
+  for k in range(400):
+    t = k * 0.01
+    v = 6.0 + accel * min(max(t - 1.0, 0.0), 1.5)
+    vx = 0.978 * v + spin * min(max(min((t - 1.1) / 0.3, (2.3 - t) / 0.3), 0.0), 1.0)
+    turning = max(t - 1.1, 0.0)
+    wheel = max(start - unwind * turning, 0.0)
+    raw, steering = s.update(True, 20.0 if pressed else 0.9 * min(start, cam.std_angle_limit(v, PROFILE)), wheel, v, True,
+                             -unwind if turning > 0.0 and wheel > 0.0 else 0.0, cam.ENGAGE_FADE_S, driver_pressed=pressed, override_follow=True,
+                             transmission_speed=vx if sees_spin else 0.0)
+    out.append((steering, raw / cam.RAW_PER_DEG, wheel, vx))
+  return out
+
+
+@pytest.mark.parametrize("pressed", [False, True])
+@pytest.mark.parametrize("spin", [0.0, 1.0, 2.5])
+def test_hard_launch_out_of_a_turn_steps_within_the_limits(spin, pressed):
+  # seen on the road: the 3.6 m/s^2 angle fell below the wheel angle and the sent angle jumped onto it, 2.6-3.5 deg per frame
+  frames = _launch(spin, pressed)
+  for (was, a0, _, _), (now, a1, wheel, vx) in zip(frames, frames[1:], strict=False):
+    if now:
+      v = vx - 1.0 + 0.05
+      assert abs(a1) <= cam.std_angle_limit(v, PROFILE) + 0.1
+      assert abs(a1 - (a0 if was else wheel)) <= min(cam.std_angle_step(v, PROFILE), float(np.interp(v, cam._V, cam.EPS_JUMP_DEG))) + 0.1
+  assert frames[-1][0]                                                   # steering again once the wheel is inside
+
+
+def test_steering_restarts_at_the_wheel_after_a_pause():
+  frames = _launch(2.5, True)
+  back = [k for k in range(1, len(frames)) if frames[k][0] and not frames[k - 1][0]]
+  assert len(back) == 1 and any(not f[0] for f in frames)                # one pause, one restart
+  assert frames[back[0]][1] == pytest.approx(frames[back[0]][2], abs=1.5)
+
+
+@pytest.mark.parametrize("v", [3.0, 8.0, 15.0, 30.0])
+def test_transmission_speed_of_ordinary_driving_changes_nothing(v):
+  # it reads about 2 % below vEgo with the wheels rolling (14 drives), at most 0.4 m/s above it at low speed
+  a, b = cam.AngleModeSender(PROFILE), cam.AngleModeSender(PROFILE)
+  for k in range(1500):
+    want, wheel, pressed = 300.0 * np.sin(k / 150.0), 0.9 * min(300.0, cam.std_angle_limit(v, PROFILE)) * np.sin((k - 20) / 150.0), 600 < k < 800
+    args = (True, want, wheel, v, True, 0.0, cam.ENGAGE_FADE_S)
+    vx = v + 0.4 if v < 10.0 else 0.978 * v
+    assert a.update(*args, driver_pressed=pressed, override_follow=True) == \
+           b.update(*args, driver_pressed=pressed, override_follow=True, transmission_speed=vx)
+
+
+def test_controller_passes_the_transmission_speed(angle_file):
+  ci = clarity(); ready(ci)
+  e4(ci, False, 0.0, 0.0, v=10.0)
+  for _ in range(1500):
+    _, f = e4(ci, True, 600.0, 0.0, v=10.0)
+  assert struct.unpack(">h", f[0:2])[0] / cam.RAW_PER_DEG == pytest.approx(cam.angle_limit(10.0, PROFILE), abs=0.06)
+  ci.CS.transmission_speed = 12.0                                        # driven wheels spinning (at once: a pause, then a new start at the wheel)
+  for _ in range(1500):
+    _, f = e4(ci, True, 600.0, 0.0, v=10.0)
+  assert f[2] == DRIVE
+  assert struct.unpack(">h", f[0:2])[0] / cam.RAW_PER_DEG == pytest.approx(cam.angle_limit(12.0 - cam.LIMIT_MARGIN_MS, PROFILE), abs=0.06)
+
+
 def test_only_v3_and_torque_frames_are_packed():
   # the v2 byte-3 mode / authority, payload bit and stock arm bits are gone from the packer
   import inspect

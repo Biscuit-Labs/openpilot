@@ -38,6 +38,7 @@ class CarState(CarStateBase):
     self.long_active = False
     self.plan_accel = 0.0
     self.v_ego_prev = 0.0
+    self.transmission_speed = 0.0
     self.lowspeed_source = 0.0
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
     self.eps_cal_status = EpsCalStatus(CP)
@@ -154,6 +155,7 @@ class CarState(CarStateBase):
     if self.CP.carFingerprint == CAR.HONDA_INSIGHT:
       # Signed gas needs measured motion even when the standstill workaround below still predicts rolling.
       self.lowspeed_source = lowspeed_source
+    self.transmission_speed = lowspeed_source * CV.KPH_TO_MS   # the speed panda's angle limits use (0x158), as sent
     ret.vEgoRaw = (1. - v_weight) * lowspeed_source * CV.KPH_TO_MS * self.CP.wheelSpeedFactor + v_weight * v_wheel
 
     # workaround Honda snap to zero-speed, by presuming it follows plan accel

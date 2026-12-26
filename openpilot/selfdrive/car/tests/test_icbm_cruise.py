@@ -130,7 +130,7 @@ def test_icbm_off_matches_head_cruise_behaviour():
   if head is None:
     return
   for pcm, olc in ((True, False), (True, True), (False, True)):
-    cp = SimpleNamespace(pcmCruise=pcm, openpilotLongitudinalControl=olc, brand="honda", minEnableSpeed=0.0)
+    cp = SimpleNamespace(pcmCruise=pcm, openpilotLongitudinalControl=olc, brand="honda", flags=0, minEnableSpeed=0.0)
     for slc in (False, True):
       assert _seq(VCruiseHelper(cp, icbm=False), slc) == _seq(head.VCruiseHelper(cp), slc)
 

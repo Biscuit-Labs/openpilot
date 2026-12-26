@@ -29,6 +29,8 @@ BUTTONS_DICT = {CruiseButtons.RES_ACCEL: ButtonType.accelCruise, CruiseButtons.D
                 CruiseButtons.MAIN: ButtonType.mainCruise, CruiseButtons.CANCEL: ButtonType.cancel}
 SETTINGS_BUTTONS_DICT = {CruiseSettings.DISTANCE: ButtonType.gapAdjustCruise, CruiseSettings.LKAS: ButtonType.lkas}
 
+RADAR_SET_SPEED_TIMEOUT_NS = 200_000_000  # two ACC_HUD periods
+
 
 class CarState(CarStateBase):
   def __init__(self, CP):
@@ -324,6 +326,13 @@ class CarState(CarStateBase):
         # On set, cruise set speed pulses between 254~255 and the set speed prev is set to avoid this.
         ret.cruiseState.speed = self.v_cruise_pcm_prev if acc_hud["CRUISE_SPEED"] > 160.0 else acc_hud["CRUISE_SPEED"] * self.v_cruise_factor
         self.v_cruise_pcm_prev = ret.cruiseState.speed
+      elif self.CP.flags & HondaFlags.RADAR_RELAY:
+        # The patched radar stays on and its ACC_HUD is what the dash shows. cruise.py follows this set speed; 0 while
+        # there is none (252 standstill, 255 blank, or the frame stopped).
+        set_speed = cp.vl["ACC_HUD"]["CRUISE_SPEED"]
+        age_ns = cp._last_update_nanos - cp.ts_nanos["ACC_HUD"]["CRUISE_SPEED"]
+        if 0 < set_speed <= 160 and age_ns < RADAR_SET_SPEED_TIMEOUT_NS:
+          ret.cruiseState.speed = set_speed * self.v_cruise_factor
     else:
       ret.cruiseState.speed = cp.vl["CRUISE"]["CRUISE_SPEED_PCM"] * CV.KPH_TO_MS
 
@@ -417,6 +426,9 @@ class CarState(CarStateBase):
     if eps_cal_status.enabled and not eps_cal_status.stock:   # a gateway car never sees them
       pt_messages.append((EPS_CAL_STATUS_MSG, math.nan))   # optional: only switch-capable EPS builds send it
       pt_messages.append((EPS_LINEAR_ANGLE_MSG, math.nan))  # optional: only linear-angle builds (0x0C on) send it
+    relay = CP.openpilotLongitudinalControl and CP.flags & HondaFlags.RADAR_RELAY
+    if relay:
+      pt_messages.append(("ACC_HUD", math.nan))  # optional: only for the set speed, never part of canValid
     parsers = {
       Bus.pt: CANParser(dbc_name, pt_messages, CanBus(CP).pt),
       Bus.cam: CANParser(dbc_name, [("CAMERA_MESSAGES", math.nan)] if has_tsr and not on_pt else [], CanBus(CP).camera),
@@ -424,6 +436,8 @@ class CarState(CarStateBase):
     if CP.flags & HondaFlags.GAS_INTERCEPTOR:
       parsers[Bus.pt].message_states[0x201].ignore_checksum = True
       parsers[Bus.pt].message_states[0x201].ignore_counter = True
+    if relay:
+      parsers[Bus.pt].message_states[0x30C].ignore_counter = True  # a counter fault alone would clear canValid
     if CP.flags & HondaFlags.HAS_BSM:
       # BCM_KWP_RESP is event-driven and TURN_LAMP_STATUS has an unknown rate: nan frequencies keep
       # them from timing the parser out, so body validity depends only on the periodic BSM messages

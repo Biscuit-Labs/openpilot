@@ -5,6 +5,7 @@ from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.parameterized import parameterized_class
 from openpilot.cereal import log
 from openpilot.selfdrive.car.cruise import VCruiseHelper, V_CRUISE_MIN, V_CRUISE_MAX, V_CRUISE_INITIAL, IMPERIAL_INCREMENT
+from opendbc.car.honda.values import HondaFlags
 from opendbc.car.structs import car
 from openpilot.common.constants import CV
 from openpilot.selfdrive.test.longitudinal_maneuvers.maneuver import Maneuver
@@ -255,3 +256,216 @@ class TestConfiguredInitialCruiseSpeed(OpenpilotTestCase):
       helper = VCruiseHelper(car.CarParams(pcmCruise=False))
       helper.initialize_v_cruise(car.CarState(vEgo=0), False, resume=False, initial_speed=invalid)
       assert helper.v_cruise_kph == V_CRUISE_INITIAL
+
+
+class TestRadarSetSpeed(OpenpilotTestCase):
+  """Patched Honda radar (RADAR_RELAY): openpilot follows the set speed the dash shows, cruiseState.speed (0 = none)."""
+
+  def start(self, relay=True, metric=False, v_ego_kph=54.0):
+    flags = int(HondaFlags.BOSCH | HondaFlags.RADAR_RELAY if relay else HondaFlags.BOSCH)
+    self.helper = VCruiseHelper(car.CarParams(brand='honda', pcmCruise=False, openpilotLongitudinalControl=True, flags=flags))
+    self.metric = metric
+    self.v_ego = v_ego_kph * CV.KPH_TO_MS
+    self.tick(0, enabled=False)
+
+  def tick(self, dash, frames=1, events=(), enabled=True, gas=False):
+    """`dash`: ACC_HUD's raw byte, as carstate exposes it. Returns every set speed seen, in kph."""
+    seen = []
+    for i in range(frames):
+      CS = car.CarState(vEgo=self.v_ego, gasPressed=gas,
+                        cruiseState={"available": True, "speed": dash * CV.KPH_TO_MS if 0 < dash <= 160 else 0.})
+      CS.buttonEvents = [ButtonEvent(type=t, pressed=p) for t, p in events] if i == 0 else []
+      self.helper.update_v_cruise(CS, enabled=enabled, is_metric=self.metric)
+      assert self.helper.v_cruise_cluster_kph == self.helper.v_cruise_kph
+      seen.append(self.helper.v_cruise_kph)
+    return seen
+
+  def engage(self, dash, resume=False):
+    # as card: the first enabled update, then the starting speed
+    self.tick(dash)
+    self.helper.initialize_v_cruise(car.CarState(vEgo=self.v_ego), False, resume=resume)
+
+  @property
+  def mph(self):
+    return round(self.helper.v_cruise_kph * CV.KPH_TO_MPH)
+
+  def test_every_mph_maps_back(self):
+    self.start()
+    self.engage(255)
+    self.tick(255, 30)
+    for mph in range(90, 19, -1):  # down: coming from below, the radar's 25 mph minimum is not adopted
+      self.tick(round(mph * 1.6))  # Honda's grid: 33 mph is 53, 79 mph is 126
+      self.assertAlmostEqual(self.helper.v_cruise_kph, round(mph * CV.MPH_TO_KPH, 1), msg=str(mph))
+
+  def test_metric_is_the_whole_kph(self):
+    self.start(metric=True)
+    self.engage(255)
+    self.tick(255, 30)
+    for kph in range(145, 29, -1):
+      self.tick(kph)
+      assert self.helper.v_cruise_kph == kph
+    self.tick(160)
+    assert self.helper.v_cruise_kph == V_CRUISE_MAX
+
+  def test_engage_ignores_a_value_from_before(self):
+    self.start()
+    self.tick(104, 50, enabled=False)
+    self.engage(104)  # carstate can still hold the old frame for 0.2 s
+    assert self.helper.v_cruise_kph == 54
+    assert set(self.tick(104, 15)) == {54}
+    assert set(self.tick(53, 4)) == {54}
+    self.tick(53)
+    assert self.mph == 33
+
+  def test_old_value_is_forgotten_on_disengage(self):
+    self.start()
+    self.engage(255)
+    self.tick(104, 40)
+    assert self.mph == 65
+    self.tick(255, 5, enabled=False)
+    self.engage(255)
+    assert self.helper.v_cruise_kph == 54
+    assert set(self.tick(255, 60)) == {54}
+
+  def test_held_button_never_runs_ahead(self):
+    # openpilot steps every 0.5 s, the radar every 0.6 s, blinking 255 for 0.2 s in between
+    for button, sign in ((ButtonType.accelCruise, 1), (ButtonType.decelCruise, -1)):
+      self.start()
+      self.engage(255)
+      self.tick(88, 40)
+      self.tick(88, events=[(button, True)])
+      for step in range(1, 5):
+        shown = round((55 + 5 * sign * (step - 1)) * 1.6)
+        before = set(self.tick(shown, 20) + self.tick(255, 20) + self.tick(shown, 19))
+        self.assertEqual({round(v * CV.KPH_TO_MPH) for v in before}, {55 + 5 * sign * (step - 1)})
+        self.tick(round((55 + 5 * sign * step) * 1.6))
+        assert self.mph == 55 + 5 * sign * step
+      last = round((55 + 20 * sign) * 1.6)
+      self.tick(last, events=[(button, False)])
+      self.tick(last, 100)
+      assert self.mph == 55 + 20 * sign
+
+  def test_blinking_keeps_the_value_and_a_tap_waits_for_the_dash(self):
+    self.start()
+    self.engage(255)
+    self.tick(128, 40)
+    for _ in range(5):
+      seen = self.tick(255, 20) + self.tick(128, 40)
+      self.assertEqual({round(v * CV.KPH_TO_MPH) for v in seen}, {80})
+    self.tick(128, 5, events=[(ButtonType.decelCruise, True)])
+    self.tick(128, 10, events=[(ButtonType.decelCruise, False)])
+    assert self.mph == 80
+    self.tick(126)
+    assert self.mph == 79
+
+  def test_long_blank_buttons_step_then_the_dash_wins(self):
+    # gas override: the radar shows 255 and ignores the buttons
+    self.start()
+    self.engage(255)
+    self.tick(88, 40)
+    self.tick(255, 101, gas=True)
+    assert self.mph == 55
+    self.tick(255, 5, events=[(ButtonType.decelCruise, True)])
+    self.tick(255, 5, events=[(ButtonType.decelCruise, False)])
+    assert self.mph == 54
+    self.tick(255, events=[(ButtonType.accelCruise, True)])
+    self.tick(255, 110)
+    assert self.mph == 60
+    self.tick(255, events=[(ButtonType.accelCruise, False)])
+    self.tick(88)
+    assert self.mph == 55
+
+  def test_standstill_keeps_the_value(self):
+    self.start()
+    self.engage(255)
+    self.tick(88, 40)
+    self.v_ego = 0.
+    assert {round(v * CV.KPH_TO_MPH) for v in self.tick(252, 1000)} == {55}
+    self.tick(88)
+    assert self.mph == 55
+
+  def engage_at(self, mph, dash=40):
+    self.start(v_ego_kph=mph * CV.MPH_TO_KPH)
+    self.tick(255)
+    self.helper.initialize_v_cruise(car.CarState(vEgo=self.v_ego), False, keep_speed=True)
+    return {round(v * CV.KPH_TO_MPH) for v in self.tick(255, 5) + self.tick(dash, 200)}
+
+  def tap(self, button, dash, dash_after=None):
+    self.tick(dash, 10, events=[(button, True)])
+    self.tick(dash, 10, events=[(button, False)])
+    self.tick(dash if dash_after is None else dash_after, 50)
+
+  def test_engage_below_the_radar_minimum_keeps_the_speed(self):
+    # the radar's set speed cannot go below 25 mph (40 kph): the dash shows 25, openpilot holds the speed of the engage
+    for mph in (6, 10, 15, 20, 24, 25):
+      self.assertEqual(self.engage_at(mph), {mph})
+    self.assertEqual(self.engage_at(15), {15})
+    self.tick(255, 300)
+    self.tick(40, 100)
+    assert self.mph == 15
+
+  def test_buttons_below_the_radar_minimum(self):
+    self.engage_at(15)
+    self.tap(ButtonType.decelCruise, 40)
+    assert self.mph == 14
+    self.tap(ButtonType.accelCruise, 40, 42)  # the radar counts from its 25
+    assert self.mph == 26
+    self.tap(ButtonType.decelCruise, 42, 40)
+    assert self.mph == 25
+    self.tap(ButtonType.decelCruise, 40)
+    assert self.mph == 24
+
+  def test_held_decel_goes_on_below_the_radar_minimum(self):
+    self.start()
+    self.engage(255)
+    self.tick(56, 40)
+    self.tick(56, events=[(ButtonType.decelCruise, True)])
+    seen = [round(v * CV.KPH_TO_MPH) for v in self.tick(56, 59) + self.tick(48, 60) + self.tick(40, 400)]
+    self.assertEqual(seen, sorted(seen, reverse=True))
+    self.assertEqual(sorted(set(seen)), [5, 10, 15, 20, 25, 30, 35])
+    self.tick(40, 20, events=[(ButtonType.decelCruise, False)])
+    assert self.mph == 5
+
+  def test_above_the_minimum_the_dash_still_wins(self):
+    self.assertEqual(self.engage_at(30, dash=48), {30})
+    self.tick(40, 5)  # - on the dash first: openpilot follows down to 25, never stays above
+    assert self.mph == 25
+    self.assertEqual(self.engage_at(40, dash=40), {25, 40})  # 40 only until the first value counts
+    assert self.mph == 25
+
+  def test_resume_below_the_radar_minimum(self):
+    self.engage_at(15)
+    self.tick(255, 50, enabled=False)
+    self.tick(255)
+    self.helper.initialize_v_cruise(car.CarState(vEgo=self.v_ego), False, resume=True)
+    self.tick(40, 200)
+    assert self.mph == 15
+
+  def test_no_dash_is_todays_stepping(self):
+    for relay in (True, False):
+      self.start(relay=relay)
+      self.engage(0)
+      self.tick(0, 30)
+      self.tick(0, 5, events=[(ButtonType.decelCruise, True)])
+      self.tick(0, events=[(ButtonType.decelCruise, False)])
+      self.assertAlmostEqual(self.helper.v_cruise_kph, 52.4)
+
+  def test_resume_starts_at_the_last_speed_then_follows(self):
+    self.start()
+    self.engage(255)
+    self.tick(88, 40)
+    self.tick(255, 50, enabled=False)
+    self.tick(255)
+    self.helper.initialize_v_cruise(car.CarState(vEgo=self.v_ego), False, resume=True)
+    assert self.mph == 55
+    self.tick(255, 10)
+    self.tick(80, 20)
+    assert self.mph == 50
+
+  def test_relay_off_ignores_the_value(self):
+    self.start(relay=False)
+    self.engage(104)
+    assert set(self.tick(104, 200)) == {54}
+    self.tick(104, 5, events=[(ButtonType.accelCruise, True)])
+    self.tick(104, events=[(ButtonType.accelCruise, False)])
+    self.assertAlmostEqual(self.helper.v_cruise_kph, 55.6)

@@ -17,6 +17,9 @@ V_CRUISE_UNSET = 255
 ICBM_SETTLE_FRAMES = 100  # 1.0 s at DT_CTRL
 # ICBM (old pr10 branch): on stock ACC, a gas release above the set speed adopts vEgo as the ceiling.
 GAS_RELEASE_SET_MARGIN_KPH = 1.0 * CV.MPH_TO_KPH
+# Patched Honda radar (RADAR_RELAY): the dash shows the radar's own set speed, in cruiseState.speed (0 = none shown).
+RADAR_SET_SPEED_NEW_FRAMES = 20  # 0.2 s at DT_CTRL, carstate's timeout: after it a value is from this engagement
+RADAR_SET_SPEED_HOLD_FRAMES = 100  # 1.0 s at DT_CTRL without a value, then the buttons step here again
 V_CRUISE_INITIAL = 40
 LOW_SPEED_CRUISE_ON_SET = "LowSpeedCruiseOnSet"
 IMPERIAL_INCREMENT = round(CV.MPH_TO_KPH, 1)  # round here to avoid rounding errors incrementing set speed
@@ -149,6 +152,9 @@ class VCruiseHelper:
     self.v_cruise_kph = V_CRUISE_UNSET
     self.v_cruise_cluster_kph = V_CRUISE_UNSET
     self.v_cruise_kph_last = 0
+    from opendbc.car.honda.values import HondaFlags
+    self.radar_set_speed = CP.brand == 'honda' and CP.openpilotLongitudinalControl and bool(CP.flags & HondaFlags.RADAR_RELAY)
+    self.radar_enabled_frames, self.radar_hold_frames = 0, 0
     self.pending_resume_ns = 0
     self.icbm_settle_frames, self.icbm_settle_pre_kph, self.icbm_settle_adopt = 0, None, False
     self.button_timers = {ButtonType.decelCruise: 0, ButtonType.accelCruise: 0}
@@ -221,7 +227,8 @@ class VCruiseHelper:
             not (self.icbm and not enabled and self.v_cruise_initialized)):
           stock_kph = cruise.speed * CV.MS_TO_KPH
           self.v_cruise_kph = stock_kph if 0 < stock_kph < V_CRUISE_UNSET else V_CRUISE_UNSET
-        self._update_v_cruise_non_pcm(CS, enabled, is_metric)
+        if not (self.radar_set_speed and self._follow_radar_set_speed(CS, enabled, is_metric)):
+          self._update_v_cruise_non_pcm(CS, enabled, is_metric)
         if self.icbm:
           self._icbm_settle(CS, enabled)
           self._update_v_cruise_gas_release(CS, enabled, is_metric)
@@ -309,6 +316,29 @@ class VCruiseHelper:
     else:
       v_cruise_kph = round(round(v_ego_kph * CV.KPH_TO_MPH) * CV.MPH_TO_KPH, 1)  # exact mph, as SLC stores it
     self.v_cruise_kph = float(np.clip(v_cruise_kph, self.floor_kph, V_CRUISE_MAX))
+
+  def _follow_radar_set_speed(self, CS, enabled, is_metric) -> bool:
+    """Adopt the set speed the dash shows. False when it has shown none for a while: the buttons then step it here."""
+    self.radar_enabled_frames = self.radar_enabled_frames + 1 if enabled else 0
+    if self.radar_enabled_frames <= RADAR_SET_SPEED_NEW_FRAMES:
+      self.radar_hold_frames = 0
+    elif CS.cruiseState.speed > 0:
+      v_cruise_kph = round(CS.cruiseState.speed * CV.MS_TO_KPH)
+      if not is_metric:  # whole kph on Honda's 1.6 kph-per-mph grid
+        v_cruise_kph = round(round(v_cruise_kph / IMPERIAL_INCREMENT) * CV.MPH_TO_KPH, 1)
+      if self._keep_below_radar_minimum(v_cruise_kph):
+        self.radar_hold_frames = 0
+      else:
+        self.v_cruise_kph = float(np.clip(v_cruise_kph, V_CRUISE_MIN, V_CRUISE_MAX))
+        self.radar_hold_frames = RADAR_SET_SPEED_HOLD_FRAMES
+    elif self.radar_hold_frames:
+      self.radar_hold_frames -= 1
+    return self.radar_hold_frames > 0
+
+  def _keep_below_radar_minimum(self, radar_kph) -> bool:
+    """The radar's set speed stops at 25 mph (40 kph), openpilot's does not: while the dash shows that minimum, a lower set
+    speed (an engage at 15 mph, or - past 25) stays openpilot's own. With + the dash leaves 25 and is followed again."""
+    return 40 <= radar_kph < 41 and self.v_cruise_kph <= radar_kph
 
   def _update_v_cruise_non_pcm(self, CS, enabled, is_metric):
     # handle button presses. TODO: this should be in state_control, but a decelCruise press

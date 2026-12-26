@@ -9,12 +9,13 @@ import tempfile
 import unittest
 from unittest import mock
 
-from opendbc.car import structs
+from opendbc.can import CANPacker
+from opendbc.car import Bus, structs
 from opendbc.car.honda.fingerprints import FW_VERSIONS
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.radar_relay import relay_param_mask
 from opendbc.car.honda.stock_aol import BOSCH_WORDS, qualified
-from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, RADAR_RELAY_FW_VERSIONS, configure_insight_gas_offset, \
+from opendbc.car.honda.values import CAR, DBC, HondaFlags, HondaSafetyFlags, RADAR_RELAY_FW_VERSIONS, configure_insight_gas_offset, \
                                      insight_gas_offset_enabled
 from openpilot.common.params import Params
 from openpilot.starpilot.car.honda.aol import native_accepts_cp, native_profile_supported, policy_for
@@ -182,6 +183,62 @@ class TestRadarRelayParam(unittest.TestCase):
               for car, ecus in FW_VERSIONS.items()}
     for fw in RADAR_RELAY_FW_VERSIONS:
       self.assertEqual(sum(fw in versions for versions in radars.values()), 1, fw)
+
+
+class TestRadarSetSpeed(unittest.TestCase):
+  """With the relay on, cruiseState.speed is the set speed the radar shows on the dash (its own ACC_HUD)."""
+
+  def start(self, relay=True):
+    cp = vehicle(radar_fw=PLUS_RADAR)
+    cp.carVin = ""
+    p, tmp = params_with(relay)
+    try:
+      cp = prepare(cp, p)
+    finally:
+      tmp.cleanup()
+    self.ci = CarInterface(cp)
+    self.packer = CANPacker(DBC[cp.carFingerprint][Bus.pt])
+    self.parser = self.ci.can_parsers[Bus.pt]
+    self.now = 0
+    self.tick()  # the parser subscribes to the other messages on its first read
+
+  def tick(self, dash=None, dt_ms=10, **signals):
+    self.now += dt_ms * 1_000_000
+    frames = [] if dash is None else [self.packer.make_can_msg("ACC_HUD", self.parser.bus, {"CRUISE_SPEED": dash, **signals})]
+    return round(self.ci.update([(self.now, frames)]).cruiseState.speed * 3.6, 3)  # kph, a Float32 in carState
+
+  def test_set_speed_follows_the_radar(self):
+    self.start()
+    self.assertEqual(self.tick(), 0)
+    self.assertEqual(self.tick(56), 56)
+    self.assertEqual(self.tick(), 56)          # held between the 10 Hz frames
+    for blank in (252, 254, 255, 0, 161):
+      self.assertEqual(self.tick(blank), 0)
+      self.assertEqual(self.tick(160), 160)
+
+  def test_stopped_frame_expires(self):
+    self.start()
+    self.tick(56)
+    self.assertEqual(self.tick(dt_ms=190), 56)
+    self.assertEqual(self.tick(), 0)
+
+  def test_can_valid_never_depends_on_it(self):
+    self.start()
+    for address, state in self.parser.message_states.items():
+      state.ignore_alive = state.ignore_alive or address != 0x30C
+    self.tick(dt_ms=20_000)
+    self.assertTrue(self.parser.can_valid)            # never seen
+    for _ in range(20):
+      self.assertEqual(self.tick(56, dt_ms=100, COUNTER=1), 56)
+      self.assertTrue(self.parser.can_valid)          # counter stuck
+    for _ in range(20):
+      self.tick(dt_ms=1000)
+      self.assertTrue(self.parser.can_valid)          # gone
+
+  def test_relay_off_does_not_read_it(self):
+    self.start(relay=False)
+    self.assertEqual(self.tick(56), 0)
+    self.assertNotIn(0x30C, self.parser.message_states)
 
 
 if __name__ == "__main__":

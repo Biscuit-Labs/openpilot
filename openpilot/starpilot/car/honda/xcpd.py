@@ -1,4 +1,4 @@
-"""Dedicated low-latency XCP Array B reader daemon for Honda Bosch-A."""
+"""Dedicated low-latency radar track reader daemon for Honda Bosch-A: XCP Array B, or the patched radar's own CAN broadcast."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -12,6 +12,7 @@ import openpilot.cereal.messaging as default_messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.car.honda import xcp_derived_layout
+from openpilot.starpilot.car.honda.radar_can_tracks import CanTrackReader, can_tracks_radar
 from openpilot.starpilot.car.honda.xcp_auto_setup import cp_radar_fw, drive_session_id, runtime_unlocked, unlock_completed
 from openpilot.starpilot.car.honda.xcp_fw_survey import XcpFwSurvey
 from openpilot.starpilot.car.honda.xcp_radar_logger import (
@@ -42,6 +43,28 @@ def _feed_lead(verifier, rs_msg) -> None:
   verifier.on_lead(rs_msg.logMonoTime / 1e9, (float(lead.dRel), float(lead.vRel)) if lead.present else None)
 
 
+def _run_can_tracks(CP, params, messaging_mod, stop_event, clock_ns, car_state_sock, radar_tracks_sock, v_ego, shm_path, assist_shm_path) -> None:
+  """The patched radar broadcasts its tracks: receive only, nothing is sent on CAN."""
+  reader = CanTrackReader(CP, params=params, pm=messaging_mod.PubMaster(["xcpRadar"]), radar_topic="xcpRadar",
+                          shm_path=shm_path, assist_shm_path=assist_shm_path)
+  cloudlog.warning("xcpd: patched radar, reading its tracks from CAN (no XCP)")
+  can_sock = messaging_mod.sub_sock("can", timeout=5)
+  try:
+    while not stop_event.is_set():
+      can_strs = messaging_mod.drain_sock_raw(can_sock, wait_for_one=True)
+      now_ns = clock_ns()
+      cs_msg = _drain_latest(car_state_sock, messaging_mod.recv_one_or_none)
+      if cs_msg is not None:
+        v_ego = float(cs_msg.carState.vEgo)
+      reader.step_io(can_strs, now_ns, v_ego=v_ego)
+      rd_msg = _drain_latest(radar_tracks_sock, messaging_mod.recv_one_or_none)
+      if rd_msg is not None:
+        reader.observe_radar_tracks(rd_msg.radarTracks, now_ns)
+  finally:
+    del can_sock
+    reader.close()
+
+
 def run_xcpd(
   *,
   params=None,
@@ -59,7 +82,7 @@ def run_xcpd(
   messaging_mod = messaging_mod if messaging_mod is not None else default_messaging
   stop_event = stop_event if stop_event is not None else threading.Event()
 
-  if not params.get_bool(PARAM_KEY) or not unlock_completed():
+  if not params.get_bool(PARAM_KEY):
     return
 
   car_state_sock = messaging_mod.sub_sock("carState", conflate=True)
@@ -92,7 +115,12 @@ def run_xcpd(
   with car.CarParams.from_bytes(cp_bytes) as CP_reader:
     CP = CP_reader.as_builder()
 
-  if not runtime_unlocked(CP, verified=False):  # the state file's radar FW must be the radar connected this drive
+  if can_tracks_radar(CP):
+    _run_can_tracks(CP, params, messaging_mod, stop_event, clock_ns, car_state_sock, radar_tracks_sock, latest_v_ego,
+                    shm_path, assist_shm_path)
+    return
+
+  if not unlock_completed() or not runtime_unlocked(CP, verified=False):  # the state file's radar FW must be the radar connected this drive
     return
 
   sender = sender if sender is not None else XcpTxSender()

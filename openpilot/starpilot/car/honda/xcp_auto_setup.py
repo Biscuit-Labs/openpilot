@@ -289,6 +289,10 @@ def runtime_unlocked(cp, directory: Path | None = None, *, verified: bool = True
   state's FW. A mismatch (device moved to another car), no cp or no radar FW in it is disabled (fail closed); a mismatch is logged
   once. verified=False is xcpd's start condition: unlocked but the FW need not be verified yet (an unverified derived layout
   runs read-only there)."""
+  from openpilot.starpilot.car.honda.radar_can_tracks import can_tracks_radar
+
+  if can_tracks_radar(cp):  # the patched radar broadcasts its tracks on CAN: no XCP, so nothing to unlock
+    return True
   directory = DIR if directory is None else directory
   fw = _state_fw(read_state(directory), directory, verified)
   if fw is None:

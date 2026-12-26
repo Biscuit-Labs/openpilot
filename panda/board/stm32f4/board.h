@@ -26,6 +26,8 @@ void detect_board_type(void) {
     hw_type = HW_TYPE_DOS;
     hw_variant = HW_VARIANT_UNO_STRAPS;
     current_board = &board_dos;
+  } else {
+    // unknown board: hw_type stays unknown
   }
 
   // Return A13 to the alt mode to fix SWD

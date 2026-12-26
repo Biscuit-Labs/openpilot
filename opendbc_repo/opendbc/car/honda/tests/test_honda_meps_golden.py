@@ -12,7 +12,8 @@ while pressed and closes on the plan after the release within the hand-back cap;
 frames so it ends on the plan), regenerated. Regenerated again when the Clarity moved to its vehicle-model row (angle_profiles.py
 row 11): the limit at 15 m/s is 47.4 deg (was 50.8), the beyond-the-limit engage starts one frame later; and again when
 row 11 took the Clarity's measured steer ratio 17.38 (was 16.98): 48.5 deg at 15 m/s. 2026-12-23: the hand-back cap went from
-1.5 m/s^3 / 40 deg/s to 3.0 / 80; only the override scenario changed, regenerated. Only the scenarios with nothing to send (inactive, the waits, the fault stand-by frames) agree in bytes 0-1. The
+1.5 m/s^3 / 40 deg/s to 3.0 / 80; only the override scenario changed, regenerated. 2026-12-24: the follow opens once the
+torque has kept one direction for FOLLOW_HOLD_S (override scenario only), regenerated. Only the scenarios with nothing to send (inactive, the waits, the fault stand-by frames) agree in bytes 0-1. The
 behaviour itself is covered by test_honda_meps_angle_mode.py and test_honda_meps_v3.py; this file pins it against change.
 
 Regenerate (only after a deliberate behaviour change, and review the diff): MEPS_GOLDEN_REGEN=1 pytest test_honda_meps_golden.py

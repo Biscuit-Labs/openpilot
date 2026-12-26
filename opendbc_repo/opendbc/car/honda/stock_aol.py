@@ -60,7 +60,7 @@ _DETECTED |= int(HondaFlags.MEPS_ANGLE_MODE)
 # The patched radar (RADAR_RELAY_FW) and its relay (RADAR_RELAY) change who sends the longitudinal frames, not lateral: AOL
 # stays. The relay's safety bits must be set exactly when the flag is (_bosch_param), and panda strips them before its word
 # checks.
-_DETECTED |= int(HondaFlags.RADAR_RELAY_FW | HondaFlags.RADAR_RELAY)
+_DETECTED |= int(HondaFlags.RADAR_RELAY_FW | HondaFlags.RADAR_RELAY | HondaFlags.RADAR_OWN_GAS | HondaFlags.RADAR_RELAY_V5)
 _ALLOWED_FLAGS = {str(car): int(car.config.flags) | _DETECTED
                   for car in CLASSIC_BOSCH | NIDEC | RADARLESS | CANFD_STOCK | ALT_RADAR_STOCK | {CAR.HONDA_ACCORD_11G}}
 _ALLOWED_FLAGS[str(CAR.HONDA_INSIGHT)] |= int(HondaFlags.INSIGHT_GAS_OFFSET)

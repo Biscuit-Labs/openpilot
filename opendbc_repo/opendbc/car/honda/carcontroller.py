@@ -192,8 +192,8 @@ class CarController(CarControllerBase):
     self.standstill_hold = pcm_acc.StandstillHold()
     # The patched radar stays on and takes the longitudinal request from 0x0E4 (radar_relay.py). Decided once, by card's startup hook.
     self.radar_relay = bool(CP.flags & HondaFlags.RADAR_RELAY)
-    if self.radar_relay and self.bosch_longitudinal is not None:
-      self.bosch_longitudinal.gas_applied = False   # the radar makes the gas: the gas learners stay as they are
+    self.radar_own_gas = bool(CP.flags & HondaFlags.RADAR_OWN_GAS)
+    self.relay_v6 = radar_relay.LinkV6()
 
     self.braking = False
     self.brake_steady = 0.
@@ -274,11 +274,15 @@ class CarController(CarControllerBase):
       raw = 0  # the panda blocks a nonzero field here
     return apply_angle, int(np.clip(raw, -p.ANGLE_RAW_MAX, p.ANGLE_RAW_MAX))
 
-  def _apply_radar_relay(self, can_sends, CC):
+  def _apply_radar_relay(self, can_sends, CC, CS, hud_v_cruise):
     # The request, hold included, that openpilot's own 0x1DF would carry goes to the radar in a bus-0 copy of 0x0E4, and the frames the
     # radar now sends itself (0x1DF/0x1EF/0x30C/0x39F) are left out. The powertrain-bus 0x0E4 is unchanged.
     active = bool(CC.longActive)
-    return radar_relay.relay_frames(can_sends, self.CAN.radar, self.accel, active, active and self.stopping_counter > 0)
+    v6 = None
+    if CS.radar_proto == radar_relay.V6:
+      v6 = self.relay_v6
+      v6.update(can_sends, self.accel, bool(CC.enabled), self.radar_own_gas, math.floor(hud_v_cruise + 0.5))   # rounded as the packer does
+    return radar_relay.relay_frames(can_sends, self.CAN.radar, self.accel, active, active and self.stopping_counter > 0, v6)
 
   def update(self, CC, CS, now_nanos):
     _projection = self.learning_projection_observer
@@ -312,8 +316,14 @@ class CarController(CarControllerBase):
         assert self.bosch_longitudinal is not None
         self.bosch_longitudinal.reset_insight_propulsion()
 
+    if self.radar_relay and self.bosch_longitudinal is not None:
+      # without openpilot's own gas the radar makes the gas: the gas learners stay as they are
+      self.bosch_longitudinal.gas_applied = self.radar_own_gas and CS.radar_proto == radar_relay.V6
+
     if CC.longActive:
       accel = actuators.accel
+      if self.radar_relay and CS.radar_proto != radar_relay.V6:
+        accel = min(accel, self.params.BOSCH_ACCEL_MAX)   # the v5 link ends at 2.0; v6 takes the 3.5 of Faster Takeoffs
       gas, brake = compute_gas_brake(actuators.accel, CS.out.vEgo, self.CP)
       if self.keep_pcm_acc:
         brake = self.standstill_hold.update(brake, CS.out.standstill, actuators.longControlState == LongCtrlState.stopping,
@@ -634,7 +644,7 @@ class CarController(CarControllerBase):
       self.lat_model_store.put(self.lat_model.learned_values())
 
     if self.radar_relay:
-      can_sends = self._apply_radar_relay(can_sends, CC)
+      can_sends = self._apply_radar_relay(can_sends, CC, CS, hud_v_cruise)
 
     self.frame += 1
     if _projection is not None:

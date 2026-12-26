@@ -24,6 +24,8 @@ class CarEvents:
 
     from opendbc.car.gm.values import is_volt_cc_profile
     self.volt_cc_profile = CP.brand == "gm" and is_volt_cc_profile(CP)
+    from opendbc.car.honda.values import HondaFlags
+    self.honda_radar_relay = CP.brand == 'honda' and bool(CP.flags & HondaFlags.RADAR_RELAY)
     self.steering_unpressed = 0
     self.low_speed_alert = False
     self.no_steer_warning = False
@@ -66,6 +68,8 @@ class CarEvents:
             events.add(EventName.cruiseDisabled)
       if self.CP.minEnableSpeed > 0 and CS.vEgo < 0.001:
         events.add(EventName.manualRestart)
+      if self.honda_radar_relay and CS.carFaultedNonCritical:   # the patched radar is silent or not ready (carstate _radar_status_lost)
+        events.add(EventName.radarTempUnavailable)
 
     elif self.CP.brand == 'toyota':
       # TODO: when we check for unexpected disengagement, check gear not S1, S2, S3

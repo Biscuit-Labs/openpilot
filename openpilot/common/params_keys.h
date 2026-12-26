@@ -483,6 +483,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},  // mph; angle mode sends no steering below this
     // Radar relay: a patched Bosch radar stays on and carries out openpilot's request (opendbc/car/honda/radar_relay.py)
     {"RadarRelay", {PERSISTENT, BOOL, "0"}},  // patched radar with openpilot longitudinal only; read at car start
+    {"RadarRelayOwnGas", {PERSISTENT, BOOL, "0"}},  // v6 radar only: 1 = openpilot's own gas, 0 = the radar works out the gas; read at car start
+    {"RadarRelayV5Frames", {PERSISTENT, BOOL, "0"}},  // hidden: v5 frames also to a v6 radar, for the whole drive; read at car start
     // B-CAN turn signals in the car controller (opendbc/car/honda/bcan_blinker.py)
     {"HondaBcanTurnSignals", {PERSISTENT, BOOL, "0"}},
     // Nidec with openpilot longitudinal: our ACC_HUD sends the radar's fault fields as 0 (opendbc/car/honda/hondacan.py)

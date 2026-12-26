@@ -27,6 +27,17 @@ BO_ 495 ACC_CONTROL_ON: 8 XXX
  SG_ CHECKSUM : 59|4@0+ (1,0) [0|15] "" XXX
  SG_ COUNTER : 61|2@0+ (1,0) [0|3] "" XXX
 
+BO_ 268370432 RADAR_RELAY_STATUS: 8 XXX
+ SG_ VERSION : 7|8@0+ (1,0) [0|255] "" XXX
+ SG_ BUILD : 15|8@0+ (1,0) [0|255] "" XXX
+ SG_ FLAGS : 23|8@0+ (1,0) [0|255] "" XXX
+ SG_ KIND : 31|4@0+ (1,0) [0|15] "" XXX
+ SG_ LOSS : 27|4@0+ (1,0) [0|15] "" XXX
+ SG_ CRUISE_STATE : 39|8@0+ (1,0) [0|255] "" XXX
+ SG_ REQUEST : 47|16@0- (0.00048828125,0) [-16|16] "m/s2" XXX
+ SG_ SOURCE : 63|8@0+ (1,0) [0|255] "" XXX
+
+CM_ BO_ 268370432 "0x0FFF0200, extended: status frame of the patched radar, only firmware v6 sends it (car/honda/radar_relay.py)";
 CM_ SG_ 479 CONTROL_ON "Set to 5 when car is being controlled";
 CM_ SG_ 479 AEB_STATUS "set for the duration of AEB event";
 CM_ SG_ 479 AEB_BRAKING "set when braking is commanded during AEB event";

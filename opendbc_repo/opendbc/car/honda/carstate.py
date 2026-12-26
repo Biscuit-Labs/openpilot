@@ -7,7 +7,7 @@ from opendbc.can import CANDefine, CANParser
 from opendbc.car import DT_CTRL, Bus, create_button_events, structs
 from opendbc.car.carlog import carlog
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.honda import pcm_acc
+from opendbc.car.honda import pcm_acc, radar_relay
 from opendbc.car.honda.bcan_blinker import TapHold
 from opendbc.car.honda.meps.cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
@@ -30,6 +30,8 @@ BUTTONS_DICT = {CruiseButtons.RES_ACCEL: ButtonType.accelCruise, CruiseButtons.D
 SETTINGS_BUTTONS_DICT = {CruiseSettings.DISTANCE: ButtonType.gapAdjustCruise, CruiseSettings.LKAS: ButtonType.lkas}
 
 RADAR_SET_SPEED_TIMEOUT_NS = 200_000_000  # two ACC_HUD periods
+RADAR_STATUS_TIMEOUT_NS = 500_000_000  # the v6 radar's status frame comes every 200 ms
+RADAR_STATUS_HOLD_NS = 6_000_000_000  # after a loss: longer than a soft disable and than a restarted radar's 5 s without requests
 
 
 class CarState(CarStateBase):
@@ -92,6 +94,11 @@ class CarState(CarStateBase):
     # cruiseState.enabled keeps reporting it off as before and pcm_acc_active carries the bit. Not while passive.
     self.keep_pcm_acc = pcm_acc.qualified(CP)
     self.pcm_acc_active = False
+
+    # patched radar (radar_relay.py): 6 from its first status frame to the end of the drive, 5 without one
+    self.radar_proto = 5
+    self.radar_status_lost_ns = -RADAR_STATUS_HOLD_NS
+    self.radar_ready = False
 
     self.dynamic_v_cruise_units = bool(self.CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_ALT_RADAR | HondaFlags.BOSCH_CANFD))
     self.cruise_setting = 0
@@ -327,11 +334,12 @@ class CarState(CarStateBase):
         ret.cruiseState.speed = self.v_cruise_pcm_prev if acc_hud["CRUISE_SPEED"] > 160.0 else acc_hud["CRUISE_SPEED"] * self.v_cruise_factor
         self.v_cruise_pcm_prev = ret.cruiseState.speed
       elif self.CP.flags & HondaFlags.RADAR_RELAY:
+        ret.carFaultedNonCritical = self._radar_status_lost(cp)
         # The patched radar stays on and its ACC_HUD is what the dash shows. cruise.py follows this set speed; 0 while
-        # there is none (252 standstill, 255 blank, or the frame stopped).
+        # there is none (252 standstill, 255 blank, or the frame stopped). A v6 radar shows openpilot's instead.
         set_speed = cp.vl["ACC_HUD"]["CRUISE_SPEED"]
         age_ns = cp._last_update_nanos - cp.ts_nanos["ACC_HUD"]["CRUISE_SPEED"]
-        if 0 < set_speed <= 160 and age_ns < RADAR_SET_SPEED_TIMEOUT_NS:
+        if self.radar_proto != radar_relay.V6 and 0 < set_speed <= 160 and age_ns < RADAR_SET_SPEED_TIMEOUT_NS:
           ret.cruiseState.speed = set_speed * self.v_cruise_factor
     else:
       ret.cruiseState.speed = cp.vl["CRUISE"]["CRUISE_SPEED_PCM"] * CV.KPH_TO_MS
@@ -415,6 +423,23 @@ class CarState(CarStateBase):
 
     return ret
 
+  def _radar_status_lost(self, cp) -> bool:
+    """Watch the v6 radar's status frame: the first one switches to v6 frames for the drive. True (soft disable, no entry)
+    while it is missing or says that the radar takes no request, and for a while after either, but not after the radar's normal start."""
+    if self.CP.flags & HondaFlags.RADAR_RELAY_V5:
+      return False
+    now, seen = cp._last_update_nanos, cp.ts_nanos["RADAR_RELAY_STATUS"]["VERSION"]
+    if self.radar_proto != radar_relay.V6:
+      if cp.vl["RADAR_RELAY_STATUS"]["VERSION"] != radar_relay.V6:
+        return False
+      self.radar_proto = radar_relay.V6
+      carlog.warning(f"radar relay: v6 radar, build {int(cp.vl['RADAR_RELAY_STATUS']['BUILD'])}")
+    guard = bool(int(cp.vl["RADAR_RELAY_STATUS"]["FLAGS"]) & radar_relay.V6_GUARD)
+    if now - seen > RADAR_STATUS_TIMEOUT_NS or guard and self.radar_ready:
+      self.radar_status_lost_ns = now
+    self.radar_ready |= not guard
+    return guard or now - self.radar_status_lost_ns < RADAR_STATUS_HOLD_NS
+
   def get_can_parsers(self, CP):
     dbc_name = DBC[CP.carFingerprint][Bus.pt]
     has_tsr = "CAMERA_MESSAGES" in CANDBC(dbc_name).name_to_msg
@@ -429,6 +454,7 @@ class CarState(CarStateBase):
     relay = CP.openpilotLongitudinalControl and CP.flags & HondaFlags.RADAR_RELAY
     if relay:
       pt_messages.append(("ACC_HUD", math.nan))  # optional: only for the set speed, never part of canValid
+      pt_messages.append(("RADAR_RELAY_STATUS", math.nan))  # optional: only a v6 radar sends it
     parsers = {
       Bus.pt: CANParser(dbc_name, pt_messages, CanBus(CP).pt),
       Bus.cam: CANParser(dbc_name, [("CAMERA_MESSAGES", math.nan)] if has_tsr and not on_pt else [], CanBus(CP).camera),

@@ -154,6 +154,7 @@ class VCruiseHelper:
     self.v_cruise_kph_last = 0
     from opendbc.car.honda.values import HondaFlags
     self.radar_set_speed = CP.brand == 'honda' and CP.openpilotLongitudinalControl and bool(CP.flags & HondaFlags.RADAR_RELAY)
+    # card_hooks.car_state switches it off with a v6 radar, whose dash shows this set speed
     self.radar_enabled_frames, self.radar_hold_frames = 0, 0
     self.pending_resume_ns = 0
     self.icbm_settle_frames, self.icbm_settle_pre_kph, self.icbm_settle_adopt = 0, None, False

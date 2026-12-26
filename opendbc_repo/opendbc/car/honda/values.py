@@ -171,6 +171,9 @@ class HondaFlags(IntFlag):
   RADAR_RELAY_FW = 4194304
   # Radar relay in use (radar_relay.py): openpilot longitudinal through the patched radar, which stays on
   RADAR_RELAY = 2097152
+  # Radar relay with a v6 radar: openpilot's own gas (RadarRelayOwnGas), and v5 frames for the whole drive (RadarRelayV5Frames)
+  RADAR_OWN_GAS = 8388608
+  RADAR_RELAY_V5 = 16777216
   INSIGHT_GAS_OFFSET = 1048576  # Selected once, after identification and before the controller is built.
 
 

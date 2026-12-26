@@ -79,7 +79,9 @@ def slc_cp(card):
 
 
 def car_state(card, CS):
-  """After CI.update: the EPS fault text and the seatbelt check."""
+  """After CI.update: the EPS fault text, the seatbelt check and the v6 radar, whose dash shows openpilot's own set speed."""
+  if getattr(card.CI.CS, 'radar_proto', 5) == 6:
+    card.v_cruise_helper.radar_set_speed = False
   eps_fault_text = getattr(card, 'honda_eps_fault_text', None)
   if eps_fault_text is not None:
     eps_fault_text.update(card.CI.CS.eps_cal_status, getattr(card.CI.CS, 'linear_angle', None))

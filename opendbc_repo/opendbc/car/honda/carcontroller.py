@@ -15,7 +15,7 @@ from opendbc.car.honda.bcan_blinker import BcanBlinker
 from opendbc.car.honda.meps.modified_eps import below_min_steer_speed, current_settings
 from opendbc.car.honda.nidec_interceptor import NidecInterceptor, create_command, qualified as interceptor_qualified
 from opendbc.car.honda.bosch_longitudinal import BoschLongitudinal, qualified as bosch_long_qualified
-from opendbc.car.honda import pcm_acc
+from opendbc.car.honda import pcm_acc, radar_relay
 from opendbc.car.honda.insight_long import InsightCoastLog, insight_gas_word, insight_set_speed
 from opendbc.car.honda.bosch_longitudinal import get_honda_bosch_wind_brake_mps2
 from opendbc.car.carlog import carlog
@@ -190,6 +190,8 @@ class CarController(CarControllerBase):
     # Clarity with an interceptor: the PCM stays in ACC while openpilot is engaged (honda/pcm_acc.py)
     self.keep_pcm_acc = pcm_acc.qualified(CP)
     self.standstill_hold = pcm_acc.StandstillHold()
+    # The patched radar stays on and takes the longitudinal request from 0x0E4 (radar_relay.py). Decided once, by card's startup hook.
+    self.radar_relay = bool(CP.flags & HondaFlags.RADAR_RELAY)
 
     self.braking = False
     self.brake_steady = 0.
@@ -269,6 +271,12 @@ class CarController(CarControllerBase):
     else:
       raw = 0  # the panda blocks a nonzero field here
     return apply_angle, int(np.clip(raw, -p.ANGLE_RAW_MAX, p.ANGLE_RAW_MAX))
+
+  def _apply_radar_relay(self, can_sends, CC):
+    # The request, hold included, that openpilot's own 0x1DF would carry goes to the radar in a bus-0 copy of 0x0E4, and the frames the
+    # radar now sends itself (0x1DF/0x1EF/0x30C/0x39F) are left out. The powertrain-bus 0x0E4 is unchanged.
+    active = bool(CC.longActive)
+    return radar_relay.relay_frames(can_sends, self.CAN.radar, self.accel, active, active and self.stopping_counter > 0)
 
   def update(self, CC, CS, now_nanos):
     _projection = self.learning_projection_observer
@@ -384,7 +392,9 @@ class CarController(CarControllerBase):
     can_sends = []
 
     # tester present - w/ no response (keeps radar disabled)
-    if self.CP.flags & HondaFlags.BOSCH and not (self.CP.flags & HondaFlags.BOSCH_RADARLESS) and self.CP.openpilotLongitudinalControl:
+    # radar_relay: the radar stays on
+    if (self.CP.flags & HondaFlags.BOSCH and not (self.CP.flags & HondaFlags.BOSCH_RADARLESS)
+        and self.CP.openpilotLongitudinalControl and not self.radar_relay):
       if self.frame % 10 == 0:
         can_sends.append(make_tester_present_msg(0x18DAB0F1, 1, suppress_response=True))
 
@@ -620,6 +630,9 @@ class CarController(CarControllerBase):
 
     if self.lat_model is not None and self.lat_model_store is not None and self.frame % 6000 == 3000:
       self.lat_model_store.put(self.lat_model.learned_values())
+
+    if self.radar_relay:
+      can_sends = self._apply_radar_relay(can_sends, CC)
 
     self.frame += 1
     if _projection is not None:

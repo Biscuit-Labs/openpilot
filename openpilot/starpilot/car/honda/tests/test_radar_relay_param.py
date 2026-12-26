@@ -1,0 +1,188 @@
+"""Tests for the RadarRelay setting's route to the car side.
+
+Covers the effective-enable decision: the RadarRelay param AND the patched-radar firmware check
+(interface._get_params, from car_fw) AND Bosch AND not radarless AND openpilotLongitudinalControl.
+A stock radar never gets relay mode even with the param on; the CarController and CarInterface.init
+read the single RADAR_RELAY flag set by card's startup hook.
+"""
+import tempfile
+import unittest
+from unittest import mock
+
+from opendbc.car import structs
+from opendbc.car.honda.fingerprints import FW_VERSIONS
+from opendbc.car.honda.interface import CarInterface
+from opendbc.car.honda.radar_relay import relay_param_mask
+from opendbc.car.honda.stock_aol import BOSCH_WORDS, qualified
+from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, RADAR_RELAY_FW_VERSIONS, configure_insight_gas_offset, \
+                                     insight_gas_offset_enabled
+from openpilot.common.params import Params
+from openpilot.starpilot.car.honda.aol import native_accepts_cp, native_profile_supported, policy_for
+from openpilot.starpilot.car.honda.radar_relay_settings import prepare
+
+STOCK_RADAR = b'36802-TVA-A170\x00\x00'
+PLUS_RADAR = b'36802+TVA+A170\x00\x00'
+
+
+def vehicle(car=CAR.HONDA_ACCORD, radar_fw=STOCK_RADAR, alpha_long=True):
+  car_fw = [structs.CarParams.CarFw(ecu=structs.CarParams.Ecu.fwdRadar, fwVersion=radar_fw,
+                                    address=0x18DAB0F1, subAddress=0)]
+  cp = CarInterface.get_params(car, {0: {}, 1: {}, 2: {}}, car_fw, alpha_long, False, False)
+  cp.carFw = car_fw
+  return cp
+
+
+def params_with(radar_relay):
+  temporary = tempfile.TemporaryDirectory()
+  p = Params(temporary.name)
+  if radar_relay is not None:
+    p.put_bool("RadarRelay", radar_relay, block=True)
+  return p, temporary
+
+
+class TestRadarRelayParam(unittest.TestCase):
+  def test_stock_radar_relay_off_even_with_param_on(self):
+    # a stock radar: _get_params does not set RADAR_RELAY_FW, so the hook never enables relay
+    cp = vehicle(radar_fw=STOCK_RADAR)
+    self.assertFalse(cp.flags & HondaFlags.RADAR_RELAY_FW)
+    p, tmp = params_with(True)
+    try:
+      cp = prepare(cp, p)
+    finally:
+      tmp.cleanup()
+    self.assertFalse(cp.flags & HondaFlags.RADAR_RELAY)
+    self.assertFalse(cp.safetyConfigs[-1].safetyParam & HondaSafetyFlags.RADAR_RELAY)
+
+  def test_plus_radar_param_on_sets_flag_and_safety_param(self):
+    cp = vehicle(radar_fw=PLUS_RADAR)
+    self.assertTrue(cp.flags & HondaFlags.RADAR_RELAY_FW)
+    self.assertTrue(cp.openpilotLongitudinalControl)
+    p, tmp = params_with(True)
+    try:
+      cp = prepare(cp, p)
+    finally:
+      tmp.cleanup()
+    self.assertTrue(cp.flags & HondaFlags.RADAR_RELAY)
+    self.assertTrue(cp.safetyConfigs[-1].safetyParam & HondaSafetyFlags.RADAR_RELAY)
+
+  def test_plus_radar_param_on_init_does_not_silence_radar(self):
+    cp = vehicle(radar_fw=PLUS_RADAR)
+    p, tmp = params_with(True)
+    try:
+      cp = prepare(cp, p)
+    finally:
+      tmp.cleanup()
+    self.assertTrue(cp.flags & HondaFlags.RADAR_RELAY)
+    with mock.patch("opendbc.car.honda.interface.disable_ecu") as disable:
+      CarInterface.init(cp, can_recv=None, can_send=None)
+      disable.assert_not_called()   # the relay leaves the radar on
+
+  def test_plus_radar_param_off_is_todays_behaviour(self):
+    # '+' radar with the param off: no RADAR_RELAY flag, no safety bit, and init silences the radar (stock)
+    cp = vehicle(radar_fw=PLUS_RADAR)
+    p, tmp = params_with(False)
+    try:
+      cp = prepare(cp, p)
+    finally:
+      tmp.cleanup()
+    self.assertTrue(cp.flags & HondaFlags.RADAR_RELAY_FW)
+    self.assertFalse(cp.flags & HondaFlags.RADAR_RELAY)
+    self.assertFalse(cp.safetyConfigs[-1].safetyParam & HondaSafetyFlags.RADAR_RELAY)
+    with mock.patch("opendbc.car.honda.interface.disable_ecu") as disable:
+      CarInterface.init(cp, can_recv=None, can_send=None)
+      disable.assert_called_once()   # stock: the radar is silenced
+
+  def test_no_param_defaults_off(self):
+    # the param unset (default off): a '+' radar does not get relay mode
+    cp = vehicle(radar_fw=PLUS_RADAR)
+    p, tmp = params_with(None)
+    try:
+      cp = prepare(cp, p)
+    finally:
+      tmp.cleanup()
+    self.assertFalse(cp.flags & HondaFlags.RADAR_RELAY)
+
+  def _aol_cp(self, relay):
+    """As card does: params, startup hook, then the AOL policy's additions."""
+    cp = vehicle(radar_fw=PLUS_RADAR)
+    cp.fingerprintSource = structs.CarParams.FingerprintSource.fw
+    cp.transmissionType = structs.CarParams.TransmissionType.automatic   # get_params saw no gear frame
+    p, tmp = params_with(relay)
+    try:
+      cp = prepare(cp, p)
+    finally:
+      tmp.cleanup()
+    policy = policy_for(cp)
+    cp.safetyConfigs[-1].safetyParam |= policy.safety_param_addition
+    cp.alternativeExperience |= policy.alternative_experience_addition
+    return cp, policy
+
+  def test_always_on_lateral_survives_the_patched_radar(self):
+    # AOL checks the flags against a list and the safety word exactly: neither the patched radar nor its relay may drop it
+    for relay in (False, True):
+      with self.subTest(relay=relay):
+        cp, policy = self._aol_cp(relay)
+        param = int(cp.safetyConfigs[-1].safetyParam)
+        self.assertEqual(relay_param_mask(param), 576 if relay else 0)
+        self.assertTrue(policy.intent_supported and policy.explicit_latch)
+        self.assertTrue(qualified(cp, marked_only=True))
+        self.assertTrue(native_accepts_cp(cp, int(structs.CarParams.SafetyModel.hondaBosch), param))
+
+  def test_relay_bit_must_match_the_flag(self):
+    cp, _ = self._aol_cp(False)
+    word = int(cp.safetyConfigs[-1].safetyParam)
+    for bits in (512, 64, 576):
+      cp.safetyConfigs[-1].safetyParam = word | bits
+      self.assertFalse(qualified(cp, marked_only=True))
+
+  def test_relay_bit_is_no_other_word(self):
+    # no word StarPilot already uses reads as a relay (512 is also its STOCK_TJA / NIDEC_PEDAL_AOL / INSIGHT_GAS_OFFSET bit)
+    self.assertEqual({w for w in BOSCH_WORDS if relay_param_mask(w)}, set())
+    bosch = int(structs.CarParams.SafetyModel.hondaBosch)
+    self.assertTrue(native_profile_supported(bosch, 2082 | 576))
+    for word in (2082 | 512, 2082 | 64, 2082 | 576 | 1024):
+      self.assertFalse(native_profile_supported(bosch, word))
+
+  def test_no_relay_next_to_the_insights_signed_gas(self):
+    # the two never share a flag or a word, whichever is chosen first
+    self.assertFalse(HondaFlags.INSIGHT_GAS_OFFSET & (HondaFlags.RADAR_RELAY_FW | HondaFlags.RADAR_RELAY))
+    for relay_first in (True, False):
+      with self.subTest(relay_first=relay_first):
+        cp = vehicle(car=CAR.HONDA_INSIGHT, radar_fw=PLUS_RADAR)
+        cp.fingerprintSource = structs.CarParams.FingerprintSource.fw
+        cp.brand = "honda"
+        p, tmp = params_with(True)
+        try:
+          if relay_first:
+            cp = prepare(cp, p)
+          self.assertEqual(configure_insight_gas_offset(cp), not relay_first)
+          cp = prepare(cp, p)
+        finally:
+          tmp.cleanup()
+        self.assertEqual(int(cp.safetyConfigs[-1].safetyParam), 578 if relay_first else 514)
+        self.assertEqual(bool(cp.flags & HondaFlags.RADAR_RELAY), relay_first)
+        self.assertEqual(insight_gas_offset_enabled(cp), not relay_first)
+
+  def test_settings_change_nothing_without_a_listed_radar(self):
+    for car, radar_fw in ((CAR.HONDA_ACCORD, STOCK_RADAR), (CAR.HONDA_ACCORD, b'36802,TVA,A170\x00\x00'),
+                          (CAR.HONDA_CIVIC_BOSCH, b'36802-TBA-A160\x00\x00'), (CAR.HONDA_CRV_5G, b'36802-TLA-A070\x00\x00')):
+      with self.subTest(car=car, radar_fw=radar_fw):
+        cp = vehicle(car, radar_fw)
+        self.assertTrue(cp.openpilotLongitudinalControl)
+        before = cp.to_dict()
+        p, tmp = params_with(True)
+        try:
+          self.assertEqual(prepare(cp, p).to_dict(), before)
+        finally:
+          tmp.cleanup()
+
+  def test_every_listed_radar_belongs_to_one_car(self):
+    # the list says what the radar can do, FW_VERSIONS which car it is in: a radar missing there would leave its car unrecognized
+    radars = {car: {v.split(b"\x00", 1)[0] for (ecu, *_), versions in ecus.items() if ecu == structs.CarParams.Ecu.fwdRadar for v in versions}
+              for car, ecus in FW_VERSIONS.items()}
+    for fw in RADAR_RELAY_FW_VERSIONS:
+      self.assertEqual(sum(fw in versions for versions in radars.values()), 1, fw)
+
+
+if __name__ == "__main__":
+  unittest.main()

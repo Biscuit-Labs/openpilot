@@ -119,9 +119,10 @@ HONDA_ENGINE_ON_FRAMES = int(11. / DT_CTRL)
 
 
 def honda_radar_needs_engine(CP) -> bool:
-  # same cars as the radar disable in honda/interface.py init(). A hybrid can be ready to drive with the engine off, the Honda e has none.
+  # same cars as the radar disable in honda/interface.py init(), so not with the radar relay: that radar stays on. A hybrid can be ready
+  # to drive with the engine off, the Honda e has none.
   return CP.brand == "honda" and not CP.passive and CP.openpilotLongitudinalControl and \
-    bool(CP.flags & HondaFlags.BOSCH) and not CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.HYBRID) and \
+    bool(CP.flags & HondaFlags.BOSCH) and not CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.HYBRID | HondaFlags.RADAR_RELAY) and \
     CP.carFingerprint not in (HONDA.HONDA_E, HONDA.HONDA_E_ADVANCE)
 
 

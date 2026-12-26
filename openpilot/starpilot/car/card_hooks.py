@@ -29,9 +29,11 @@ def lkas_arm_only(params, policy) -> bool:
 
 
 def prepare_cp(cp, params):
-  """Honda modified-EPS angle mode, before the interface exists (it sets steerControlType)."""
-  from openpilot.starpilot.car.honda.angle_mode_settings import prepare
-  return prepare(cp, params)
+  """Honda modified-EPS angle mode (it sets steerControlType) and the radar relay (it sets its flag and safety bits), before the
+  interface exists."""
+  from openpilot.starpilot.car.honda.angle_mode_settings import prepare as prepare_angle_mode
+  from openpilot.starpilot.car.honda.radar_relay_settings import prepare as prepare_radar_relay
+  return prepare_radar_relay(prepare_angle_mode(cp, params), params)
 
 
 def aol_settings(card, policy, replay):

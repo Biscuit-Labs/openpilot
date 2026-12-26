@@ -93,10 +93,10 @@ HANDBACK_JERK = 3.0                   # m/s^3: lateral jerk of the trajectory cl
 HANDBACK_RATE_DEG_S = 80.0            # and never faster than this (parking speeds, where the jerk bound is loose)
 PLAN_RATE_ALPHA, PLAN_RATE_MAX = 0.2, 200.0   # the plan's own rate (deg/s): first-order filter per frame, clamp
 OVERRIDE_FOLLOW_PARAM = "HondaEpsOverrideFollow"   # BOOL, default "1" (params_keys.h)
-# Rack end (2026-12-26, tester drive: the wheel stood at 371 deg while the target went on to 530; no push, and the tracking monitor dropped
-# steering for 1 s). The EPS eases its push off between 345 and 385 deg (rack-linear, 308-342 at the wheel; the wheel turns to about
-# 408) and gives none beyond. A target further out than this adds no push, only angle that has to come back.
-RACK_TARGET_MAX_DEG = 420.0           # 385 + the 35 deg of lead from which the EPS pushes with all it has
+# Rack end (2026-12-26, tester drive: the wheel stood at 371 deg while the target went on to 530, and the tracking monitor dropped steering
+# for 1 s). The EPS clamps its own target at 370 deg (rack-linear, 328 at the wheel; the wheel turns to about 408) and eases its push off
+# between 345 and 385, so a target further out moves nothing, it only has to come back.
+RACK_TARGET_MAX_DEG = 420.0           # 50 deg past the EPS's clamp; the tracking monitor allows 3 + 0.15 x 420 = 66
 # The EPS's own override (firmware, A160 / A150 / A340 alike): beyond EPS_YIELD_ON for EPS_YIELD_ON_S its push is off, and it returns only
 # after EPS_YIELD_OFF_S below EPS_YIELD_OFF. A light hand can keep it off for seconds after steeringPressed has ended (same drive).
 EPS_YIELD_ON, EPS_YIELD_OFF = 2550.0, 600.0     # STEER_TORQUE_SENSOR counts (0.001 Nm)

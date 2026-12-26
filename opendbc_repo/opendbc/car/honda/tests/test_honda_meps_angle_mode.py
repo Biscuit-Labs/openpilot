@@ -444,17 +444,37 @@ def test_release_fade_is_shorter_than_the_engage_fade():
   assert rel[-1] > eng[-1] + 0.2                     # the release fade hands the wheel back sooner
 
 
-def test_press_follow_respects_the_per_frame_step():
-  # a wheel moving faster than the sender's per-frame step: the sent angle follows at most one step per frame
+@pytest.mark.parametrize("v", [1.0, 2.0, 4.9, 5.5, 6.5, 8.0, 10.0, 11.5])
+def test_press_follow_respects_the_per_frame_step(v):
+  # a wheel moving faster than the follow step: the sent angle follows at most one follow step per frame, which is
+  # 0.6 x the EPS jump threshold and never more than the jerk step panda allows
   s = cam.AngleModeSender(PROFILE)
-  s.update(False, 0.0, 0.0, 2.0, True)
-  s.update(True, 0.0, 0.0, 2.0, True, override_follow=True)
-  step = min(float(np.interp(2.0, cam._V, cam.ANGLE_STEP_DEG)), cam.std_angle_step(2.0, PROFILE))
-  prev = s.out_angle
-  for k in range(1, 60):
-    s.update(True, 0.0, -8.0 * k, 2.0, True, -800.0, driver_pressed=True, override_follow=True)
+  s.update(False, 0.0, 0.0, v, True)
+  s.update(True, 0.0, 0.0, v, True, override_follow=True)
+  step = min(0.6 * float(np.interp(v, cam._V, cam.EPS_JUMP_DEG)), cam.std_angle_step(v, PROFILE))
+  prev, moved = s.out_angle, 0.0
+  for k in range(1, 30):
+    s.update(True, 0.0, -8.0 * k, v, True, -800.0, driver_pressed=True, override_follow=True)
     assert abs(s.out_angle - prev) <= step + 1e-9
+    moved = max(moved, abs(s.out_angle - prev))
     prev = s.out_angle
+  assert moved == pytest.approx(step, abs=1e-6)   # and it does use the whole step
+
+
+def test_press_follow_keeps_up_with_a_fast_hand():
+  # 12-23 drives: hands unwinding at 230-550 deg/s. At 240 deg/s the target is on the wheel again within 0.2 s of the
+  # hand slowing down, where the reference-slew step (1.53 deg/frame) was still 60 deg behind
+  assert cam.FOLLOW_STEP_DEG[0] == pytest.approx(2.4) and max(cam.ANGLE_STEP_DEG) == pytest.approx(1.53)
+  s = cam.AngleModeSender(PROFILE)
+  s.update(False, 0.0, 300.0, 3.0, True)
+  wheel = 300.0
+  for k in range(150):   # 0.3 s settling on the plan, then the hand: 0.5 s at 350 deg/s, 0.4 s at 100 deg/s
+    rate = 0.0 if k < 30 else (-350.0 if k < 80 else -100.0)
+    wheel += rate * cam.DT_CTRL
+    s.update(True, 300.0, wheel, 3.0, True, rate, cam.ENGAGE_FADE_S, driver_pressed=k >= 30, override_follow=True)
+    if k == 79:
+      assert 50.0 < s.out_angle - wheel < 60.0     # behind while the hand is faster than the step
+  assert abs(s.out_angle - wheel) < 2.5            # caught up before the release
 
 
 @pytest.mark.parametrize("v", [3.0, 6.0, 9.0, 11.5])

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
+import functools
 import json
 import math
 from pathlib import Path
@@ -223,8 +224,34 @@ def _stock_torque_default(cp) -> bool:
           (cp.safetyConfigs[0].safetyParam & ~STOP_AND_GO) == SubaruSafetyFlags.EARLY_GLOBAL_TORQUE)
 
 
-def default_selection(CP) -> ControllerSelection:
-  if _stock_torque_default(CP) and torque_choice_cp(CP) is not None:
+@functools.cache
+def _native_pid_fingerprint(fingerprint: str) -> bool:
+  try:
+    from opendbc.car.car_helpers import interfaces
+    return interfaces[fingerprint].get_non_essential_params(fingerprint).lateralTuning.which() == 'pid'
+  except Exception:
+    return False
+
+
+def honda_native_pid(cp) -> bool:
+  """A Honda whose own tune is PID (not a torque-tune car). True on the stock CarParams and also on the published ones
+  after prepare_controller has converted them to the torque controller, so the converted cars stay recognizable."""
+  try:
+    return bool(cp.brand == 'honda' and (cp.lateralTuning.which() == 'pid' or _native_pid_fingerprint(str(cp.carFingerprint))))
+  except (AttributeError, TypeError, ValueError, OverflowError):
+    return False
+
+
+def _honda_pid_torque_default(cp) -> bool:
+  """A PID-tuned Honda that is not in ATM/MEPS angle mode defaults to the stock torque controller (Torque Controller choice)."""
+  if not honda_native_pid(cp):
+    return False
+  from opendbc.car.honda.values import HondaFlags
+  return not (cp.flags & HondaFlags.MEPS_ANGLE_MODE)
+
+
+def _default_selection(CP) -> ControllerSelection:
+  if (_stock_torque_default(CP) or _honda_pid_torque_default(CP)) and torque_choice_cp(CP) is not None:
     return ControllerSelection(ControllerMode.STANDARD, 'generic', 'default', force_torque=True)
   policy = policy_for(CP)
   use_starpilot = policy is not None and CP.brand != 'ford'
@@ -272,7 +299,7 @@ def replace_mode(raw: bytes | None, CP, mode: ControllerMode, *, force_torque: b
   document = {'version': DOCUMENT_VERSION, 'vehicles': {}} if raw is None else parse_document(raw)
   vehicles = dict(document['vehicles'])
   vehicles[str(CP.carFingerprint)] = {'brand': str(CP.brand), 'mode': mode.value}
-  if force_torque or (_stock_torque_default(CP) and mode == ControllerMode.STANDARD):
+  if force_torque or ((_stock_torque_default(CP) or _honda_pid_torque_default(CP)) and mode == ControllerMode.STANDARD):
     vehicles[str(CP.carFingerprint)]['forceTorque'] = force_torque
   encoded = json.dumps({'version': DOCUMENT_VERSION, 'vehicles': vehicles},
                        sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
@@ -281,8 +308,27 @@ def replace_mode(raw: bytes | None, CP, mode: ControllerMode, *, force_torque: b
   return encoded
 
 
+def default_selection(CP) -> ControllerSelection:
+  return honda_override(CP, _default_selection(CP))
+
+
+def honda_override(CP, selection: ControllerSelection) -> ControllerSelection:
+  """StarPilot Controller is not available on Honda: a StarPilot default or saved entry resolves to ControllerMode.STANDARD
+  (the stock torque controller, which the Honda steering auto-learner builds on, or the ATM angle controller). force_torque
+  is kept, so a saved StarPilot + force_torque entry becomes STANDARD + force_torque (the Torque Controller choice). Every
+  selection reader (latcontrol_torque, UI, flm) goes through default_selection / selection_from_bytes, so all of them agree;
+  other brands are returned untouched."""
+  if selection.mode != ControllerMode.STARPILOT or CP.brand != 'honda':
+    return selection
+  return replace(selection, mode=ControllerMode.STANDARD)
+
+
 def selection_from_bytes(CP, raw: bytes | None) -> ControllerSelection:
-  default = default_selection(CP)
+  return honda_override(CP, _selection_from_bytes(CP, raw))
+
+
+def _selection_from_bytes(CP, raw: bytes | None) -> ControllerSelection:
+  default = _default_selection(CP)
   if raw is None:
     return default
   try:
@@ -291,8 +337,8 @@ def selection_from_bytes(CP, raw: bytes | None) -> ControllerSelection:
       return default
     # Previous Stock Controller entries omitted forceTorque. Apply the new
     # default to those entries and honor explicit PID choices saved afterward.
-    if default.force_torque and choice['mode'] == ControllerMode.STANDARD and 'forceTorque' not in choice:
-      return default
+    if default.force_torque and choice['mode'] == ControllerMode.STANDARD and 'forceTorque' not in choice and CP.brand != 'honda':
+      return default   # Honda: a saved entry without forceTorque is an explicit PID choice and stays PID
     force_torque = choice.get('forceTorque', False)
     choice_cp = torque_choice_cp(CP) if force_torque else CP
     policy = policy_for(choice_cp) if choice_cp is not None else None

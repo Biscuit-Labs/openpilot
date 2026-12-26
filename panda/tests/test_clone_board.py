@@ -27,9 +27,11 @@ def test_other_mcus_keep_the_large_chunk():
   assert set(sizes) == {0x200} and sum(sizes) == 0x400
 
 
-def _panda(reply, bootstub=False, usb=True):
+def _panda(reply, bootstub=False, usb=True, descriptor=None):
   panda = Panda.__new__(Panda)
   panda._handle = MagicMock(spec=PandaUsbHandle if usb else PandaSpiHandle)
+  if usb:
+    panda._handle.bootstub_hw_type = descriptor
   panda._handle.controlRead.return_value = reply
   panda.bootstub = bootstub
   return panda
@@ -49,10 +51,16 @@ def test_the_remapped_type_is_an_f4():
   assert _panda(b"\x05").get_mcu_type() == McuType.F4
 
 
-def test_unknown_usb_bootstub_is_a_dos():
-  panda = _panda(Panda.HW_TYPE_UNKNOWN, bootstub=True, usb=True)
+@pytest.mark.parametrize("descriptor", [None, b"\x00", b"\x23"])
+def test_unknown_usb_bootstub_is_a_dos(descriptor):
+  panda = _panda(Panda.HW_TYPE_UNKNOWN, bootstub=True, usb=True, descriptor=descriptor)
   assert panda.get_type() == Panda.HW_TYPE_DOS
   assert panda.get_mcu_type() == McuType.F4
+
+
+@pytest.mark.parametrize("descriptor", Panda.SUPPORTED_DEVICES)
+def test_unknown_bootstub_whose_descriptor_names_a_board_stays_unknown(descriptor):
+  assert _panda(Panda.HW_TYPE_UNKNOWN, bootstub=True, descriptor=descriptor).get_type() == Panda.HW_TYPE_UNKNOWN
 
 
 @pytest.mark.parametrize("bootstub,usb", [(False, True), (True, False)])

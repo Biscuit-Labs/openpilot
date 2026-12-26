@@ -26,6 +26,51 @@ def arm_selected(rt: Runtime) -> None:
 
 
 class TestCurveRuntime(unittest.TestCase):
+  def test_clear_road_cruise_raise_is_not_a_ceiling(self):
+    rt = Runtime(enabled=True)
+    cruise = 15.0
+    for n in range(1, 120):
+      if n >= 28 and n % 14 == 0:
+        cruise += 5 / 3.6
+      straight = CurveProfile((0.0,), (0.0,), BASE + n * 50_000_000)
+      self.assertIsNone(rt.step(frame(n, profile=straight, cruise_mps=cruise, ego_mps=14.0, measured_curvature=0.0)).ceiling_mps)
+
+  def test_curve_right_after_cruise_raise_keeps_its_ceiling(self):
+    rt = Runtime(enabled=True)
+    for n in range(1, 40):
+      now = BASE + n * 50_000_000
+      profile = CurveProfile((0.0,), (0.0,), now) if n < 22 else CurveProfile((0.008,), (50.0,), now)
+      cruise = 20.0 + (5 / 3.6 if n >= 21 else 0.0)
+      ceiling = rt.step(frame(n, profile=profile, cruise_mps=cruise, ego_mps=19.0, measured_curvature=0.0)).ceiling_mps
+      if n == 21:
+        self.assertIsNone(ceiling)
+        self.assertTrue(rt.cruise_lag)
+      if n >= 22:
+        self.assertIsNotNone(ceiling)
+        self.assertEqual(ceiling, rt.filter.target)
+
+  def test_cruise_raise_during_curve_release_keeps_its_ceiling(self):
+    rt = Runtime(enabled=True)
+    for n in range(1, 40):
+      now = BASE + n * 50_000_000
+      profile = CurveProfile((0.008,), (50.0,), now) if 20 <= n < 25 else CurveProfile((0.0,), (0.0,), now)
+      cruise = 20.0 + (5 / 3.6 if n >= 26 else 0.0)
+      result = rt.step(frame(n, profile=profile, cruise_mps=cruise, ego_mps=20.0, measured_curvature=0.0))
+      self.assertFalse(rt.cruise_lag)
+      if n >= 26 and rt.filter.target is not None and rt.filter.target < cruise - 0.5:
+        self.assertEqual(result.ceiling_mps, rt.filter.target)
+
+  def test_stale_frames_restart_clear_road_wait(self):
+    rt = Runtime(enabled=True)
+    for n in range(1, 30):
+      rt.step(frame(n, profile=CurveProfile((0.0,), (0.0,), BASE + n * 50_000_000), cruise_mps=15.0, ego_mps=14.0,
+                    measured_curvature=0.0))
+    rt.step(frame(30, inputs_fresh=False, cruise_mps=15.0, ego_mps=14.0, measured_curvature=0.0))
+    self.assertEqual(rt.clear_ns, 0)
+    rt.step(frame(31, profile=CurveProfile((0.0,), (0.0,), BASE + 31 * 50_000_000), cruise_mps=15.0 + 5 / 3.6,
+                  ego_mps=14.0, measured_curvature=0.0))
+    self.assertFalse(rt.cruise_lag)
+
   def test_disabled_diagnostic_has_no_authority(self):
     result = Runtime(enabled=False).step(frame(1))
     assert result.candidate_mps is not None
@@ -109,6 +154,47 @@ class TestCurveRuntime(unittest.TestCase):
     self.assertIsNone(rt.step(frame(3, model_ns=BASE + 500_000_000)).ceiling_mps)
     self.assertIsNotNone(rt.step(frame(4)).ceiling_mps)
     self.assertIsNotNone(rt.step(frame(20)).ceiling_mps)  # discontinuity resets filter, then fresh frame can rearm
+
+  def test_repeated_model_frame_holds_ceiling_then_expires(self):
+    rt = Runtime(enabled=True)
+    for n in range(1, 4):
+      last = frame(n)
+      first = rt.step(last)
+      rt.confirm_applied(last.now_ns, applied=True)
+    self.assertIsNotNone(first.ceiling_mps)
+
+    def repeat(n: int) -> Frame:
+      return frame(n, model_ns=last.model_ns, profile=CurveProfile((0.01,), (0.0,), last.model_ns))
+
+    # Planner tick with no new model frame: ceiling and reason survive, flicker pattern ON/dup/ON/dup.
+    for n in range(4, 10, 2):
+      dup = rt.step(repeat(n))
+      self.assertIsNotNone(dup.ceiling_mps)
+      self.assertEqual(dup.reason, 'available')
+      rt.confirm_applied(repeat(n).now_ns, applied=True)
+      new = rt.step(frame(n + 1))
+      self.assertIsNotNone(new.ceiling_mps)
+      rt.confirm_applied(frame(n + 1).now_ns, applied=True)
+      last = frame(n + 1)
+    # Bound: repeats keep the ceiling only while the step bound holds, then drop it.
+    base = frame(20)
+    rt.step(base)
+    rt.confirm_applied(base.now_ns, applied=True)
+    stale_profile = CurveProfile((0.01,), (0.0,), base.model_ns)
+    results = [rt.step(frame(20 + k, model_ns=base.model_ns, profile=stale_profile)).ceiling_mps is not None
+               for k in range(1, 6)]
+    self.assertEqual(results, [True, True, True, False, False])
+
+  def test_repeated_model_frame_with_other_invalid_evidence_still_drops(self):
+    for override in ({'inputs_fresh': False}, {'profile': None}):
+      with self.subTest(override=override):
+        rt = Runtime(enabled=True)
+        for n in range(1, 4):
+          last = frame(n)
+          rt.step(last)
+        kwargs = {'model_ns': last.model_ns, 'profile': CurveProfile((0.01,), (0.0,), last.model_ns), **override}
+        dup = frame(4, **kwargs)
+        self.assertIsNone(rt.step(dup).ceiling_mps)
 
   def test_isolated_stale_frame_holds_target_without_ceiling(self):
     rt = Runtime(enabled=True)
@@ -227,6 +313,18 @@ class TestCurveRuntime(unittest.TestCase):
     self.assertIsNone(rt2.step(frame(1, following_lead=None)).ceiling_mps)
     self.assertIsNone(rt2.step(frame(2, following_lead=True)).ceiling_mps)
     self.assertIsNotNone(rt2.step(frame(3, following_lead=False)).ceiling_mps)
+
+  def test_saturated_steering_takes_no_training_sample(self):
+    free = Runtime(enabled=True)
+    for n in range(1, 150):
+      free.step(frame(n, long_active=False))
+    self.assertGreater(free.curve.revision, 0)
+    saturated = Runtime(enabled=True)
+    for n in range(1, 150):
+      result = saturated.step(frame(n, long_active=False, steer_saturated=True))
+      self.assertFalse(result.training)
+    self.assertEqual(saturated.curve.revision, 0)
+    self.assertEqual(result.learning_reason, 'learning_steer_saturated')
 
   def test_learning_holds_after_radar_lead_dropout(self):
     rt = Runtime(enabled=True)

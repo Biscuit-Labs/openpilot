@@ -2,8 +2,10 @@
 
 ICBM (Honda Bosch radar on stock ACC), the engage speed / Set Speed Assist reads, the stock-planner latch, the seatbelt
 check, the Honda modified-EPS fault text and angle mode, the Honda override shield, the LKAS-only AOL arm, the Honda
-linear-angle companion and the Bosch-A radar point statuses. Each function runs at the same point card ran it before.
+linear-angle companion, the Bosch-A radar point statuses and the Honda brake source (moved out for card's size limit).
+Each function runs at the same point card ran it before.
 """
+from opendbc.car.honda.stock_aol import qualified as qualified_honda_stock_aol
 from openpilot.cereal import messaging
 
 
@@ -28,7 +30,7 @@ def lkas_arm_only(params, policy) -> bool:
 
 def prepare_cp(cp, params):
   """Honda modified-EPS angle mode, before the interface exists (it sets steerControlType)."""
-  from openpilot.starpilot.car.honda.honda_meps_angle_mode import prepare
+  from openpilot.starpilot.car.honda.angle_mode_settings import prepare
   return prepare(cp, params)
 
 
@@ -46,13 +48,13 @@ def refresh_aol_settings(card):
 def init_late(card):
   """Once the interface exists, before VCruiseHelper. ICBM is read once, here: on only for Honda Bosch with radar on
   stock ACC."""
-  from opendbc.car.honda.eps_fault_text import FaultTextPublisher
-  from opendbc.car.honda.modified_eps import modified_eps
+  from opendbc.car.honda.meps.fault_text import FaultTextPublisher
+  from opendbc.car.honda.meps.modified_eps import modified_eps
   from openpilot.selfdrive.car.cruise import read_engage_at_set_speed, read_engage_speed_mph, read_set_speed_assist
-  from openpilot.starpilot.car.honda import icbm_caller
+  from openpilot.starpilot.car.honda.icbm_planner import icbm_active
   from openpilot.starpilot.longitudinal.planner_selection import read_selection
   card.honda_eps_fault_text = FaultTextPublisher() if modified_eps(card.CP) else None  # names the EPS interlock fault
-  card.icbm_on = card.icbm_requested and icbm_caller.eligible(card.CP)
+  card.icbm_on = icbm_active(card.CP, card.icbm_requested)  # the planner switch uses the same predicate (passive/dashcamOnly/notCar are off)
   card.engage_at_set_speed = read_engage_at_set_speed(card.params)
   card.set_speed_assist = read_set_speed_assist(card.params)
   card.engage_speed_mph = read_engage_speed_mph(card.params)
@@ -64,6 +66,20 @@ def refresh(card):
   card.engage_at_set_speed = read_engage_at_set_speed(card.params)
   card.set_speed_assist = read_set_speed_assist(card.params)
   card.engage_speed_mph = read_engage_speed_mph(card.params)
+
+
+def refresh_control_settings(card):
+  """Once a second on card's settings thread: the settings and the learned gas value of the control loop. A read or write
+  that has to wait for the disk must not hold carState back."""
+  controller = card.CI.CC
+  long = getattr(controller, 'bosch_longitudinal', None)
+  for source in (getattr(card, 'seatbelt_check', None), getattr(controller, 'modified_eps_settings', None),
+                 getattr(controller, 'bcan_blinker_settings', None), getattr(controller, 'dash_fault_settings', None)):
+    if source is not None:
+      source.refresh_settings()
+  store = getattr(long, 'gas_alpha_store', None)
+  if store is not None:
+    store.save_pending()
 
 
 def slc_cp(card):
@@ -165,3 +181,27 @@ def update_icbm(card, CS, CC, now_nanos):
   if card.icbm_on:
     from openpilot.starpilot.car.honda.icbm_caller import update
     update(card, CS, CC, now_nanos)
+
+
+def honda_brake_source(car, CS, now_ns: int) -> int:
+  """Card.aol_honda_brake_source, kept here so card.py stays under the 120 KB file limit."""
+  observation = getattr(car, '_aol_can_observation', None)
+  if (not CS.brakePressed or not qualified_honda_stock_aol(car.CP, marked_only=True) or
+      observation is None or observation[0] is not CS):
+    return 0
+  from opendbc.car import Bus
+  from opendbc.car.honda.values import HondaFlags
+  parser = car.CI.can_parsers[Bus.pt]
+  message = 'BRAKE_MODULE' if car.CP.flags & HondaFlags.BOSCH_ALT_BRAKE else 'POWERTRAIN_DATA'
+  signals = parser.vl.get(message, {})
+  # Match the real parser's applied-brake or two-sample switch decision.
+  brake = bool(signals.get('BRAKE_PRESSED', 0) or message == 'POWERTRAIN_DATA' and
+               signals.get('BRAKE_SWITCH', 0) and car.CI.CS.brake_switch_active)
+  stamp = int(parser.ts_nanos.get(message, {}).get('BRAKE_PRESSED', 0))
+  _, received_ns, can_source_ns, boot_ns = observation
+  # CANParser/CAN batch use BOOTTIME; retain the original MONOTONIC receipt.
+  if (not brake or not 0 < received_ns <= now_ns or now_ns - received_ns > 30_000_000 or
+      not 0 < stamp <= can_source_ns <= boot_ns or boot_ns - stamp > 30_000_000 or
+      can_source_ns - stamp > 30_000_000):
+    return 0
+  return received_ns

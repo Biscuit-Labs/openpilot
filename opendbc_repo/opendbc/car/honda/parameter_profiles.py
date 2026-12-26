@@ -47,6 +47,9 @@ def longitudinal_eligible(cp):
 
 
 def stopping_decel_rate(cp):
+  from opendbc.car.honda.values import insight_gas_offset_enabled
+  if insight_gas_offset_enabled(cp):
+    return 1.0  # The Insight's 50 Hz controller applies its own final stop ramp.
   return 0.3 if longitudinal_eligible(cp) else None
 
 

@@ -8,7 +8,7 @@ from typing import Any, TYPE_CHECKING
 import weakref
 
 import numpy as np
-from tinygrad import Tensor, dtypes
+from tinygrad import Device, Tensor, dtypes
 
 from openpilot.cereal import log
 from openpilot.selfdrive.controls.lib.drive_helpers import MIN_SPEED, smooth_value
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 SUPPORTED_VERSIONS = frozenset(f"v{version}" for version in range(8, 17))
 REQUIRED_OUTPUTS = frozenset(("plan", "lane_lines", "lane_lines_prob", "road_edges", "lead", "lead_prob",
                               "meta", "desire_pred", "pose", "wide_from_device_euler", "road_transform"))
+BEHAVIOR_COND = float(os.getenv("BEHAVIOR_COND", "1.0"))
 
 
 @dataclass(frozen=True)
@@ -50,7 +51,7 @@ class SharedCameraWarp:
 def load_verified_model(cam_w: int, cam_h: int, artifact_path: Path, behavior_version: str, chestnut: bool,
                         model_id: str, expected_sha256: str | None, *, root: Path | None = None,
                         coherent_warp: Callable[[Any], None] | None = None) -> tuple["CatalogModelState", PreparedArtifact]:
-  from openpilot.starpilot.models.manager import ROOT, state_lock
+  from openpilot.starpilot.models.manager import ROOT, catalog, state_lock
 
   if expected_sha256 is None:
     raise ValueError("selected catalog model has no verified digest")
@@ -59,11 +60,19 @@ def load_verified_model(cam_w: int, cam_h: int, artifact_path: Path, behavior_ve
     prepared = prepare_artifact(artifact_path, identity)
     if prepared.sha256 != expected_sha256:
       raise ValueError("selected catalog model changed before loading")
-    if model_id == "chronos":
+    from openpilot.starpilot.models.chronos_plan import CHRONOS_RELEASES, ROAD_CONTEXT_FORMAT, road_context_release
+    release = CHRONOS_RELEASES.get(model_id)
+    row = catalog(ROOT if root is None else root).get(model_id, {}) if release is None and not chestnut else {}
+    road_context = row.get("artifact_format") == ROAD_CONTEXT_FORMAT
+    if road_context:
+      if row["artifact_sha256"] != expected_sha256:
+        raise ValueError("Road-context catalog identity changed before loading")
+      release = road_context_release(row)
+    if release is not None:
       from openpilot.starpilot.models.chronos import ChronosModelState
       if chestnut or behavior_version != "v16":
         raise ValueError("Chronos requires its on-device v16 configuration")
-      model = ChronosModelState(cam_w, cam_h, artifact_path)
+      model = ChronosModelState(cam_w, cam_h, artifact_path, release, road_context=road_context)
     else:
       model = CatalogModelState(cam_w, cam_h, artifact_path, behavior_version, chestnut)
     if coherent_warp is not None:
@@ -190,6 +199,7 @@ class CatalogModelState:
     self.onnx_history = self.model_type == "supercombo" and bool(self.metadata["model"].get("state_pairs"))
     self.queue_device = artifact["execution_device"]
     self.warp_device = artifact["warp_device"]
+    self._mapped_camera_transforms = self.onnx_history and self.metadata["model"].get("mapped_camera_transforms", False)
     if (not isinstance(self.queue_device, str) or not isinstance(self.warp_device, str) or
         chestnut != (self.queue_device.rsplit("+", 1)[-1].split(":", 1)[0] == "AMD")):
       raise ValueError("catalog model execution hardware mismatch")
@@ -248,6 +258,8 @@ class CatalogModelState:
     else:
       self.input_queues, self.npy = make_split_input_queues(self.metadata["vision"]["input_shapes"], self.policy_input_shapes,
                                                          self.frame_skip, self.queue_device)
+    if "behavior_cond" in self.npy:
+      self.npy["behavior_cond"][:] = BEHAVIOR_COND
     self.prev_desire = np.zeros(ModelConstants.DESIRE_LEN, dtype=np.float32)
     self._blob_cache: dict[tuple[str, int], Tensor] = {}
     self.last_warp: SharedCameraWarp | None = None
@@ -309,6 +321,9 @@ class CatalogModelState:
   def warp_frames(self, pointers: tuple[int, int], tfm: np.ndarray, big_tfm: np.ndarray) -> Tensor:
     """Enqueue the camera warp of the frames at these addresses, on the inputs its JIT was captured with.
     run() calls it, and so does Jetlink's link (jetlink_warp) on the frames the large model drives."""
+    if self._mapped_camera_transforms:
+      # The host writes these buffers directly, including when Jetlink owns the preceding warp.
+      Device[self.warp_device].synchronize()
     self.npy["tfm"][:] = tfm
     self.npy["big_tfm"][:] = big_tfm
     frames = {}
@@ -372,7 +387,7 @@ class CatalogModelState:
       if not all(np.isfinite(output).all() for output in outputs):
         raise ValueError("catalog model output not finite")
       parsed = self._parse(outputs)
-      if not REQUIRED_OUTPUTS <= parsed.keys() or not all(np.isfinite(value).all() for value in parsed.values()):
+      if not REQUIRED_OUTPUTS <= parsed.keys() or not np.isfinite(np.concatenate(tuple(parsed.values()), axis=None)).all():
         raise ValueError("catalog model parsed outputs invalid")
       if os.getenv("SEND_RAW_PRED"):
         parsed["raw_pred"] = np.concatenate(outputs)

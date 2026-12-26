@@ -1,18 +1,20 @@
 """Reason-qualified intent retention; this module never grants an axis."""
+from opendbc.car import structs
 from openpilot.cereal import log
 from openpilot.starpilot.aol.transport_pause_conditions import (
   AVAILABILITY_EVENTS as AVAILABILITY_EVENTS, HOST_SOURCE_AVAILABILITY_EVENTS as HOST_SOURCE_AVAILABILITY_EVENTS,
   availability_only as availability_only, forward_gear_allowed, host_source_availability_only, stock_lateral_off,
-  subaru_stop_drive_gear,
 )
 from openpilot.starpilot.aol.transport_pause_session import (
   AvailabilityPause as AvailabilityPause, TransportPause as TransportPause, cp_identity as cp_identity,
 )
+from openpilot.starpilot.aol.transport_pause_honda import HondaTransportPause
 from openpilot.starpilot.aol.transport_lag import temporary_lag_intent_current
 from openpilot.starpilot.aol.transport_pause_native import bolt_brake_health_precedes_grant, configured_transport_native, newer_combined_intent_native
 from openpilot.starpilot.aol.panda_faults import blocking_fault_list
-from openpilot.starpilot.aol.stale_grace_hold import (grace_prior_signature, grace_refuses_occurrence, in_stale_grace,
-  lateral_only_prior, silent_pause, stale_grace_hold_current)
+from openpilot.starpilot.aol.late_source_hold import is_held
+from openpilot.starpilot.aol.stale_grace_hold import (grace_refuses_occurrence, in_stale_grace, silent_pause,
+  stale_grace_hold_current, stock_lateral_prior)
 from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, SAFETY_MAX_AGE_NS, current_native, native_inventory_matches_cp
 from openpilot.starpilot.aol.wire import SafetyState, decode_intent as decode_intent
 
@@ -55,7 +57,7 @@ def stock_lateral_user_event(cp):
   return log.OnroadEvent.EventName.pcmDisable
 
 
-class TransportPauseFeedback:
+class TransportPauseFeedback(HondaTransportPause):
   """Card accepts pause provenance only after a healthy same-session baseline."""
   def __init__(self, cp):
     self.cp = cp_identity(cp)
@@ -75,6 +77,8 @@ class TransportPauseFeedback:
     self.cold_main_wait_ns = 0
     self.cold_main_source_ns = 0
     self.cold_main_sparse_waiting = False
+    self.pe_stopped_native = None
+    self.pe_stopped_brake_ns = 0
     self.ccnc_main_off_source_ns = 0
     self.cold_park_waiting = False
     self.lateral_only_baseline = False
@@ -82,9 +86,13 @@ class TransportPauseFeedback:
     self.subaru_braked_main = None
     self.subaru_lateral_grant_ns = 0
     self.subaru_main_retained_native_ns = 0
+    self.volkswagen_shift_brake = None
     self.volkswagen_reverse_retained_native_ns = 0
     self.honda_eps_retained_native_ns = 0
     self.mazda_restriction_native_ns = 0
+    self.tesla_brake_native_ns = 0
+    self.tesla_brake_pause_ns = 0
+    self.tesla_brake_eps_ns = 0
     self.fit_eps_intent = self.fit_eps_grant = None
     self.subaru_eps_brake_event_ns = 0
     self.hkg_eps_join_until_ns = 0
@@ -171,6 +179,17 @@ class TransportPauseFeedback:
     return native
 
   def _native_long_withdrawal_lateral_current(self, sm, cp, cs, axis, now_ns, *, latched, producer):
+    if (not latched or self.failed or self.paused or self.pending_event or self.retention_started_ns or
+      not self.session or str(axis.sessionId) != self.session or
+      not producer or producer != self.availability_producer or
+      str(getattr(axis, 'intentProducerSessionId', '')) != producer or
+      int(getattr(axis, 'intentIntegrityEpoch', 0)) != self.availability_epoch or
+      not self.lateral_inventory or not self.lateral_baseline_ns or
+      str(axis.faultReason) != 'none' or not axis.nativeAcknowledged or
+      not axis.desiredLateral or not axis.lateralActive or
+      not 0 < self.lateral_source_ns <= axis.sourceCarStateMonoTime <= axis.observedMonoTime <= now_ns or
+      now_ns - axis.sourceCarStateMonoTime > AXIS_MAX_AGE_NS):
+      return None
     from openpilot.starpilot.nostalgia import physical_cancel
     from openpilot.starpilot.car.gm.aol import native_accepts_cp
     from openpilot.starpilot.car.hyundai.aol import early_native_long_withdrawal_supported, classic_brake_withdrawal, raw_longitudinal_withdrawal
@@ -199,7 +218,18 @@ class TransportPauseFeedback:
       (volkswagen_brake or physical_cancel(cs, cp) or volkswagen_cancel or
        0 < self.longitudinal_cancel_ns <= now_ns <= self.longitudinal_cancel_ns + SAFETY_MAX_AGE_NS or
        not axis.desiredLongitudinal and not axis.longitudinalActive))
-    early_long = gm or cp.brand == 'hyundai' and early_native_long_withdrawal_supported(cp) or ev9 or ford_withdrawal or ford_long or volkswagen_withdrawal
+    from openpilot.starpilot.car.tesla.aol import native_long_withdrawal_supported as tesla_long_withdrawal_supported
+    # Panda may observe withdrawal first.
+    tesla_gas_after_cruise = not cs.cruiseState.enabled and not axis.desiredLongitudinal and not axis.longitudinalActive
+    tesla_withdrawal = bool(cp.brand == 'tesla' and
+      tesla_long_withdrawal_supported(cp, cs, allow_gas=tesla_gas_after_cruise) and
+      (cs.brakePressed or not cs.cruiseState.enabled or
+       axis.longitudinalActive and 0 <= now_ns - self.healthy_feedback_ns <= AXIS_MAX_AGE_NS))
+    # Pre-AP withholds LONG during 0x551 wake or gas. Keep healthy LAT armed during the 1 s long_denial_expired window.
+    from openpilot.starpilot.car.tesla.aol import early_native_long_withdrawal_supported as preap_pedal_early_long
+    preap_pedal = cp.brand == 'tesla' and preap_pedal_early_long(cp)
+    early_long = (gm or cp.brand == 'hyundai' and early_native_long_withdrawal_supported(cp) or ev9 or
+                  ford_withdrawal or ford_long or volkswagen_withdrawal or tesla_withdrawal or preap_pedal)
     from openpilot.starpilot.car.gm.aol import f1_conventional_lateral_owner, gm_physical_pedal_withdrawal
     gm_pedal = gm_physical_pedal_withdrawal(cp, cs) and not f1_conventional_lateral_owner(cp)
     classic_brake = classic_brake_withdrawal(cp, cs)
@@ -214,16 +244,7 @@ class TransportPauseFeedback:
     released_volkswagen_brake = bool(volkswagen_withdrawal and volkswagen_brake_context and not cs.brakePressed and brake_event is not None and
       brake_event[1:] == (event_ns, self.session, producer, self.availability_epoch) and
       0 <= now_ns - brake_event[0] <= AXIS_MAX_AGE_NS)
-    if (not latched or self.failed or self.paused or self.pending_event or self.retention_started_ns or
-      not self.session or str(axis.sessionId) != self.session or
-      not producer or producer != self.availability_producer or
-      str(getattr(axis, 'intentProducerSessionId', '')) != producer or
-      int(getattr(axis, 'intentIntegrityEpoch', 0)) != self.availability_epoch or
-      not self.lateral_inventory or not self.lateral_baseline_ns or
-      str(axis.faultReason) != 'none' or not early_long and str(axis.mode) != 'lateralOnly' or not axis.nativeAcknowledged or
-      not axis.desiredLateral or not axis.lateralActive or axis.longitudinalActive and not early_long or
-      not 0 < self.lateral_source_ns <= axis.sourceCarStateMonoTime <= axis.observedMonoTime <= now_ns or
-      now_ns - axis.sourceCarStateMonoTime > AXIS_MAX_AGE_NS or
+    if (not early_long and (str(axis.mode) != 'lateralOnly' or axis.longitudinalActive) or
       not cs.canValid or cs.canTimeout or cs.steerFaultTemporary or cs.steerFaultPermanent or cs.accFaulted or
       cs.steeringDisengage or physical_cancel(cs, cp) and not (ford_withdrawal or volkswagen_withdrawal) or
       not sm.seen['onroadEvents'] or not sm.valid['onroadEvents'] or not sm.alive['onroadEvents'] or
@@ -234,6 +255,8 @@ class TransportPauseFeedback:
             (gm_pedal or classic_brake or volkswagen_brake and volkswagen_withdrawal or released_volkswagen_brake) and
             event.name == log.OnroadEvent.EventName.pedalPressed or
             volkswagen_withdrawal and event.name in (log.OnroadEvent.EventName.buttonCancel, log.OnroadEvent.EventName.pcmDisable) or
+            tesla_withdrawal and (event.name == log.OnroadEvent.EventName.pcmDisable and not cs.cruiseState.enabled or
+              event.name == log.OnroadEvent.EventName.pedalPressed and cs.brakePressed) or
             ford_withdrawal and event.name in (log.OnroadEvent.EventName.pedalPressed, log.OnroadEvent.EventName.pcmDisable,
               log.OnroadEvent.EventName.buttonCancel)) for event in sm['onroadEvents'])):
       return None
@@ -251,8 +274,14 @@ class TransportPauseFeedback:
       (ford_cancel_event or ford_cancel_receipt) and
       0 < int(sm.logMonoTime['pandaStates']) <= now_ns and
       now_ns - int(sm.logMonoTime['pandaStates']) <= SAFETY_MAX_AGE_NS)
-    brake_health = bool(((ford_withdrawal or classic_brake) and cs.brakePressed or volkswagen_withdrawal or
-      ford_cancel_health) and (not cs.gasPressed or volkswagen_withdrawal) and
+    tesla_health_current = bool(tesla_withdrawal and
+      0 <= now_ns - int(sm.logMonoTime['pandaStates']) <= AXIS_MAX_AGE_NS)
+    # Tesla cancel can withdraw LONG before axis reply.
+    tesla_cancel_health = bool(tesla_health_current and not cs.cruiseState.enabled and not cs.brakePressed and not cs.gasPressed and
+      native is not None and native.observedMonoTime == self.lateral_native_ns and
+      0 <= now_ns - self.healthy_feedback_ns <= AXIS_MAX_AGE_NS)
+    health_before_grant = bool(((ford_withdrawal or classic_brake or tesla_health_current) and cs.brakePressed or volkswagen_withdrawal or
+      ford_cancel_health or tesla_cancel_health) and (not cs.gasPressed or volkswagen_withdrawal) and
       native is not None and native.sourcePandaStatesMonoTime > 0 and
       native.sourcePandaStatesMonoTime < int(sm.logMonoTime['pandaStates']) and
       all(not slot.controlsAllowed for slot, config in zip(sm['pandaStates'], cp.safetyConfigs, strict=True)
@@ -267,7 +296,7 @@ class TransportPauseFeedback:
     if not (len(owners) == 1 and (early_long or not native.pandaInventory[owners[0]].controlsAllowed and
       not sm['pandaStates'][owners[0]].controlsAllowed)):
       return None
-    if native.longitudinalAllowed and not (brake_health or raw_longitudinal_withdrawal(
+    if native.longitudinalAllowed and not (health_before_grant or raw_longitudinal_withdrawal(
         cp, cs, sm, native, session=self.session, now_ns=now_ns)):
       if not (gm and bolt_brake_health_precedes_grant(sm, cp, cs, native, owners[0], now_ns,
                                                      self.lateral_native_ns, self.healthy_feedback_ns)):
@@ -421,7 +450,18 @@ class TransportPauseFeedback:
       all(not event.immediateDisable and
           (not event.softDisable or event.name == log.OnroadEvent.EventName.steerTempUnavailable) for event in events))
     users = [event for event in events if event.userDisable]
-    if not (temporary or eps_recovery or users or cp.brand == 'mazda' and getattr(self, 'temporary_eps_event_ns', 0)):
+    # EPS recovery may refresh the warning. Require prior withdrawal and keep the original deadline.
+    eps_event = getattr(self, 'temporary_eps_event_ns', 0)
+    hkg_refresh = False
+    if cp.brand == 'hyundai' and eps_event and not cs.steerFaultTemporary and not cs.brakePressed:
+      from openpilot.starpilot.car.hyundai.aol import source_deadline_supported
+      hkg_refresh = bool(source_deadline_supported(cp) and not cs.cruiseState.enabled and
+        all(e.name == stock_lateral_user_event(cp) for e in users) and
+        not axis.desiredLateral and self.signature and self.signature[6] in (eps_event, axis.faultEventMonoTime) and not self.signature[11] and
+        eps_event < axis.faultEventMonoTime == int(sm.logMonoTime['onroadEvents']) and
+        len(faults) == 1 and faults[0].name == log.OnroadEvent.EventName.steerTempUnavailable and
+        faults[0].softDisable and not faults[0].immediateDisable)
+    if not (temporary or eps_recovery or hkg_refresh or users or cp.brand in ('mazda', 'tesla') and getattr(self, 'temporary_eps_event_ns', 0)):
       return False
     from opendbc.car.chrysler.aol_contract import qualified as chrysler_qualified
     from openpilot.starpilot.car.nissan.aol import qualified as nissan_qualified
@@ -435,8 +475,11 @@ class TransportPauseFeedback:
     from opendbc.car.hyundai.classic_scc_aol import qualified as stock_classic_qualified
 
     previous = self.signature
-    eps_event = getattr(self, 'temporary_eps_event_ns', 0)
-    mazda_eps_recovery = bool(mazda_qualified(cp, marked_only=True) and self.lateral_only_baseline and
+    from opendbc.car.tesla.screen_button import modern_aol_qualified
+    # Cruise standby may precede EPS recovery updates.
+    tesla_standby = bool(cp.brand == 'tesla' and eps_event and modern_aol_qualified(cp, marked_only=True) and
+      not cs.cruiseState.enabled and not cs.gasPressed and not cs.brakePressed and not cs.steeringDisengage)
+    lateral_eps_recovery = bool((mazda_qualified(cp, marked_only=True) or tesla_standby or hkg_refresh) and self.lateral_only_baseline and
       not cs.steerFaultTemporary and not cs.doorOpen and not cs.seatbeltUnlatched and not cs.vehicleSensorsInvalid and
       not cs.regenBraking and not cs.buttonEvents and cs.cruiseState.available and
       cs.gearShifter == 'drive' and str(axis.faultReason) == 'none' and str(axis.mode) == 'off' and
@@ -453,7 +496,7 @@ class TransportPauseFeedback:
             e.name == log.OnroadEvent.EventName.pcmDisable and not cs.cruiseState.enabled or
             e.name == log.OnroadEvent.EventName.pedalPressed and cs.brakePressed and not cs.gasPressed))
           for e in events))
-    # PCM-off is not AOL-off: retain intent for location/EPS recovery;
+    # PCM-off can retain AOL for location/EPS recovery.
     recovering_user = bool((location_fault or eps_recovery) and users)
     stock_angle = recovering_user and cp.brand == 'hyundai' and angle_qualified(cp, marked_only=True)
     stock_hkg = recovering_user and cp.brand == 'hyundai' and (stock_angle or stock_canfd_qualified(cp, marked_only=True) or
@@ -490,7 +533,7 @@ class TransportPauseFeedback:
       (cs.brakePressed or gm_physical_pedal_withdrawal(cp, cs)) and users and all(
       event.name == log.OnroadEvent.EventName.pedalPressed and
       not event.softDisable and not event.immediateDisable for event in users) and not faults)
-    if axis.longitudinalActive and not location_fault or not (temporary or eps_recovery or mazda_eps_recovery or pedal):
+    if axis.longitudinalActive and not location_fault or not (temporary or eps_recovery or lateral_eps_recovery or pedal):
       return False
     if (not latched or self.failed or self.paused or self.pending_event or self.retention_started_ns or
       not self.session or str(axis.sessionId) != self.session or
@@ -499,7 +542,7 @@ class TransportPauseFeedback:
       int(getattr(axis, 'intentIntegrityEpoch', 0)) != self.availability_epoch or
       not self.lateral_inventory or not self.lateral_baseline_ns or
       not cs.canValid or cs.canTimeout or cs.steerFaultPermanent or cs.accFaulted or cs.steerFaultTemporary or
-      users and not (pedal or stock_temporary_user or mazda_eps_recovery) or str(axis.faultReason) not in ('none', 'critical') or
+      users and not (pedal or stock_temporary_user or lateral_eps_recovery) or str(axis.faultReason) not in ('none', 'critical') or
       not 0 < self.lateral_source_ns <= axis.sourceCarStateMonoTime <= stamp <= now_ns or
       now_ns - axis.sourceCarStateMonoTime > AXIS_MAX_AGE_NS or
       not sm.seen['onroadEvents'] or not sm.valid['onroadEvents'] or not sm.alive['onroadEvents']):
@@ -515,17 +558,17 @@ class TransportPauseFeedback:
       0 < axis.faultEventMonoTime < event_ns and now_ns - event_ns <= AXIS_MAX_AGE_NS)
     if not (event_first or temporary and axis.faultEventMonoTime == event_ns and
       (withdrawn or str(axis.faultReason) == 'none' and axis.desiredLateral and
-       axis.lateralActive and axis.nativeAcknowledged) or eps_recovery and withdrawn or mazda_eps_recovery or
+       axis.lateralActive and axis.nativeAcknowledged) or eps_recovery and withdrawn or lateral_eps_recovery or
       pedal and str(axis.faultReason) == 'none' and axis.desiredLateral and axis.lateralActive and
       not axis.desiredLongitudinal and not axis.longitudinalActive and
       axis.nativeAcknowledged and axis.faultEventMonoTime == event_ns):
       return False
     native = _configured_transport_native(sm, cp, self.session, now_ns, require_longitudinal=not pedal,
-                                          allow_restricted_lateral=mazda_eps_recovery)
+                                          allow_restricted_lateral=lateral_eps_recovery and not hkg_refresh)
     if (native is None or not native.pandaInventory or native.observedMonoTime < self.lateral_native_ns or
         (native.pandaSerial, tuple(p.hardwareSerial for p in native.pandaInventory)) != self.lateral_inventory or
-        mazda_eps_recovery and (native.requestedLongitudinal or native.longitudinalAllowed) or
-        native.requestedLateral and not native.lateralAllowed and not mazda_eps_recovery or
+        lateral_eps_recovery and (native.requestedLongitudinal or native.longitudinalAllowed) or
+        native.requestedLateral and not native.lateralAllowed and (not lateral_eps_recovery or hkg_refresh) or
         pedal and not (native.requestedLateral and native.lateralAllowed) or
         axis.lateralActive and not (native.requestedLateral and native.lateralAllowed) or
         axis.longitudinalActive and not (native.requestedLongitudinal and native.longitudinalAllowed)):
@@ -534,7 +577,7 @@ class TransportPauseFeedback:
     if not policy_for(cp).intent_supported:
       return False
     if pedal and not temporary and not eps_recovery and not native.requestedLongitudinal:
-      # LAT-only brake refresh, except pending native LONG withdrawal.
+      # LAT-only unless LONG withdrawal pending.
       return False
     self.temporary_host_qualified = True
     return True
@@ -591,25 +634,16 @@ class TransportPauseFeedback:
 
   def _temporary_steering_intent_current(self, sm, cp, cs, axis, stamp, now_ns, *, latched, producer, signature):
     from openpilot.starpilot.aol.temporary_steering import temporary_steering_intent_current
-    if cp.brand == 'mazda' and axis.lateralActive:
+    if cp.brand == 'mazda':
       from openpilot.starpilot.car.mazda.aol import retain_pending_restriction
-      if retain_pending_restriction(self, sm, cp, cs, axis, stamp, now_ns, latched=latched, producer=producer):
-        return True
-    return temporary_steering_intent_current(self, sm, cp, cs, axis, stamp, now_ns,
+      if axis.lateralActive:
+        if retain_pending_restriction(self, sm, cp, cs, axis, stamp, now_ns, latched=latched, producer=producer):
+          return True
+    retained = temporary_steering_intent_current(self, sm, cp, cs, axis, stamp, now_ns,
       latched=latched, producer=producer, signature=signature)
-
-  def _honda_long_withdrawal_lateral_current(self, sm, cp, cs, axis, now_ns, *, latched, source_ns, started, require_long_request):
-    from openpilot.starpilot.aol.honda_long_withdrawal import long_withdrawal_lateral_current
-    return long_withdrawal_lateral_current(self, sm, cp, cs, axis, now_ns, latched=latched, source_ns=source_ns,
-                                           started=started, require_long_request=require_long_request)
-
-  def _honda_brake_lateral_current(self, sm, cp, cs, axis, now_ns, *, latched, brake_source_ns):
-    from openpilot.starpilot.aol.honda_long_withdrawal import brake_lateral_current
-    return brake_lateral_current(self, sm, cp, cs, axis, now_ns, latched=latched, brake_source_ns=brake_source_ns)
-
-  def _honda_cancel_lateral_current(self, sm, cp, cs, axis, now_ns, *, latched, cancel_source_ns):
-    from openpilot.starpilot.aol.honda_long_withdrawal import cancel_lateral_current
-    return cancel_lateral_current(self, sm, cp, cs, axis, now_ns, latched=latched, cancel_source_ns=cancel_source_ns)
+    if retained and cp.brand == 'mazda' and not axis.lateralActive:
+      retain_pending_restriction(self, sm, cp, cs, axis, stamp, now_ns, latched=latched, producer=producer)
+    return retained
 
   def _longitudinal_cancel_current(self, sm, cp, cs, axis, now_ns, *, latched, cancel_source_ns, withdrawal_required=True) -> SafetyState | None:
     from opendbc.car.hyundai.canfd_stock_aol import qualified_long as qualified
@@ -710,25 +744,12 @@ class TransportPauseFeedback:
     stock_user = stock_lateral_user_event(cp)
     silent_fresh, honda_pedal = silent_pause(self, cp, cs, native, previous, stamp, stock_user)
     event_ns = int(sm.logMonoTime['onroadEvents'])
-    grace_prev = grace_prior_signature(self, previous, axis, event_ns)
     stock_lateral = bool(reason == 'availabilityPause' and axis.sourceCarStateMonoTime == 0 and
       not axis.lateralActive and not axis.longitudinalActive and not axis.desiredLongitudinal and
       stock_lateral_off(cp, cs, native, allow_independent_brake=toyota_pedal,
                         allow_independent_gas=stock_gas or toyota_pedal and cs.gasPressed,
                         honda_held_pedal=honda_pedal) and
-      previous is not None and grace_prev is not None and
-      grace_prev[0] == self.session and grace_prev[7] == self.session and
-      grace_prev[14] == intent_producer_session and grace_prev[15] == self.availability_epoch and
-      (lateral_only_prior(self, grace_prev, axis, event_ns, stamp) or
-       # Critical: matched lag only; otherwise keep pending_event.
-       # Else clear LAT-only baseline before signature change.
-       self.lateral_only_baseline and not self.failed and not self.pending_event and
-       (previous[5] == 'critical' or previous[5] == 'availabilityPause' and self.ordinary_warning_retained) and
-       previous[1] == self.sequence and not any(previous[9:14]) and
-       0 < previous[6] <= previous[2] <= axis.faultEventMonoTime and
-       0 < self.lateral_source_ns <= previous[8] <= previous[2] and
-       previous[2] - previous[8] <= AXIS_MAX_AGE_NS and
-       0 <= now_ns - previous[8] <= SAFETY_MAX_AGE_NS))
+      stock_lateral_prior(self, previous, axis, event_ns, stamp, now_ns, intent_producer_session))
     if stock_lateral:
       users = [event for event in events if event.userDisable]
       if any((event.name != stock_user and not ((toyota_pedal or honda_pedal) and event.name == log.OnroadEvent.EventName.pedalPressed)) or
@@ -810,7 +831,7 @@ class TransportPauseFeedback:
     faults = [event for event in events if event.userDisable or event.softDisable or event.immediateDisable]
     combined = bool(axis.desiredLongitudinal and axis.longitudinalActive)
     if combined:
-      # Event-first: NEW occurrence, verified OFF/source-zero, exact join;
+      # New event first, verified OFF/zero, exact join.
       previous = self.signature
       if (previous is None or previous[0] != self.session or previous[5] != 'availabilityPause' or
         previous[7] != self.session or previous[8] != 0 or previous[9] or previous[10] or
@@ -864,6 +885,9 @@ class TransportPauseFeedback:
         gas_lag = gas_source and paused
     held = bool((signature == self.signature or gas_source) and not self.retention_started_ns)
     output_missing = not (sm.seen['aolAxisState'] and sm.valid['aolAxisState'] and sm.alive['aolAxisState'])
+    # Skip identity rebuild for a live source.
+    if not (stamp - axis.sourceCarStateMonoTime > AXIS_MAX_AGE_NS or now_ns > axis.validUntilMonoTime or held and output_missing or gas_source):
+      return False
     matched_lag = gas_lag or bool((str(axis.faultReason) == 'critical' or
       str(axis.faultReason) == 'availabilityPause' and self.ordinary_warning_retained) and signature == self.signature and
       self.lateral_only_baseline and not self.failed and not self.pending_event and
@@ -882,7 +906,6 @@ class TransportPauseFeedback:
       int(axis.observedMonoTime) != stamp or not 0 < axis.sourceCarStateMonoTime <= stamp <= now_ns or
       not 0 <= axis.validUntilMonoTime - stamp <= AXIS_MAX_AGE_NS or
       now_ns - axis.sourceCarStateMonoTime > SAFETY_MAX_AGE_NS or
-      not (stamp - axis.sourceCarStateMonoTime > AXIS_MAX_AGE_NS or now_ns > axis.validUntilMonoTime or held and output_missing or gas_source) or
       not producer or getattr(axis, 'intentProducerSessionId', '') != producer or
       producer != self.availability_producer or
       int(getattr(axis, 'intentIntegrityEpoch', 0)) != self.availability_epoch):
@@ -977,57 +1000,7 @@ class TransportPauseFeedback:
     self.awaiting = True
     return True
 
-  def _angle_stop_intent_current(self, sm, cp, cs, axis, stamp, now_ns, *, latched, producer):
-    from opendbc.car.hyundai.canfd_angle_aol import qualified, temporary_restriction
-    from opendbc.car.mazda.stock_aol import qualified as mazda_qualified, temporary_restriction as mazda_restriction
-    from opendbc.car.subaru.stock_aol import temporary_restriction as subaru_restriction
-
-    from opendbc.car.hyundai.values import CAR
-
-    ccnc_stop = bool((cs.standstill or 0 <= cs.vEgoRaw <= .3) and cp.openpilotLongitudinalControl and
-      cp.carFingerprint in (CAR.KIA_EV9, CAR.HYUNDAI_IONIQ_5_PE) and not cs.accFaulted and not cs.steeringDisengage)
-    combined_stop = bool(ccnc_stop and axis.desiredLongitudinal and axis.longitudinalActive)
-    pending_stop = bool(ccnc_stop and axis.desiredLongitudinal and not axis.longitudinalActive and not axis.lateralActive)
-    subaru_stop = cs.standstill and subaru_restriction(cp, cs)
-    if (not (qualified(cp, marked_only=True) or mazda_qualified(cp, marked_only=True) or subaru_stop or ccnc_stop) or
-      not subaru_stop_drive_gear(cp, cs.gearShifter, subaru_stop) or
-      not (temporary_restriction(cp, cs) or mazda_restriction(cp, cs) or subaru_stop) or cs.steerFaultTemporary or cs.steerFaultPermanent or
-      not latched or self.failed or self.paused or self.pending_event or self.retention_started_ns or
-      not (self.lateral_only_baseline or ccnc_stop) or not self.lateral_inventory or not self.lateral_baseline_ns or
-      not self.session or axis.sessionId != self.session or str(axis.faultReason) != 'none' or
-      not producer or producer != self.availability_producer or
-      axis.intentProducerSessionId != producer or axis.intentIntegrityEpoch != self.availability_epoch or
-      not (axis.desiredLateral or subaru_stop and not axis.lateralActive) or not axis.nativeAcknowledged or
-      (axis.desiredLongitudinal or axis.longitudinalActive) and not (combined_stop or pending_stop) or
-      not 0 < axis.sourceCarStateMonoTime <= stamp <= now_ns or
-      now_ns - axis.sourceCarStateMonoTime > AXIS_MAX_AGE_NS):
-      return False
-    event_ns = int(sm.logMonoTime['onroadEvents'])
-    if (not sm.seen['onroadEvents'] or not sm.valid['onroadEvents'] or not sm.alive['onroadEvents'] or
-        not 0 < event_ns <= now_ns or now_ns - event_ns > 1_500_000_000 or
-        any(event.immediateDisable or event.softDisable or event.userDisable and
-            event.name not in (log.OnroadEvent.EventName.pcmDisable, log.OnroadEvent.EventName.pedalPressed) for event in sm['onroadEvents'])):
-      return False
-    native = _configured_transport_native(sm, cp, self.session, now_ns,
-      require_longitudinal=not pending_stop, allow_restricted_lateral=True)
-    if native is None and combined_stop:
-      newer = _configured_transport_native(sm, cp, self.session, now_ns,
-        require_longitudinal=False, allow_restricted_lateral=True)
-      if (newer is not None and newer.pandaInventory and 0 < int(sm.logMonoTime['pandaStates']) < newer.sourcePandaStatesMonoTime and
-          all(slot.controlsAllowed for slot, config in zip(newer.pandaInventory, cp.safetyConfigs, strict=True)
-              if str(config.safetyModel) not in ('silent', 'noOutput'))):
-        native = newer
-    expired_request_off = bool(qualified(cp, marked_only=True) and self.source_retention_started_ns and not axis.lateralActive and
-      not axis.desiredLongitudinal and not axis.longitudinalActive and
-      0 < self.lateral_source_ns <= now_ns <= self.lateral_source_ns + SAFETY_MAX_AGE_NS and
-      0 < self.source_retention_started_ns <= now_ns <= self.source_retention_started_ns + SAFETY_MAX_AGE_NS)
-    return bool(native is not None and native.pandaInventory and
-      (native.requestedLateral or expired_request_off and not native.longitudinalAllowed) and
-      (not native.lateralAllowed or subaru_stop and not axis.desiredLateral and not axis.lateralActive) and
-      (pending_stop or not native.requestedLongitudinal and not combined_stop or
-       combined_stop and native.requestedLongitudinal and native.longitudinalAllowed) and
-      native.observedMonoTime >= self.lateral_native_ns and
-      (native.pandaSerial, tuple(p.hardwareSerial for p in native.pandaInventory)) == self.lateral_inventory)
+  from openpilot.starpilot.aol.transport_pause_angle import _angle_stop_intent_current as _angle_stop_intent_current
 
   def _inactive_gear_source_gap(self, sm, cp, cs, axis, stamp, now_ns, *, latched, producer):
     from opendbc.car import structs
@@ -1126,11 +1099,14 @@ class TransportPauseFeedback:
 
   def observe(self, sm, cp, cs, now_ns, *, latched=True, cancel_source_ns=0, brake_source_ns=0,
               gm_withdrawal_source_ns=0, intent_producer_session='', main_arm_ns=0, startup_calibration_pending=False, intent_paused=False):
+    self.pe_stop_pending = False
     self.ordinary_warning_qualified = False
     self.temporary_host_qualified = False
     self.subaru_main_retained_native_ns = 0
     self.volkswagen_reverse_retained_native_ns = 0
     self.honda_eps_retained_native_ns = 0
+    self.mazda_restriction_native_ns = 0
+    self.tesla_brake_native_ns = 0
     self.qualified = False
     self.awaiting = False
     self.retention_qualified = False
@@ -1147,7 +1123,10 @@ class TransportPauseFeedback:
         self.ordinary_warning_pending_baseline = None
         self.temporary_eps_event_ns = 0
         self.mazda_restriction_ns = 0
+        self.mazda_brake = (0, 0)
         self.hkg_eps_join_until_ns = 0
+        self.pe_stopped_native = None
+        self.pe_stopped_brake_ns = 0
         self.ccnc_main_off_source_ns = 0
         self.cold_park_waiting = False
         self.cold_main_sparse_waiting = False
@@ -1158,27 +1137,42 @@ class TransportPauseFeedback:
         self.subaru_eps_brake_event_ns = 0
       stamp = int(sm.logMonoTime['aolAxisState'])
       reason = str(axis.faultReason)
-      signature = (str(axis.sessionId), int(axis.sequence), stamp, int(axis.observedMonoTime),
-        int(axis.validUntilMonoTime), reason, int(axis.faultEventMonoTime), str(axis.faultSessionId),
+      # Never reuse fields across axis samples.
+      session, sequence = axis.sessionId, axis.sequence
+      observed, valid_until = axis.observedMonoTime, axis.validUntilMonoTime
+      fault_session = axis.faultSessionId
+      signature = (str(session), int(sequence), stamp, int(observed),
+        int(valid_until), reason, int(axis.faultEventMonoTime), str(fault_session),
         int(axis.sourceCarStateMonoTime), bool(axis.lateralActive), bool(axis.longitudinalActive),
         bool(axis.desiredLateral), bool(axis.desiredLongitudinal), bool(axis.nativeAcknowledged),
         str(getattr(axis, 'intentProducerSessionId', '')), int(getattr(axis, 'intentIntegrityEpoch', 0)))
       current = bool(sm.seen['aolAxisState'] and sm.valid['aolAxisState'] and sm.alive['aolAxisState'] and
-        axis.qualified and axis.sessionId and axis.sequence > 0 and stamp == axis.observedMonoTime and
-        0 < stamp <= now_ns <= axis.validUntilMonoTime and now_ns - stamp <= AXIS_MAX_AGE_NS and
-        axis.validUntilMonoTime - stamp <= AXIS_MAX_AGE_NS and axis.faultSessionId == axis.sessionId and
+        axis.qualified and session and sequence > 0 and stamp == observed and
+        0 < stamp <= now_ns <= valid_until and now_ns - stamp <= AXIS_MAX_AGE_NS and
+        valid_until - stamp <= AXIS_MAX_AGE_NS and fault_session == session and
         same_cp)
-      continuity = bool(not self.session or axis.sessionId == self.session and
-        (axis.sequence > self.sequence or axis.sequence == self.sequence and signature == self.signature))
-      if cp.brand == 'ford' and latched and current and continuity and cs.buttonEvents and self.ford_cancel is None:
-        from opendbc.car import structs
+      continuity = bool(not self.session or session == self.session and
+        (sequence > self.sequence or sequence == self.sequence and signature == self.signature))
+      brand = cp.brand
+      if (brand == 'honda' and current and continuity and latched and not self.failed and not cancel_source_ns and
+          not brake_source_ns and is_held(cp, axis)):
+        return False
+      if brand == 'tesla':
+        from openpilot.starpilot.car.tesla.aol import brake_availability_pause
+        if current and continuity and brake_availability_pause(
+            self, sm, cp, cs, axis, now_ns, latched=latched, producer=intent_producer_session):
+          self.sequence, self.signature = int(axis.sequence), signature
+          return False
+        self.tesla_brake_pause_ns = 0
+        self.tesla_brake_eps_ns = 0
+      if brand == 'ford' and latched and current and continuity and cs.buttonEvents and self.ford_cancel is None:
         from openpilot.starpilot.car.ford.aol import qualified as ford_qualified
         if (cp.openpilotLongitudinalControl and ford_qualified(cp, marked_only=True) and
             cs.canValid and not cs.canTimeout and cs.cruiseState.enabled and axis.longitudinalActive and
             self.lateral_inventory and self.session and intent_producer_session == self.availability_producer and
             signature[14:16] == (intent_producer_session, self.availability_epoch) and
             any(b.type == structs.CarState.ButtonEvent.Type.cancel and b.pressed for b in cs.buttonEvents)):
-          # The parsed edge can precede both the cruise-off event and native echo.
+          # Edge may precede cruise-off and native echo.
           self.ford_cancel = (now_ns, self.session, intent_producer_session, int(axis.intentIntegrityEpoch))
       pending_paddle = self.subaru_paddle_denial
       if pending_paddle is not None and not pending_paddle[3] and (
@@ -1186,7 +1180,7 @@ class TransportPauseFeedback:
         self.subaru_paddle_denial = None
         self.failed = True
         return True
-      if not current and continuity and cp.brand == 'subaru':
+      if not current and continuity and brand == 'subaru':
         from openpilot.starpilot.car.subaru.aol import retain_stopped_intent
         if retain_stopped_intent(self, sm, cp, cs, axis, now_ns, latched=latched, producer=intent_producer_session, signature=signature):
           return False
@@ -1198,16 +1192,17 @@ class TransportPauseFeedback:
         self.retention_qualified = int(sm.logMonoTime['onroadEvents']) == axis.faultEventMonoTime
         self.retention_pending = not self.retention_qualified
         return False
-      from openpilot.starpilot.car.gm.aol import sdgm_alpha_lateral_owner
       if (latched and current and continuity and self.signature is not None and
-          signature[14:16] != self.signature[14:16] and sdgm_alpha_lateral_owner(cp)):
-        self.failed = True
-        return True
+          signature[14:16] != self.signature[14:16]):
+        from openpilot.starpilot.car.gm.aol import sdgm_alpha_lateral_owner
+        if sdgm_alpha_lateral_owner(cp):
+          self.failed = True
+          return True
       if ((self.cold_main_wait_ns or self.cold_park_waiting) and current and continuity and self.signature is not None and
           signature[14:16] != self.signature[14:16]):
         self.failed = True
         return True
-      if (cp.brand == 'gm' and current and continuity and latched and not self.failed and
+      if (brand == 'gm' and current and continuity and latched and not self.failed and
           not self.ever_lateral_active and not self.pending_event and reason == 'none' and
           axis.nativeAcknowledged and not any(signature[9:13]) and intent_producer_session and signature[14] == intent_producer_session and
           (self.signature is None or signature[14:16] == self.signature[14:16]) and
@@ -1223,25 +1218,25 @@ class TransportPauseFeedback:
           self.sequence, self.signature = int(axis.sequence), signature
           self.temporary_host_qualified = True
           return False
-      if cp.brand == 'subaru' and latched and current and continuity:
+      if brand == 'subaru' and latched and current and continuity:
         from openpilot.starpilot.car.subaru.aol import retain_braked_main_intent
         if retain_braked_main_intent(self, sm, cp, cs, axis, now_ns, arm_ns=main_arm_ns, producer=intent_producer_session):
           self.session = str(axis.sessionId)
           self.sequence, self.signature = int(axis.sequence), signature
           return False
-      if cp.brand == 'ford' and latched:
+      if brand == 'ford' and latched:
         from openpilot.starpilot.car.ford.command_pause import retain_command_pause_intent, retain_gear_withdrawal_intent
         if (retain_command_pause_intent(self, sm, cp, cs, axis, now_ns, latched=latched, producer=intent_producer_session) or
             retain_gear_withdrawal_intent(self, sm, cp, cs, axis, now_ns, latched=latched, producer=intent_producer_session)):
           return False
-      if (cp.brand == 'chrysler' and current and continuity and latched and not self.failed and not self.ever_lateral_active):
+      if (brand == 'chrysler' and current and continuity and latched and not self.failed and not self.ever_lateral_active):
         from openpilot.starpilot.car.chrysler.aol import cold_calibration_intent_current
         native = _healthy_transport_native(sm, cp, cs, str(axis.sessionId), now_ns)
         if cold_calibration_intent_current(self, sm, cp, cs, axis, native, now_ns, pending=startup_calibration_pending, producer=intent_producer_session):
           self.session = str(axis.sessionId)
           self.sequence, self.signature = int(axis.sequence), signature
           return False
-      if cp.brand == 'hyundai' and current and continuity:
+      if brand == 'hyundai' and current and continuity:
         from openpilot.starpilot.car.hyundai.aol import retain_stopped_eps_arm
         if retain_stopped_eps_arm(self, sm, cp, cs, axis, now_ns, latched=latched, arm_ns=main_arm_ns, producer=intent_producer_session):
           self.session = str(axis.sessionId)
@@ -1252,9 +1247,11 @@ class TransportPauseFeedback:
         if prior_main_off_intent_current(self, sm, cp, cs, axis, now_ns, latched=latched, main_arm_ns=main_arm_ns, producer=intent_producer_session):
           self.sequence, self.signature = int(axis.sequence), signature
           return False
-      if cp.brand == 'gm' and current and continuity and latched:
+      # Cold, inactive availability pauses only.
+      if (brand == 'gm' and current and continuity and latched and not self.ever_lateral_active and
+          reason == 'availabilityPause' and not any(signature[9:13])):
         from openpilot.starpilot.car.gm.aol import cold_gm_main_intent_current
-        native = (_healthy_transport_native(sm, cp, cs, str(axis.sessionId), now_ns) if cp.brand == 'gm' else None)
+        native = _healthy_transport_native(sm, cp, cs, str(axis.sessionId), now_ns)
         if cold_gm_main_intent_current(self, sm, cp, cs, axis, native, now_ns, producer=intent_producer_session):
           self.session = str(axis.sessionId)
           self.sequence, self.signature = int(axis.sequence), signature
@@ -1266,10 +1263,9 @@ class TransportPauseFeedback:
           self.cold_main_sparse_waiting |= now_ns - event_ns > AXIS_MAX_AGE_NS
           self.temporary_host_qualified = True
           return False
-      if (cp.brand == 'gm' and current and continuity and latched and not self.failed and
+      if (brand == 'gm' and current and continuity and latched and not self.failed and
           not self.ever_lateral_active and not self.pending_event):
         from openpilot.starpilot.car.gm.aol import cold_main_readiness
-        native = _healthy_transport_native(sm, cp, cs, str(axis.sessionId), now_ns)
         event_ns = int(sm.logMonoTime['onroadEvents'])
         recovering = bool(reason == 'none' and axis.desiredLateral and not axis.desiredLongitudinal and
           not axis.lateralActive and not axis.longitudinalActive and axis.nativeAcknowledged and 0 < self.cold_main_wait_ns <= now_ns and
@@ -1281,7 +1277,7 @@ class TransportPauseFeedback:
             sm.valid['onroadEvents'] and sm.alive['onroadEvents'] and 0 < event_ns <= stamp and now_ns - event_ns <= AXIS_MAX_AGE_NS and
             (axis.sourceCarStateMonoTime != 0 or not (cp.pcmCruise and not cp.openpilotLongitudinalControl) or
              0 < self.cold_main_source_ns <= stamp <= now_ns <= self.cold_main_source_ns + SAFETY_MAX_AGE_NS) and
-            cold_main_readiness(cp, cs, native, sm['onroadEvents'], recovering=recovering)):
+            cold_main_readiness(cp, cs, _healthy_transport_native(sm, cp, cs, str(session), now_ns), sm['onroadEvents'], recovering=recovering)):
           if recovering:
             self.cold_main_wait_ns = 0
             self.cold_main_source_ns = 0
@@ -1303,7 +1299,7 @@ class TransportPauseFeedback:
       if current and continuity and self._angle_stop_intent_current(sm, cp, cs, axis, stamp, now_ns,
           latched=latched, producer=intent_producer_session):
         previous = self.signature
-        if (cp.brand == 'hyundai' and not axis.lateralActive and previous is not None and previous[9] and previous[11] and previous[13] and
+        if (brand == 'hyundai' and not axis.lateralActive and previous is not None and previous[9] and previous[11] and previous[13] and
             0 < previous[8] <= previous[2] <= now_ns <= previous[4] and now_ns - previous[8] <= AXIS_MAX_AGE_NS):
           self.hkg_eps_join_until_ns = min(previous[4], self.lateral_source_ns + AXIS_MAX_AGE_NS)
         self.sequence, self.signature = int(axis.sequence), signature
@@ -1313,34 +1309,23 @@ class TransportPauseFeedback:
           latched=latched, producer=intent_producer_session, signature=signature):
         self.sequence, self.signature = int(axis.sequence), signature
         return False
-      if (cp.brand == 'gm' and self.lag_withdrawal_ns and current and continuity and reason == 'none' and
+      if (brand == 'gm' and self.lag_withdrawal_ns and current and continuity and reason == 'none' and
           axis.desiredLateral and not axis.lateralActive):
         self.failed = True
         return True
-      if cp.brand == 'volkswagen' and current and continuity:
+      if brand == 'volkswagen' and current and continuity:
         from openpilot.starpilot.car.volkswagen.aol import retain_eps_recovery
         if retain_eps_recovery(self, sm, cp, cs, axis, now_ns, latched=latched, producer=intent_producer_session):
           self.sequence, self.signature = int(axis.sequence), signature
           return False
-      # Night Star: ahead of the generic host paths, so a held Honda brake keeps its own baseline fresh
-      # 7.1.0: also a frame where the axis state is one behind a brake/CANCEL already anchored
-      honda_driver_pending = bool(cp.brand == 'honda' and not current and continuity and signature == self.signature and
-        (self.honda_brake_ns or self.honda_cancel_ns) and not cs.buttonEvents and
-        cs.cruiseState.available and not cs.doorOpen and not cs.vehicleSensorsInvalid and not cs.steeringDisengage and
-        not cs.regenBraking and
-        sm.seen['aolAxisState'] and sm.valid['aolAxisState'] and sm.alive['aolAxisState'] and
-        axis.qualified and str(axis.faultSessionId) == self.session and same_cp and
-        0 < stamp == axis.observedMonoTime < axis.validUntilMonoTime < now_ns)
-      if (current or honda_driver_pending) and continuity:
-        from openpilot.starpilot.aol.honda_long_withdrawal import brake_or_cancel_retained
-        if brake_or_cancel_retained(self, sm, cp, cs, axis, stamp, now_ns, latched=latched, signature=signature,
-                                    brake_source_ns=brake_source_ns, cancel_source_ns=cancel_source_ns):
-          return False
+      if self._honda_driver_retained(sm, cp, cs, axis, stamp, now_ns, current=current, continuity=continuity, same_cp=same_cp,
+          latched=latched, signature=signature, brake_source_ns=brake_source_ns, cancel_source_ns=cancel_source_ns):
+        return False
       if self.volkswagen_brake_event is not None and (
           now_ns - self.volkswagen_brake_event[0] > AXIS_MAX_AGE_NS or
           int(sm.logMonoTime['onroadEvents']) != self.volkswagen_brake_event[1]):
         self.volkswagen_brake_event = None
-      if (cp.brand == 'volkswagen' and (cs.brakePressed or self.volkswagen_brake_event is not None) and current and continuity and
+      if (brand == 'volkswagen' and (cs.brakePressed or self.volkswagen_brake_event is not None) and current and continuity and
           any(event.name == log.OnroadEvent.EventName.pedalPressed and event.userDisable for event in sm['onroadEvents'])):
         brake_native = self._native_long_withdrawal_lateral_current(sm, cp, cs, axis, now_ns,
           latched=latched, producer=intent_producer_session)
@@ -1357,16 +1342,19 @@ class TransportPauseFeedback:
         return False
       if current and continuity and self._temporary_host_intent_current(sm, cp, cs, axis, stamp, now_ns,
           latched=latched, producer=intent_producer_session):
+        if brand == 'mazda' and not axis.lateralActive:
+          from openpilot.starpilot.car.mazda.aol import retain_pending_restriction
+          retain_pending_restriction(self, sm, cp, cs, axis, stamp, now_ns, latched=latched, producer=intent_producer_session)
         self.sequence, self.signature = int(axis.sequence), signature
         return False
-      if (cp.brand == 'ford' and current and continuity and
+      if (brand == 'ford' and current and continuity and
           self._ford_gas_release_eps_join_current(sm, cp, cs, axis, stamp, now_ns, latched=latched, producer=intent_producer_session)):
         return False
-      if cp.brand == 'ford' and current and continuity:
+      if brand == 'ford' and current and continuity:
         from openpilot.starpilot.car.ford.physical_pause import retain_physical_pause_intent
         if retain_physical_pause_intent(self, sm, cp, cs, axis, now_ns, latched=latched, producer=intent_producer_session):
           return False
-      if cp.brand == 'subaru' and current and continuity:
+      if brand == 'subaru' and current and continuity:
         from openpilot.starpilot.car.subaru.paused_intent import retain_paddle_denial, retain_paused_restriction
         pending_paddle = self.subaru_paddle_denial
         if retain_paddle_denial(self, sm, cp, cs, axis, stamp, now_ns, latched=latched, producer=intent_producer_session):
@@ -1386,12 +1374,12 @@ class TransportPauseFeedback:
           latched=latched, producer=intent_producer_session, signature=signature):
         self.sequence, self.signature = int(axis.sequence), signature
         return False
-      if cp.brand == 'mazda' and not axis.lateralActive and current and continuity:
+      if brand == 'mazda' and not axis.lateralActive and current and continuity:
         from openpilot.starpilot.car.mazda.aol import retain_pending_restriction
         if retain_pending_restriction(self, sm, cp, cs, axis, stamp, now_ns, latched=latched, producer=intent_producer_session):
           self.sequence, self.signature = int(axis.sequence), signature
           return False
-      if cp.brand == 'honda' and current and continuity:
+      if brand == 'honda' and current and continuity:
         from openpilot.starpilot.aol.temporary_steering import honda_eps_recovery_intent_current
         if honda_eps_recovery_intent_current(self, sm, cp, cs, axis, stamp, now_ns, latched=latched, producer=intent_producer_session):
           self.sequence, self.signature = int(axis.sequence), signature
@@ -1399,12 +1387,12 @@ class TransportPauseFeedback:
       if fit_eps_retained:
         self.sequence, self.signature = int(axis.sequence), signature
         return False
-      if cp.brand == 'volkswagen' and current and continuity:
+      if brand == 'volkswagen' and current and continuity:
         from openpilot.starpilot.car.volkswagen.aol import retain_reverse_withdrawal
         if retain_reverse_withdrawal(self, sm, cp, cs, axis, now_ns, latched=latched, producer=intent_producer_session):
           self.sequence, self.signature = int(axis.sequence), signature
           return False
-      if cp.brand == 'honda' and current and continuity:
+      if brand == 'honda' and current and continuity:
         from opendbc.car.honda.stock_aol import qualified as honda_stock_qualified
         from openpilot.starpilot.aol.reverse_intent import retain_reverse_intent
 
@@ -1412,7 +1400,7 @@ class TransportPauseFeedback:
             qualified_cp=honda_stock_qualified(cp, marked_only=True), extra_user_events=(log.OnroadEvent.EventName.cruiseDisabled,),
             informational_events=(log.OnroadEvent.EventName.userBookmarkNotPaired,), allow_withdrawal_join=True):
           return False
-      if cp.brand == 'mazda' and current and continuity:
+      if brand == 'mazda' and current and continuity:
         from opendbc.car.mazda.stock_aol import qualified as mazda_qualified
         from openpilot.starpilot.aol.reverse_intent import retain_reverse_intent
 
@@ -1420,7 +1408,7 @@ class TransportPauseFeedback:
             qualified_cp=mazda_qualified(cp, marked_only=True),
             informational_events=(log.OnroadEvent.EventName.userBookmarkNotPaired,), allow_withdrawal_join=True):
           return False
-      if cp.brand == 'rivian' and current and continuity:
+      if brand == 'rivian' and current and continuity:
         from opendbc.car.rivian.stock_aol import qualified as rivian_qualified
         from openpilot.starpilot.aol.reverse_intent import retain_reverse_intent
 
@@ -1428,7 +1416,7 @@ class TransportPauseFeedback:
             qualified_cp=rivian_qualified(cp, marked_only=True),
             informational_events=(log.OnroadEvent.EventName.userBookmarkNotPaired,), allow_withdrawal_join=True):
           return False
-      if cp.brand == 'nissan' and current and continuity:
+      if brand == 'nissan' and current and continuity:
         from openpilot.starpilot.car.nissan.aol import qualified as nissan_qualified
         from openpilot.starpilot.aol.reverse_intent import retain_reverse_intent
 
@@ -1436,7 +1424,7 @@ class TransportPauseFeedback:
             qualified_cp=nissan_qualified(cp, marked_only=True),
             informational_events=(log.OnroadEvent.EventName.userBookmarkNotPaired,), allow_withdrawal_join=True):
           return False
-      if cp.brand == 'subaru' and current and continuity:
+      if brand == 'subaru' and current and continuity:
         from opendbc.car.subaru.stock_aol import qualified as subaru_qualified
         from openpilot.starpilot.aol.reverse_intent import retain_reverse_intent
 
@@ -1444,7 +1432,7 @@ class TransportPauseFeedback:
             qualified_cp=subaru_qualified(cp, marked_only=True),
             informational_events=(log.OnroadEvent.EventName.userBookmarkNotPaired,), allow_withdrawal_join=True):
           return False
-      if cp.brand == 'ford' and current and continuity:
+      if brand == 'ford' and current and continuity:
         from openpilot.starpilot.car.ford.reverse_intent import retain_reverse_intent
         from openpilot.starpilot.car.ford.gas_override import retained_gas_lateral_native
 
@@ -1495,12 +1483,21 @@ class TransportPauseFeedback:
       if (native is None and intent_paused and cs.canValid and not cs.canTimeout and
           not cs.steerFaultPermanent and not any(signature[9:13])):
         native = _configured_transport_native(sm, cp, str(axis.sessionId), now_ns,
-          require_longitudinal=not (cp.brand == 'ford' and cs.brakePressed))
-      from opendbc.car import structs
+          require_longitudinal=not (brand == 'ford' and cs.brakePressed))
       previous = self.signature
-      from openpilot.starpilot.car.volkswagen.aol import manual_mqb_cancel_join
-      vw_reverse_brake = (cp.brand == 'volkswagen' and cs.gearShifter == structs.CarState.GearShifter.reverse and
-                          cs.brakePressed and manual_mqb_cancel_join(cp))
+      if brand == 'volkswagen':
+        from opendbc.car.volkswagen.long_aol import qualified as volkswagen_long_qualified
+        from openpilot.starpilot.car.volkswagen.aol import manual_mqb_cancel_join
+      vw_reverse_brake = False
+      if brand == 'volkswagen' and intent_paused and manual_mqb_cancel_join(cp):
+        # Braked Reverse can lag release or Drive by one sample.
+        brake = self.volkswagen_shift_brake
+        event_ns = int(sm.logMonoTime['onroadEvents'])
+        vw_reverse_brake = (cs.gearShifter == structs.CarState.GearShifter.reverse and cs.brakePressed) or bool(
+          brake and not cs.gasPressed and 0 <= now_ns - brake[0] <= AXIS_MAX_AGE_NS and
+          brake[1:] == (session, intent_producer_session, signature[15]) and
+          0 < event_ns == axis.faultEventMonoTime <= brake[0] and
+          any(e.name == log.OnroadEvent.EventName.reverseGear for e in sm['onroadEvents']))
       inactive = bool(not self.failed and self.session and previous is not None and
         previous[5] == 'none' and previous[14:16] == signature[14:16] and
         intent_producer_session and signature[14] == intent_producer_session and
@@ -1518,26 +1515,45 @@ class TransportPauseFeedback:
              cs.seatbeltUnlatched and event.name == log.OnroadEvent.EventName.seatbeltNotLatched and event.noEntry and not event.userDisable) and
             (not event.userDisable or event.name in
              (log.OnroadEvent.EventName.pcmDisable, log.OnroadEvent.EventName.buttonCancel, log.OnroadEvent.EventName.reverseGear) or intent_paused and
-             (event.name == log.OnroadEvent.EventName.wrongGear or (cp.brand == 'ford' and cs.brakePressed or vw_reverse_brake) and
+             (event.name == log.OnroadEvent.EventName.wrongGear or (brand == 'ford' and cs.brakePressed or vw_reverse_brake) and
               event.name == log.OnroadEvent.EventName.pedalPressed)) for event in sm['onroadEvents']) and
         native is not None and native.pandaInventory and self.healthy_inventory ==
           (native.pandaSerial, tuple(slot.hardwareSerial for slot in native.pandaInventory)) and
         not native.requestedLateral and not native.lateralAllowed and
         not native.requestedLongitudinal and not native.longitudinalAllowed)
-      from openpilot.starpilot.car.gm.aol import main_off_idle_native_baseline
-      gm_main_off = bool(not latched and current and continuity and
+      if brand == 'volkswagen':
+        self.volkswagen_shift_brake = (
+          (now_ns, session, intent_producer_session, signature[15])
+          if inactive and current and continuity and vw_reverse_brake and cs.brakePressed and not cs.gasPressed and
+          cs.gearShifter == structs.CarState.GearShifter.reverse else
+          self.volkswagen_shift_brake if inactive and current and continuity and vw_reverse_brake else None)
+      main_off = False
+      if (not latched and current and continuity and not cs.cruiseState.available and
         sm.seen['onroadEvents'] and sm.valid['onroadEvents'] and sm.alive['onroadEvents'] and
         0 < int(sm.logMonoTime['onroadEvents']) <= now_ns and
         now_ns - int(sm.logMonoTime['onroadEvents']) <= 1_500_000_000 and
-        axis.faultEventMonoTime == int(sm.logMonoTime['onroadEvents']) and
-        main_off_idle_native_baseline(cp, cs, axis, native, sm['onroadEvents'], producer=intent_producer_session))
-      baseline = bool(reason == 'none' and (axis.nativeAcknowledged or inactive or gm_main_off) and
+        axis.faultEventMonoTime == int(sm.logMonoTime['onroadEvents'])):
+        from openpilot.starpilot.car.gm.aol import main_off_idle_native_baseline
+        main_off = main_off_idle_native_baseline(cp, cs, axis, native, sm['onroadEvents'], producer=intent_producer_session)
+        if brand == 'hyundai':
+          from openpilot.starpilot.car.hyundai.aol import _mixed_hda2_stock
+          # Clear withdrawal only at verified MAIN-off idle before next press. No arming or native grant.
+          main_off = bool(native is not None and native.pandaInventory and _mixed_hda2_stock(cp, marked_only=True) and
+            previous is not None and previous[14:16] == signature[14:16] and self.session == axis.sessionId and
+            self.healthy_inventory == (native.pandaSerial, tuple(slot.hardwareSerial for slot in native.pandaInventory)) and
+            not cs.cruiseState.enabled and not cs.buttonEvents and not cs.vehicleSensorsInvalid and not cs.accFaulted and
+            not cs.doorOpen and not cs.seatbeltUnlatched and not cs.steeringDisengage and forward_gear_allowed(cp, cs.gearShifter) and
+            intent_producer_session and signature[14] == intent_producer_session and str(axis.mode) == 'off' and
+            not any(signature[9:13]) and not native.requestedLateral and not native.lateralAllowed and
+            not native.requestedLongitudinal and not native.longitudinalAllowed and
+            all(not e.immediateDisable and not e.softDisable and (not e.userDisable or e.name in
+                (log.OnroadEvent.EventName.wrongCarMode, log.OnroadEvent.EventName.pcmDisable)) for e in sm['onroadEvents']))
+      baseline = bool(reason == 'none' and (axis.nativeAcknowledged or inactive or main_off) and
         0 < axis.sourceCarStateMonoTime <= stamp and
         stamp - axis.sourceCarStateMonoTime <= AXIS_MAX_AGE_NS)
       if native is None and latched and current and continuity and baseline:
         native = _newer_combined_intent_native(sm, cp, cs, axis, now_ns)
-      from opendbc.car.volkswagen.long_aol import qualified as volkswagen_long_qualified
-      if (current and continuity and baseline and volkswagen_long_qualified(cp, marked_only=True) and
+      if (brand == 'volkswagen' and current and continuity and baseline and volkswagen_long_qualified(cp, marked_only=True) and
           self._longitudinal_cancel_current(sm, cp, cs, axis, now_ns, latched=latched,
             cancel_source_ns=cancel_source_ns, withdrawal_required=False) is not None):
         self.longitudinal_cancel_ns = self.last_cancel_source_ns = int(cancel_source_ns)
@@ -1546,7 +1562,7 @@ class TransportPauseFeedback:
         if native is None and current and continuity and baseline else None)
       first_ford_grant = (self._first_ford_gas_lateral_grant(sm, cp, cs, axis, now_ns,
         latched=latched, producer=intent_producer_session)
-        if native is None and lateral_native is None and current and continuity and baseline else None)
+        if brand == 'ford' and native is None and lateral_native is None and current and continuity and baseline else None)
       if first_ford_grant is not None:
         lateral_native = first_ford_grant
         self.availability_producer = str(axis.intentProducerSessionId)
@@ -1567,7 +1583,7 @@ class TransportPauseFeedback:
       cancel_native = (self._longitudinal_cancel_current(sm, cp, cs, axis, now_ns, latched=latched, cancel_source_ns=cancel_source_ns)
         if current and continuity and baseline and not transport_healthy else None)
       if (not current and continuity and signature == self.signature and same_cp and
-          cp.brand == 'volkswagen' and manual_mqb_cancel_join(cp) and
+          brand == 'volkswagen' and manual_mqb_cancel_join(cp) and
           0 < self.longitudinal_cancel_ns <= int(sm.logMonoTime['onroadEvents']) <= now_ns and
           now_ns - self.longitudinal_cancel_ns <= AXIS_MAX_AGE_NS and
           sm.seen['aolAxisState'] and sm.valid['aolAxisState'] and sm.alive['aolAxisState'] and
@@ -1581,8 +1597,7 @@ class TransportPauseFeedback:
           any(event.userDisable and event.name == log.OnroadEvent.EventName.buttonCancel for event in sm['onroadEvents']) and
           all(not (event.immediateDisable or event.softDisable or
                    event.userDisable and event.name != log.OnroadEvent.EventName.buttonCancel) for event in sm['onroadEvents'])):
-        # The old axis output is expired. Card only retains the driver latch
-        # while the fresh physical Cancel and native LONG withdrawal join.
+        # Retain intent only for fresh Cancel paired with native LONG withdrawal.
         cancel_ack = independent_lateral_health(sm, cp, cs, self.session, now_ns)
         if (cancel_ack is not None and not cancel_ack.longitudinalAllowed and
             cancel_ack.observedMonoTime >= self.lateral_native_ns and cancel_ack.pandaInventory and
@@ -1592,7 +1607,7 @@ class TransportPauseFeedback:
         return False
       current = bool(current and (transport_healthy or cancel_native is not None))
       if current and baseline and not latched:
-        # Healthy idle ends cold MAIN recovery; cleared wait cannot block requests.
+        # Healthy idle ends cold MAIN recovery.
         self.cold_main_wait_ns = 0
         self.cold_main_source_ns = 0
         self.cold_main_sparse_waiting = False
@@ -1694,7 +1709,7 @@ class TransportPauseFeedback:
         if lateral_baseline and native is not None:
           self.ordinary_warning_retained = False
           self.ever_lateral_active = True
-          if cp.brand == 'subaru' and self.availability_producer:
+          if brand == 'subaru' and self.availability_producer:
             self.subaru_lateral_grant_ns = max(self.subaru_lateral_grant_ns, int(native.observedMonoTime))
           self.subaru_braked_main = None
           self.subaru_paddle_eps_ns = 0
@@ -1706,6 +1721,7 @@ class TransportPauseFeedback:
           self.cold_park_waiting = False
           self.temporary_eps_event_ns = 0
           self.mazda_restriction_ns = 0
+          self.mazda_brake = (0, 0)
           self.lateral_native_ns = int(native.observedMonoTime)
           self.lateral_inventory = (native.pandaSerial, tuple(p.hardwareSerial for p in native.pandaInventory))
         else:

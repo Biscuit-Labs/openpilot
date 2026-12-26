@@ -11,6 +11,7 @@ from openpilot.starpilot.models.recovery_process import ModeldProcess
 from openpilot.starpilot.system.jetlink.process import JetlinkProcess
 from openpilot.starpilot.sentry_mode.preferences import enabled as sentry_enabled
 from openpilot.starpilot.galaxy.camera_request import requested as camera_requested
+from openpilot.system.manager.xcp_auto_oneshot import pandad_allowed
 from openpilot.starpilot.spot_monitor.preferences import enabled as vasm_enabled
 from openpilot.starpilot.spot_monitor.inference import DEFAULT_MODEL_PATH
 
@@ -79,6 +80,26 @@ def c3xl_clone(started: bool, params: Params, CP: car.CarParams) -> bool:
     _c3xl_clone = CloneCheck()
   return _c3xl_clone()
 
+
+EPS_FLASH_LOCK = "/dev/shm/eps_flash/lock"  # eps_tools/flash_ipc.py
+
+
+def eps_flash_active() -> bool:
+  """True while eps_tools/flash_worker.py (Galaxy EPS flasher) owns the panda: its pid in the lock is alive."""
+  try:
+    with open(EPS_FLASH_LOCK) as f:
+      pid = int(f.read().strip())
+    with open(f"/proc/{pid}/cmdline", "rb") as f:
+      return b"flash_worker" in f.read()
+  except Exception:
+    return False
+
+
+def pandad_run(started: bool, params: Params, CP: car.CarParams) -> bool:
+  """pandad runs unless the XCP one-shot holds it off or an EPS flash owns the panda."""
+  return pandad_allowed(started, params, CP) and not eps_flash_active()
+
+
 def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
   return True
 
@@ -134,6 +155,12 @@ def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
 
+def coast_prelearn(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # One parked run per offroad session: the script exits when done and, without restart_on_exit, the manager leaves the
+  # finished process alone until stop() clears it (when the car starts). It re-checks every guard itself.
+  return not started and params.get_bool("HondaBoschCoast")
+
+
 def sentry_motion(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started and sentry_enabled(params)
 
@@ -153,6 +180,45 @@ def parked_camera(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("IsLiveStreaming")
+
+
+_xcpd_latch: bool | None = None
+_xcpd_fw_latch: bool | None = None
+
+
+def xcpd_enabled(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # The param is read once per onroad session, so a mid-drive toggle neither starts xcpd late nor kills it and leaves
+  # the drive with no XCP reads at all.
+  # The CarParams checks stay live: at the first onroad tick manager's carParams is not yet published for this drive.
+  global _xcpd_latch, _xcpd_fw_latch
+  if not started:
+    _xcpd_latch = None
+    _xcpd_fw_latch = None
+    return False
+  if _xcpd_latch is None:
+    _xcpd_fw_latch = None
+    from openpilot.starpilot.car.honda.xcp_auto_setup import unlock_completed
+    # combined toggle; AlphaHondaXcpDaemon is ignored. Also needs the XCP unlock (state file), latched with the toggle.
+    _xcpd_latch = params.get_bool("AlphaHondaXcpRadarAssist") and unlock_completed()
+  if not (_xcpd_latch and _xcpd_car_ok(CP)):
+    return False
+  # The state file's radar FW must be the radar connected this drive (device moved to another car -> off). Decided once the
+  # CarParams carry a radar FW, then latched for the drive like the toggle.
+  if _xcpd_fw_latch is None:
+    from openpilot.starpilot.car.honda.xcp_auto_setup import cp_radar_fw, runtime_unlocked
+    if cp_radar_fw(CP) is not None:
+      _xcpd_fw_latch = runtime_unlocked(CP, verified=False)
+  return bool(_xcpd_fw_latch)
+
+
+def _xcpd_car_ok(CP: car.CarParams) -> bool:
+  from opendbc.car.honda.values import HondaFlags
+  return (
+    CP.brand == "honda"
+    and bool(CP.flags & HondaFlags.BOSCH)
+    and not bool(CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD))
+    and not bool(CP.passive)
+  )
 
 
 def or_(*fns):
@@ -182,6 +248,7 @@ procs = [
   PythonProcess("vision_slc", "openpilot.starpilot.speed_limits.vision.producer", vision_slc_development),
   PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", driverview, enabled=(WEBCAM or not PC)),
   PythonProcess("sensord", "openpilot.system.sensord.sensord", sensord_run, enabled=not PC, restart_on_exit=True),
+  PythonProcess("honda_coast_prelearn", "openpilot.starpilot.car.honda.coast_prelearn", coast_prelearn, enabled=COMMA_HARDWARE),
   PythonProcess("sentry_motion", "openpilot.starpilot.sentry_mode.runtime", sentry_motion, enabled=not PC),
   PythonProcess("vasm_monitor", "openpilot.starpilot.spot_monitor.runtime", vasm_monitor, enabled=not PC),
   PythonProcess("ui", "openpilot.selfdrive.ui.ui", always_run, restart_on_exit=True),
@@ -233,7 +300,7 @@ procs = [
   PythonProcess("deleter", "openpilot.system.loggerd.deleter", always_run),
   PythonProcess("dmonitoringd", "openpilot.selfdrive.monitoring.dmonitoringd", driverview, enabled=(WEBCAM or not PC)),
   PythonProcess("qcomgpsd", "openpilot.system.qcomgpsd.qcomgpsd", qcomgps, enabled=COMMA_HARDWARE),
-  PythonProcess("pandad", "openpilot.selfdrive.pandad.pandad", always_run),
+  PythonProcess("pandad", "openpilot.selfdrive.pandad.pandad", pandad_run),
   PythonProcess("paramsd", "openpilot.selfdrive.locationd.paramsd", only_onroad),
   PythonProcess("lagd", "openpilot.selfdrive.locationd.lagd", only_onroad),
   PythonProcess("ubloxd", "openpilot.system.ubloxd.ubloxd", ublox, enabled=COMMA_HARDWARE),
@@ -242,6 +309,7 @@ procs = [
   PythonProcess("maneuversd", "openpilot.tools.longitudinal_maneuvers.maneuversd", long_maneuver),
   PythonProcess("lateral_maneuversd", "openpilot.tools.lateral_maneuvers.lateral_maneuversd", lat_maneuver),
   PythonProcess("radard", "openpilot.selfdrive.controls.radard", only_onroad),
+  PythonProcess("xcpd", "openpilot.starpilot.car.honda.xcpd", xcpd_enabled),
   PythonProcess("hardwared", "openpilot.system.hardware.hardwared", always_run),
   PythonProcess("modem", "openpilot.common.hardware.comma.modem", always_run, enabled=COMMA_HARDWARE),
   PythonProcess("usage_stats", "openpilot.starpilot.analytics.runtime", always_run, enabled=COMMA_HARDWARE),

@@ -71,8 +71,8 @@ def read_engage_at_set_speed(params) -> bool:
     return False
 
 
-# Set Speed Assist (default off) makes the set speed a target the car pulls toward in Experimental Mode, so with
-# it on an engage does not jump to the engage speed: SET takes the current speed and RES the last set speed, as in Chill.
+# Set Speed Assist (default off) makes the set speed a target the car pulls toward in Experimental Mode. With it on, an
+# engage keeps the current speed (SET) unless Engage at set speed is on, which takes priority (owner, 2026-12-13).
 # The string matches set_speed_assist.controller.PARAM; importing that module here would pull modeld into card.
 SET_SPEED_ASSIST_KEY = "SetSpeedAssist"
 
@@ -104,7 +104,7 @@ def read_engage_speed_mph(params) -> int:
 
 def engage_initial_speed(saved: object, experimental_mode: bool, stock_planner: bool, at_set_speed: bool = False,
                          set_speed_assist: bool = False, engage_mph: int = ENGAGE_SPEED_DEFAULT_MPH) -> object:
-  if at_set_speed and experimental_mode and stock_planner and not set_speed_assist:
+  if at_set_speed and experimental_mode and stock_planner:
     return int(round(engage_mph * CV.MPH_TO_KPH))
   return saved
 
@@ -112,10 +112,10 @@ def engage_initial_speed(saved: object, experimental_mode: bool, stock_planner: 
 # Peter's call (2026-10-22): with the stock planner in Chill, a fresh engage keeps the current speed even
 # below the 25 mph initial speed, so lifting off after SET does not brake back up to 25 mph. Below
 # V_CRUISE_MIN (about 5 mph) the saved initial speed still applies.
-# Experimental follows the same rule unless Engage at set speed is on (Set Speed Assist always keeps the speed).
+# Experimental follows the same rule unless Engage at set speed is on (also with Set Speed Assist on).
 def engage_keeps_speed(experimental_mode: bool, stock_planner: bool, set_speed_assist: bool = False,
                        at_set_speed: bool = False) -> bool:
-  return stock_planner and (not experimental_mode or set_speed_assist or not at_set_speed)
+  return stock_planner and (not experimental_mode or not at_set_speed)
 
 
 def min_set_speed_kph(icbm: bool, is_metric: bool) -> float:
@@ -181,29 +181,32 @@ class VCruiseHelper:
     self.is_metric = is_metric
     from opendbc.car.subaru.software_cruise import selected as subaru_software_selected
     stock_software = subaru_software_selected(self.CP) or self.hyundai_software_cruise or self.tesla_set_speed
-    software_cruise = not self.CP.pcmCruise or stock_software or self.icbm
-    self.slc_pcm = bool(slc_enabled and (self.tesla_set_speed or (self.CP.pcmCruise and self.icbm)))
+    pcm_cruise = self.CP.pcmCruise
+    software_cruise = not pcm_cruise or stock_software or self.icbm
+    self.slc_pcm = bool(slc_enabled and (self.tesla_set_speed or (pcm_cruise and self.icbm)))
     self.slc_cruise_change = None
     self.slc_consumed_button = None
     self.slc_released_suppressed = False
     self.slc_wheel_tap = None
     self.v_cruise_kph_last = self.v_cruise_kph
     now_ns = monotonic_ns()
-    if not CS.cruiseState.available or now_ns - self.pending_resume_ns > 500_000_000:
+    cruise = CS.cruiseState
+    available = cruise.available
+    if not available or now_ns - self.pending_resume_ns > 500_000_000:
       self.pending_resume_ns = 0
-    if not self.CP.pcmCruise or self.icbm:
+    if not pcm_cruise or self.icbm:
       for button in CS.buttonEvents:
         self.pending_resume_ns = 0
         resume_edge = not button.pressed or self.CP.brand == 'gm' and CS.buttonEnable
-        if (not enabled and CS.cruiseState.available and resume_edge and
+        if (not enabled and available and resume_edge and
             button.type in (ButtonType.accelCruise, ButtonType.resumeCruise) and self.v_cruise_initialized):
           self.pending_resume_ns = now_ns
 
     if software_cruise or slc_enabled and self.CP.openpilotLongitudinalControl or self.slc_suppressed_buttons:
       self._update_slc_button_latches(CS, enabled, slc_pending)
 
-    if (not slc_enabled or not enabled or self.CP.pcmCruise or slc_pending is not None or
-        not CS.cruiseState.available or ButtonType.accelCruise in self.slc_suppressed_buttons):
+    if (not slc_enabled or not enabled or pcm_cruise or slc_pending is not None or
+        not available or ButtonType.accelCruise in self.slc_suppressed_buttons):
       wheel_context = None
     if wheel_context != self.slc_wheel_press:
       self.slc_wheel_press = None
@@ -212,11 +215,11 @@ class VCruiseHelper:
       if ButtonType.accelCruise in pressed and ButtonType.resumeCruise not in pressed:
         self.slc_wheel_press = wheel_context
 
-    if CS.cruiseState.available:
+    if available:
       if software_cruise:
         if ((stock_software or self.icbm) and (not enabled or not self.v_cruise_initialized) and
             not (self.icbm and not enabled and self.v_cruise_initialized)):
-          stock_kph = CS.cruiseState.speed * CV.MS_TO_KPH
+          stock_kph = cruise.speed * CV.MS_TO_KPH
           self.v_cruise_kph = stock_kph if 0 < stock_kph < V_CRUISE_UNSET else V_CRUISE_UNSET
         self._update_v_cruise_non_pcm(CS, enabled, is_metric)
         if self.icbm:
@@ -225,13 +228,14 @@ class VCruiseHelper:
         self.v_cruise_cluster_kph = self.v_cruise_kph
         self.update_button_timers(CS, enabled)
       else:
-        self.v_cruise_kph = CS.cruiseState.speed * CV.MS_TO_KPH
-        self.v_cruise_cluster_kph = CS.cruiseState.speedCluster * CV.MS_TO_KPH
+        speed = cruise.speed
+        self.v_cruise_kph = speed * CV.MS_TO_KPH
+        self.v_cruise_cluster_kph = cruise.speedCluster * CV.MS_TO_KPH
         self._update_toyota_pcm_slc_change(CS, enabled, now_ns)
-        if CS.cruiseState.speed == 0:
+        if speed == 0:
           self.v_cruise_kph = V_CRUISE_UNSET
           self.v_cruise_cluster_kph = V_CRUISE_UNSET
-        elif CS.cruiseState.speed == -1:
+        elif speed == -1:
           self.v_cruise_kph = -1
           self.v_cruise_cluster_kph = -1
     else:

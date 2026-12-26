@@ -635,7 +635,9 @@ class Panda:
     # UNO-strapped boards; both are wired as a DOS. Without this a reflash can't reconnect and leaves the panda in it.
     if result == b'\x05':
       return Panda.HW_TYPE_DOS
-    if result == Panda.HW_TYPE_UNKNOWN and self.bootstub and isinstance(self._handle, PandaUsbHandle):
+    # An unknown board has no id in its USB descriptor either; a descriptor that names a supported board is not the clone.
+    if (result == Panda.HW_TYPE_UNKNOWN and self.bootstub and isinstance(self._handle, PandaUsbHandle) and
+        self._handle.bootstub_hw_type not in self.SUPPORTED_DEVICES):
       return Panda.HW_TYPE_DOS
     return result
 

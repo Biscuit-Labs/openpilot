@@ -1,5 +1,6 @@
 import numpy as np
 import math
+import time
 from collections import defaultdict
 
 from opendbc.can import CANDefine, CANParser
@@ -8,10 +9,11 @@ from opendbc.car.carlog import carlog
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda import pcm_acc
 from opendbc.car.honda.bcan_blinker import TapHold
-from opendbc.car.honda.eps_cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
+from opendbc.car.honda.meps.cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
+from opendbc.car.honda.meps.tva_angle import map_for_fw
 from opendbc.car.honda.hondacan import CanBus
-from opendbc.car.honda.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, OverrideLockoutHold, SteeringPressedHysteresis, \
+from opendbc.car.honda.meps.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, SteeringPressedHysteresis, \
   angle_mode_threshold, modified_eps, steering_pressed_threshold
 from opendbc.car.honda.yaw_rate import get_yaw_rate_calibration
 from opendbc.car.honda.values import CAR, DBC, STEER_THRESHOLD, HondaFlags, CruiseButtons, CruiseSettings, \
@@ -36,13 +38,15 @@ class CarState(CarStateBase):
     self.long_active = False
     self.plan_accel = 0.0
     self.v_ego_prev = 0.0
+    self.lowspeed_source = 0.0
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
     self.eps_cal_status = EpsCalStatus(CP)
     # angle mode: rack-linear from the start (0x6A2); a gateway car (meps/stock_status.py) has no 0x6A2: its linear angle
     # is the firmware map inverted from 0x14A
     self.linear_angle = LinearAngle(self.eps_cal_status.angle,
                                     from_14a=self.eps_cal_status.stock and not self.eps_cal_status.carry,
-                                    from_carry=self.eps_cal_status.carry)
+                                    from_carry=self.eps_cal_status.carry,
+                                    tva_map=map_for_fw([bytes(fw.fwVersion) for fw in CP.carFw if fw.ecu == "eps"]))
     self.published_angle_deg = 0.0
 
     if CP.transmissionType != TransmissionType.manual:
@@ -63,7 +67,6 @@ class CarState(CarStateBase):
     # which is confirmed on the modified-EPS fleet but not on every stock car of the same models.
     self.modified_eps = modified_eps(CP)
     self.steering_pressed_hysteresis = SteeringPressedHysteresis()
-    self.override_lockout_hold = OverrideLockoutHold()
     self.yaw_rate = get_yaw_rate_calibration(CP.carFingerprint) if self.modified_eps else None
 
     self.brake_switch_prev = False
@@ -100,6 +103,13 @@ class CarState(CarStateBase):
     self.icbm_v_target = 0.0
     self.v_cruise_pcm_prev = 0
     self.dashboard_limit = LimitTracker()
+    # Steer-threshold learner (steer_threshold_learner.py, ported from mvl-boston/opendbc c950f161): None unless openpilot attaches
+    # one (controller_extensions, HondaSteerThresholdLearner toggle, off by default). steer_control_active is whether the EPS
+    # is reacting to steering messages: the STEER_STATUS.STEER_CONTROL_ACTIVE bit where the car's DBC has it (as MVL's carstate
+    # reads it), else the car controller's request of this tick (steer_control_from_eps False; the d_ext DBCs: Accord 9G, MDX 3G, TLX 1G).
+    self.steer_threshold_learner = None
+    self.steer_control_active = False
+    self.steer_control_from_eps = False
 
     # When available we use cp.vl["CAR_SPEED"]["ROUGH_CAR_SPEED_2"] to populate vEgoCluster
     # However, on cars without a digital speedometer this is not always present (HRV, FIT, CRV 2016, ILX and RDX)
@@ -141,6 +151,9 @@ class CarState(CarStateBase):
     v_wheel = sum([cp.vl["WHEEL_SPEEDS"][f"WHEEL_SPEED_{s}"] for s in ("FL", "FR", "RL", "RR")]) / 4.0 * CV.KPH_TO_MS
     v_weight = float(np.interp(v_wheel, v_weight_bp, v_weight_v))
     lowspeed_source = cp.vl["CAR_SPEED"]["CAR_SPEED"] if self.CP.carFingerprint == CAR.ACURA_INTEGRA else cp.vl["ENGINE_DATA"]["XMISSION_SPEED"]
+    if self.CP.carFingerprint == CAR.HONDA_INSIGHT:
+      # Signed gas needs measured motion even when the standstill workaround below still predicts rolling.
+      self.lowspeed_source = lowspeed_source
     ret.vEgoRaw = (1. - v_weight) * lowspeed_source * CV.KPH_TO_MS * self.CP.wheelSpeedFactor + v_weight * v_wheel
 
     # workaround Honda snap to zero-speed, by presuming it follows plan accel
@@ -177,6 +190,10 @@ class CarState(CarStateBase):
       # NO_TORQUE_ALERT_2 can be caused by bump or steering nudge from driver
       # FIXME: the stock camera stops steering on NO_TORQUE_ALERT_1
       ret.steerFaultTemporary = steer_status not in ("NORMAL", "LOW_SPEED_LOCKOUT", "NO_TORQUE_ALERT_2")
+
+    if "STEER_CONTROL_ACTIVE" in cp.vl["STEER_STATUS"]:
+      self.steer_control_from_eps = True
+      self.steer_control_active = bool(cp.vl["STEER_STATUS"]["STEER_CONTROL_ACTIVE"])
 
     if (self.CP.carFingerprint == CAR.ACURA_MDX_4G) and (steer_status == "TJA_LOW_SPEED_LOCKOUT"):
       ret.steerFaultPermanent = False
@@ -266,6 +283,9 @@ class CarState(CarStateBase):
     else:
       ret.gasPressed = cp.vl["POWERTRAIN_DATA"]["PEDAL_GAS"] > 1e-5
 
+    # selfdrived waits for the engine before the Bosch radar is silenced
+    ret.deprecated.engineRpm = cp.vl["POWERTRAIN_DATA"]["ENGINE_RPM"]
+
     ret.steeringTorque = cp.vl["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
     if self.modified_eps and self.CP.flags & HondaFlags.MEPS_ANGLE_MODE:
       # angle mode: the EPS owns the override law, so the press detector (it only reports) runs on fixed levels, up to 5 deg
@@ -273,11 +293,15 @@ class CarState(CarStateBase):
       press_start = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_START_TORQUE), self.published_angle_deg)
       press_end = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_END_TORQUE), self.published_angle_deg)
       ret.steeringPressed = self.steering_pressed_hysteresis.update(ret.steeringTorque, press_start, press_end)
-      # do not re-arm the angle loop inside a hard press (the EPS's NO_TORQUE_ALERT_2 latch)
-      if self.override_lockout_hold.update(steer_status, ret.steeringPressed):
+      # NO_TORQUE_ALERT_2 is the EPS's hard-press latch, and panda refuses the angle frame while it is on: a fault only while
+      # the EPS reports it, on every angle car (modified_eps.py)
+      if steer_status == "NO_TORQUE_ALERT_2":
         ret.steerFaultTemporary = True
     else:
       steer_threshold = STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)
+      if self.steer_threshold_learner is not None:
+        self.steer_threshold_learner.update(ret.steeringTorque, steer_threshold, self.steer_control_active, time.monotonic())
+        steer_threshold = self.steer_threshold_learner.effective_threshold(steer_threshold)
       ret.steeringPressed = abs(ret.steeringTorque) > steer_threshold
     # gateway car: the EPS's own angle-loop faults show in no stock frame, so watch the wheel follow the target
     if self.eps_cal_status.stock and self.eps_cal_status.update_tracking(

@@ -3,7 +3,7 @@ import unittest
 import numpy as np
 
 from opendbc.car.honda.values import HondaSafetyFlags, CAR as HONDA_CAR
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILES, ANGLE_PROFILE_SHIFT, safety_param_bits, vm_angle_limit
+from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES, ANGLE_PROFILE_SHIFT, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.meps import tva_angle
 from opendbc.safety.tests.libsafety import libsafety_py
 import opendbc.safety.tests.common as common
@@ -633,11 +633,11 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
       self.assertFalse(self._tx(self._v3_msg(self._lim(20.) + 10, b2)))       # over the 3.6 m/s^2 angle
 
   def _alim(self, v_ms):
-    from opendbc.car.honda import honda_meps_angle_mode as cam
+    from opendbc.car.honda.meps import angle_mode as cam
     return cam.angle_limit(v_ms, self.PROFILE)
 
   def _sender(self):
-    from opendbc.car.honda import honda_meps_angle_mode as cam
+    from opendbc.car.honda.meps import angle_mode as cam
     return cam.AngleModeSender(self.PROFILE)
 
   def _lim(self, v_ms):
@@ -773,7 +773,7 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
 
   def test_sender_at_its_clamp_passes(self):
     # openpilot's own sender asked for more than its clamp, with the wheel at the last target: panda must pass every frame
-    from opendbc.car.honda import honda_meps_angle_mode as cam
+    from opendbc.car.honda.meps import angle_mode as cam
     for v in (3., 10., 15., 20., 30., 40.):
       for sign in (1., -1.):
         self._start(0, v)
@@ -790,7 +790,7 @@ class TestHondaNidecClarityAngleSafety(_HondaAngleStandardTests, TestHondaNidecH
   def test_sender_through_an_override_passes(self):
     # build 0x15 never yields: the sender keeps sending DRIVE with the plan as the target while the driver turns the wheel away
     # at 350 deg/s, holds it there (past panda's 3.6 m/s^2 angle too) and unwinds after the release; panda passes every frame
-    from opendbc.car.honda import honda_meps_angle_mode as cam
+    from opendbc.car.honda.meps import angle_mode as cam
     for v in (2.2, 10., 20.):
       self._start(0, v)
       sender, wheel, plan = self._sender(), 0., 0.5 * self._alim(v)
@@ -1070,10 +1070,35 @@ class TestHondaBoschAltBrakeSafetyBase(TestHondaBoschSafetyBase):
     self.assertTrue(self.safety.get_controls_allowed())
 
 
+def _assert_xcp_carveout(case, bus: int = 1) -> None:
+  for cmd in (0xFF, 0xFE, 0xFD, 0xF8, 0xF7):
+    pkt = libsafety_py.make_CANPacket(0x1EC00079, bus, bytes([cmd]) + bytes(7))
+    case.assertTrue(case._tx(pkt), msg=f"cmd={cmd:#x}")
+  for sz in (1, 2, 6, 7):
+    pkt = libsafety_py.make_CANPacket(0x1EC00079, bus, bytes([0xF4, sz, 0, 0]) + b"\x40\x03\x71\xB4")
+    case.assertTrue(case._tx(pkt), msg=f"f4 sz={sz}")
+
+  # Block non-read/calibration XCP commands, bad bus, short DLC, out-of-range F4 size, and nonzero data[2..3]
+  for bad_cmd in (0xF5, 0xF0, 0xD5, 0x00):
+    case.assertFalse(case._tx(libsafety_py.make_CANPacket(0x1EC00079, bus, bytes([bad_cmd]) + bytes(7))))
+  case.assertFalse(case._tx(libsafety_py.make_CANPacket(0x1EC00079, bus, b"\xFF\x00" + bytes(5))))
+  case.assertFalse(case._tx(libsafety_py.make_CANPacket(0x1EC00079, 0, b"\xFF\x00" + bytes(6))))
+  for bad_pkt in (
+    b"\xF4\x00\x00\x00\x40\x03\x71\xB4",
+    b"\xF4\x08\x00\x00\x40\x03\x71\xB4",
+    b"\xF4\x06\x01\x00\x40\x03\x71\xB4",
+    b"\xF4\x06\x00\x01\x40\x03\x71\xB4",
+  ):
+    case.assertFalse(case._tx(libsafety_py.make_CANPacket(0x1EC00079, bus, bad_pkt)))
+
+
 class TestHondaBoschSafety(HondaPcmEnableBase, TestHondaBoschBcanTurnSignalSafetyBase):
   """
     Covers the Honda Bosch safety mode with stock longitudinal
   """
+
+  def test_xcp_diagnostics(self):
+    _assert_xcp_carveout(self, self.PT_BUS)
 
 
 class TestHondaBoschAltBrakeSafety(HondaPcmEnableBase, TestHondaBoschAltBrakeSafetyBase, TestHondaBoschBcanTurnSignalSafetyBase):
@@ -1404,7 +1429,7 @@ class TestHondaNidecProfileAngleSafety(_HondaAngleStandardTests, TestHondaNidecP
 
 class TestHondaNidecCivicLinearAngleSafety(TestHondaNidecProfileAngleSafety):
   """
-    Civic (Nidec, 2016-18: TBA-A030, TEG-A010) on the SH-2A linear-angle EPS build 0x0C, its own row 2 (on-center ratio
+    Civic (Nidec, 2016-18: TBA-A030, TBG-A030, TEG-A010) on the SH-2A linear-angle EPS build 0x0C, its own row 2 (on-center ratio
     14.99 from paramsd on 16 TEG routes). Every Nidec PCM test still runs.
   """
   DBC = "honda_civic_touring_2016_can_generated"
@@ -1663,7 +1688,7 @@ class TestHondaBoschAccordLongLinearAngle(unittest.TestCase):
 
 class TestHondaNidecFitAngleSafety(_HondaAngleStandardTests, TestHondaNidecPcmAltSafety):
   """
-    Fit (T5R-C030) on angle-profile row 7 (PROVISIONAL: its CarSpecs model, no Fit routes): the profile rule (0x6A2 the RX
+    Fit (T5R-C020, T5R-C030) on angle-profile row 7 (PROVISIONAL: its CarSpecs model, no Fit routes): the profile rule (0x6A2 the RX
     check, the vehicle model) on the Nidec hooks with alt SCM messages. Every Nidec alt PCM test still runs.
   """
   PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_FIT]
@@ -1738,6 +1763,7 @@ class TestHondaBoschLongSafety(HondaButtonEnableBase, TestHondaBoschBcanTurnSign
   SAFETY_PARAM = HondaSafetyFlags.BOSCH_LONG
 
   NO_GAS = -30000
+  MIN_GAS = 0
   MAX_GAS = 2000
   MAX_ACCEL = 3.5  # accel is used for brakes, but openpilot can set positive values
   MIN_ACCEL = -3.5
@@ -1767,12 +1793,14 @@ class TestHondaBoschLongSafety(HondaButtonEnableBase, TestHondaBoschBcanTurnSign
     not_tester_present = libsafety_py.make_CANPacket(0x18DAB0F1, self.PT_BUS, b"\x03\xAA\xAA\x00\x00\x00\x00\x00")
     self.assertFalse(self._tx(not_tester_present))
 
+    _assert_xcp_carveout(self, self.PT_BUS)
+
   def test_gas_safety_check(self):
     for controls_allowed in [True, False]:
-      for gas in np.arange(self.NO_GAS, self.MAX_GAS + 2000, 100):
+      for gas in [*np.arange(self.NO_GAS, self.MAX_GAS + 2000, 100), self.MIN_GAS - 1, self.MIN_GAS, self.MIN_GAS + 1]:
         accel = 0 if gas < 0 else gas / 1000
         self.safety.set_controls_allowed(controls_allowed)
-        send = (controls_allowed and 0 <= gas <= self.MAX_GAS) or gas == self.NO_GAS
+        send = (controls_allowed and self.MIN_GAS <= gas <= self.MAX_GAS) or gas == self.NO_GAS
         self.assertEqual(send, self._tx(self._send_gas_brake_msg(gas, accel)), (controls_allowed, gas, accel))
 
   def test_brake_safety_check(self):
@@ -1791,6 +1819,13 @@ class TestHondaBoschLongSafety(HondaButtonEnableBase, TestHondaBoschBcanTurnSign
         msg = self.packer.make_can_msg_safety("ACC_CONTROL", self.PT_BUS, values)
         self.assertFalse(self._tx(msg), msg=aeb_signals)
       self.assertTrue(self._tx(self._send_gas_brake_msg(self.NO_GAS, 0)))
+
+
+class TestHondaBoschLongOdysseySafety(TestHondaBoschLongSafety, TestHondaBoschAltBrakeSafetyBase):
+  """Covers Honda Bosch Odyssey 5G MMR safety mode with the -60 gas bridge."""
+  SAFETY_PARAM = HondaSafetyFlags.BOSCH_LONG | HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.ODYSSEY_LONG
+  MAX_GAS = 2000
+  MIN_GAS = -60
 
 
 class TestHondaBoschRadarlessSafetyBase(TestHondaBoschSafetyBase, HondaBcanTurnSignalNotSentBase):

@@ -7,6 +7,8 @@ from opendbc.car import gen_empty_fingerprint, structs
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR, HondaFlags
 
+pytestmark = pytest.mark.usefixtures("stock_pid_startup")
+
 
 STARTUP_CASES = (
   CAR.HONDA_CRV_SA,
@@ -59,7 +61,7 @@ def exercise_final_cp_publication_and_disabled_startup(identity, monkeypatch, fi
   fingerprint[pt_bus][selected_gear.address] = selected_gear.size
   initial = CarInterface.get_params(identity, fingerprint, list(firmware), False, False, False)
   initial.carFw = list(firmware)   # car_helpers sets it before card's startup hook
-  from opendbc.car.honda.honda_meps_angle_mode import apply_angle_mode
+  from opendbc.car.honda.meps.angle_mode import apply_angle_mode
   initial = apply_angle_mode(initial, True)   # card's startup hook: HondaMepsAngleMode is unset, default on
   initial.carVin = "0" * 17
   initial.carFw = list(firmware)

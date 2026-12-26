@@ -308,8 +308,11 @@ class LongitudinalMpc:
     lead_xv = self.extrapolate_lead(x_lead, v_lead, a_lead, a_lead_tau)
     return lead_xv
 
-  def update(self, radarstate, personality=log.LongitudinalPersonality.standard, *, acceleration_max=None, lead_paths=None):
+  def update(self, radarstate, personality=log.LongitudinalPersonality.standard, *, acceleration_max=None, lead_paths=None, follow_seconds=None):
     t_follow = get_T_FOLLOW(personality)
+    # LANE-CHANGE GAP PORT (lane_change_gap_port.py): a shorter follow time inside the native range, never longer than the personality's
+    if follow_seconds is not None and math.isfinite(follow_seconds) and 0.5 <= follow_seconds < t_follow:
+      t_follow = float(follow_seconds)
 
     lead_xv_0 = self.process_lead(radarstate.leadOne)
     lead_xv_1 = self.process_lead(radarstate.leadTwo)

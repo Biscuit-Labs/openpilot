@@ -10,7 +10,7 @@ from openpilot.starpilot.lateral.controller_selection import (
   DOCUMENT_KEY, LEARNING_OFF_KEY, MAX_DOCUMENT_BYTES, ControllerMode, policy_for, replace_mode, selection_from_bytes, torque_choice_cp,
 )
 from openpilot.starpilot.lateral.learning_preferences import (
-  KEY as LEARNING_PREFERENCES_KEY, MAX_BYTES as LEARNING_PREFERENCES_LIMIT, read_preference, replace_preference,
+  KEY as LEARNING_PREFERENCES_KEY, MAX_BYTES as LEARNING_PREFERENCES_LIMIT, automatic_learning_supported, read_preference, replace_preference,
 )
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
@@ -32,6 +32,24 @@ SETUP_DEFAULTS = {'TurnAssist': b'0', LEARNING_OFF_KEY: b'1', 'LaneCentering': b
                   'LaneCenterOffset': b'0.0', 'LaneCenteringE2EAuthority': b'0.5', 'LaneCenteringPauseOnSignal': b'1'}
 SETUP_LIMITS = {**dict.fromkeys(SETUP_DEFAULTS, 128), LEARNING_PREFERENCES_KEY: LEARNING_PREFERENCES_LIMIT,
                 LANE_CHANGE_KEY: LANE_CHANGE_LIMIT, DOCUMENT_KEY: MAX_DOCUMENT_BYTES}
+
+
+HONDA_REASON = 'StarPilot Controller is not available on Honda. '
+HONDA_TORQUE_REASON = ('Torque-tuned Hondas use the stock torque controller with the Honda steering learner, which is on by default ' +
+                       "and learns how your car's steering responds as you drive. ATM mods use the angle controller.")
+HONDA_OTHER_REASON = 'The stock torque controller is the default. ATM mods use the angle controller.'
+
+
+def honda_reason(CP) -> str | None:
+  """Why the StarPilot choice is unavailable, or None when the car is not a Honda."""
+  try:
+    if CP.brand != 'honda':
+      return None
+    from opendbc.car.honda.steer_learner import supported
+    from openpilot.starpilot.lateral.controller_selection import honda_native_pid
+    return HONDA_REASON + (HONDA_TORQUE_REASON if supported(CP) and not honda_native_pid(CP) else HONDA_OTHER_REASON)
+  except (AttributeError, TypeError, ValueError, OverflowError):
+    return None
 
 
 def steering_controller(CP) -> str | None:
@@ -81,7 +99,7 @@ class ControllerFeature:
   def learning_capability(self, CP=None) -> tuple | None:
     CP = self.vehicle_params() if CP is None else CP
     try:
-      if steering_controller(CP) != 'torque':
+      if steering_controller(CP) != 'torque' or not automatic_learning_supported(CP):
         return None
       tune = CP.lateralTuning.torque
       basis = (float(tune.latAccelFactor), float(tune.latAccelOffset), float(tune.friction),
@@ -192,13 +210,16 @@ class ControllerFeature:
     preference = read_preference(self.params, CP, legacy_snapshot=(learning, learning_readable))
     learning_valid = learning_readable and preference.valid
     allowed = valid and learning_valid and self.authority('preferences')
-    reason = ('Choose the steering controller for your next drive. ' + TUNING_GUIDANCE if valid and learning_valid else
-              'Saved steering preferences are unreadable or invalid; no change was made.')
+    honda_note = honda_reason(CP) if valid and learning_valid else None
+    reason = (honda_note or
+              ('Choose the steering controller for your next drive. ' + TUNING_GUIDANCE if valid and learning_valid else
+               'Saved steering preferences are unreadable or invalid; no change was made.'))
     return FeatureRow(DOCUMENT_KEY, 'Steering Controller', value, raw, choices if valid else (),
                       available=allowed, reason=reason, capability=capability,
                       dependencies=((LEARNING_OFF_KEY, learning), (LEARNING_PREFERENCES_KEY, preference.raw)),
                       default_value=TORQUE_CHOICE if default.force_torque else CHOICES[0] if default.mode == ControllerMode.STANDARD else CHOICES[1],
-                      level=SettingLevel.ADVANCED)
+                      level=SettingLevel.ADVANCED,
+                      disabled_choices=(CHOICES[1],) if CP.brand == 'honda' else ())
 
   def learning_row(self, CP=None) -> FeatureRow | None:
     CP = self.vehicle_params() if CP is None else CP
@@ -251,6 +272,8 @@ class ControllerFeature:
     CP = self.vehicle_params()
     row = self.row()
     if CP is None or row is None or request.value not in row.choices or request.capability != self.capability(CP):
+      return False
+    if request.value == CHOICES[1] and CP.brand == 'honda':   # grayed out in the row; this is the second guard
       return False
     raw, readable = read_saved(self.params, DOCUMENT_KEY, MAX_DOCUMENT_BYTES)
     learning, learning_readable = read_saved(self.params, LEARNING_OFF_KEY, 1)

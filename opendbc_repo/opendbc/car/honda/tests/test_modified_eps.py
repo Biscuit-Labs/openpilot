@@ -8,6 +8,15 @@ from opendbc.car.honda.values import CAR, CarControllerParams, HondaFlags, MODIF
 
 Ecu = structs.CarParams.Ecu
 SOURCE_BASELINES = {
+  CAR.HONDA_ODYSSEY: {
+    (Ecu.gateway, 0x18daeff1, None): b'38897-THR-A010\x00\x00',
+    (Ecu.eps, 0x18da30f1, None): b'39990-THR-A020\x00\x00',
+    (Ecu.srs, 0x18da53f1, None): b'77959-THR-A010\x00\x00',
+    (Ecu.fwdRadar, 0x18dab0f1, None): b'36161-THR-A020\x00\x00',
+    (Ecu.transmission, 0x18da1ef1, None): b'28101-5NZ-A110\x00\x00',
+    (Ecu.vsa, 0x18da28f1, None): b'57114-THR-A040\x00\x00',
+    (Ecu.shiftByWire, 0x18da0bf1, None): b'54008-THR-A020\x00\x00',
+  },
   CAR.HONDA_CLARITY: {
     (Ecu.shiftByWire, 0x18da0bf1, None): [
       b'54008-TRW-A910\x00\x00',
@@ -83,11 +92,13 @@ FLEET_CASES = (
   (CAR.ACURA_RDX_3G, b'39990+TJB+A220\x00\x00'),
   (CAR.ACURA_RDX_3G_MMR, b'39990+TJB+A220\x00\x00'),
   (CAR.HONDA_ODYSSEY, b'39990+THR+A020\x00\x00'),      # angle mode only once the Odyssey has a panda row
+  (CAR.HONDA_FIT, b'39990+T5R+C020\x00\x00'),
   (CAR.HONDA_FIT, b'39990+T5R+C030\x00\x00'),
   (CAR.HONDA_RIDGELINE, b'39990+T6Z+A110\x00\x00'),
   (CAR.HONDA_PILOT, b'39990+TG7+A070\x00\x00'),
   (CAR.HONDA_PILOT, b'39990+TG7+A060\x00\x00'),      # the same V850 build on the A060 app
   (CAR.HONDA_CIVIC, b'39990+TBA+A030\x00\x00'),
+  (CAR.HONDA_CIVIC, b'39990+TBG+A030\x00\x00'),
   (CAR.HONDA_CIVIC, b'39990+TEG+A010\x00\x00'),
   (CAR.HONDA_CIVIC_BOSCH, b'39990+TGG+A120\x00\x00'),
   (CAR.HONDA_CIVIC_BOSCH, b'39990+TBA+C020\x00\x00'),
@@ -97,6 +108,8 @@ FLEET_CASES = (
   (CAR.HONDA_CRV_5G, b'39990+TLA+A220\x00\x00'),
   (CAR.HONDA_INSIGHT, b'39990+TXM+A040\x00\x00'),
   (CAR.HONDA_ACCORD, b'39990+TVA+A160\x00\x00'),      # TVA build 0x15 on the stock A160 app (not the ',' angle-loop path)
+  (CAR.HONDA_ACCORD, b'39990+TVA+A150\x00\x00'),      # the same build on the A150 app
+  (CAR.HONDA_ACCORD, b'39990+TVA+A340\x00\x00'),      # the same build on the A340 app
 )
 
 # torque-PTM images (',' in the part number) are not supported on this branch (angle mode on build 0x15 only): dashcam
@@ -201,6 +214,18 @@ def test_stock_lookup_and_tunes_do_not_acquire_modified_marker(candidate):
   assert lookup.STEER_LOOKUP_V == lookup.STEER_LOOKUP
 
 
+@pytest.mark.parametrize("version", (b'39990-THR-A020\x00\x00', b'39990-THR-A030\x00\x00'))
+def test_odyssey_stock_eps_keeps_stock_profile(version):
+  assert params(CAR.HONDA_ODYSSEY, [eps(version)]).to_dict() == params(CAR.HONDA_ODYSSEY, []).to_dict()
+
+
+@pytest.mark.parametrize("candidate", (CAR.HONDA_ODYSSEY_TWN, CAR.HONDA_ODYSSEY_5G_MMR))
+def test_odyssey_modified_id_rejected_on_other_odysseys(candidate):
+  cp = params(candidate, [eps(b'39990-THR,A020\x00\x00')])
+  assert cp.dashcamOnly
+  assert not cp.flags & HondaFlags.EPS_MODIFIED
+
+
 def test_recognized_modified_eps_inventory_is_exact_original_subset():
   assert set(KNOWN_CASES + FLEET_CASES) == {(car, version) for car, versions in MODIFIED_EPS_FW.items() for version in versions}
 
@@ -220,7 +245,7 @@ def test_stock_eps_command_range_stops_at_the_firmware_clamp(candidate, expected
 
 # a car without a panda angle-profile row (the Odyssey until a route measures its ratio) never gets angle mode: its angle image
 # stays in stock torque mode either way (test_odyssey_angle_mode.py)
-from opendbc.car.honda.angle_profiles import ANGLE_PROFILES  # noqa: E402
+from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES  # noqa: E402
 ANGLE_IMAGE_CASES = [(car, version) for car, versions in MODIFIED_EPS_FW.items() for version in versions if is_angle_image(version)
                      and (car == CAR.HONDA_CLARITY or car in ANGLE_PROFILES)]
 
@@ -234,7 +259,7 @@ def fingerprinted(candidate, version):
 
 @pytest.mark.parametrize("candidate,version", ANGLE_IMAGE_CASES)
 def test_angle_image_torque_mode_is_stock(candidate, version):
-  from opendbc.car.honda.honda_meps_angle_mode import angle_mode, apply_angle_mode
+  from opendbc.car.honda.meps.angle_mode import angle_mode, apply_angle_mode
   # angle mode off: no modified-EPS behaviour anywhere (the firmware runs stock in MODE 0)
   cp = apply_angle_mode(fingerprinted(candidate, version), False)
   assert not cp.flags & HondaFlags.EPS_MODIFIED and not angle_mode(cp)
@@ -247,7 +272,7 @@ def test_angle_image_torque_mode_is_stock(candidate, version):
 
 def test_the_clarity_comma_image_is_untouched_by_the_angle_setting():
   # only a '+' angle image runs angle mode, so with the setting off it stays an interlock car on the stock tune
-  from opendbc.car.honda.honda_meps_angle_mode import apply_angle_mode
+  from opendbc.car.honda.meps.angle_mode import apply_angle_mode
   for candidate, version in KNOWN_CASES + FLEET_CASES:
     if is_angle_image(version):
       continue
@@ -257,7 +282,7 @@ def test_the_clarity_comma_image_is_untouched_by_the_angle_setting():
 
 def test_min_steer_speed_zero_is_no_gate():
   from opendbc.car.common.conversions import Conversions as CV
-  from opendbc.car.honda.modified_eps import below_min_steer_speed
+  from opendbc.car.honda.meps.modified_eps import below_min_steer_speed
   assert not any(below_min_steer_speed(v, 0) for v in (0.0, -1e-5, -0.0, -0.3, 5.0))  # 0: never below, even on a negative vEgo
   assert below_min_steer_speed(-1e-5, 1) and below_min_steer_speed(0.0, 1)
   assert below_min_steer_speed(1 * CV.MPH_TO_MS - 1e-6, 1) and not below_min_steer_speed(1 * CV.MPH_TO_MS, 1)
@@ -285,4 +310,4 @@ def test_angle_images_fingerprint_exactly():
       exact, matches = match_fw_to_car(live, "", allow_fuzzy=False, log=False)
       assert exact and car in matches, (car, image, matches)
       checked += 1
-  assert checked >= 14
+  assert checked >= 16

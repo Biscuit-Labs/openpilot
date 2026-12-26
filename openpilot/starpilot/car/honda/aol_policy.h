@@ -1,9 +1,10 @@
 #pragma once
 
 #include "selfdrive/pandad/aol_protocol.h"
+#include "opendbc/safety/modes/honda_insight_gas_offset.h"
 
 inline bool honda_aol_param(uint16_t param) {
-  return (param == 34U) || (param == 35U) || (param == 163U);
+  return (param == 34U) || (param == 35U) || (param == 39U) || (param == 163U);
 }
 
 inline constexpr AolSafetyProfile HONDA_AOL_PROFILE{20U, honda_aol_param, false};
@@ -11,17 +12,19 @@ inline constexpr AolSafetyProfile HONDA_AOL_PROFILE{20U, honda_aol_param, false}
 
 // A Bosch angle car's word also carries the angle bit (4096) and its angle profile in bits 15:13 + 8 (opendbc
 // angle_profiles.angle_param_mask); panda masks them, so does this check (11-24: unmasked, every Bosch angle car was refused here).
-// The profile's bit 3 is param bit 8 (256), an angle bit only with the angle bit set (opendbc honda.h
-// honda_param_without_angle): without it, 256 stays (the Nidec Odyssey TWN words 260 / 804).
+// Bits 15:13 and 8 are angle bits only with the angle bit set (opendbc honda.h honda_param_without_angle): without it they
+// stay, for StarPilot's own words (the radarless cluster's 8202 / 8203, the Nidec Odyssey TWN words 260 / 804).
 inline uint16_t honda_param_without_angle(uint16_t param_raw) {
-  const uint16_t mask = ((param_raw & 0x1000U) != 0U) ? 0xF100U : 0xF000U;
+  const uint16_t mask = ((param_raw & 0x1000U) != 0U) ? 0xF100U : 0U;
   return param_raw & static_cast<uint16_t>(~mask);
 }
 
 inline bool honda_stock_aol_param(uint16_t param_raw) {
+  // Signed gas is restricted to the marked Insight word, with no angle bits or exactly profile 1.
+  if (honda_insight_gas_offset_config(param_raw, 32)) return true;
   const uint16_t param = honda_param_without_angle(param_raw);
-  return (param == 0U) || (param == 1U) || (param == 8U) || (param == 9U) || (param == 10U) || (param == 11U) || (param == 16U) || (param == 17U) || (param == 80U) || (param == 81U) || (param == 512U) || (param == 513U) ||
-         (param == 1058U) || (param == 1059U) || (param == 1570U) || (param == 1571U) || (param == 2082U) || (param == 2083U) || (param == 2211U) ||
+  return (param == 0U) || (param == 1U) || (param == 8U) || (param == 9U) || (param == 10U) || (param == 8202U) || (param == 8203U) || (param == 11U) || (param == 16U) || (param == 17U) || (param == 80U) || (param == 81U) || (param == 512U) || (param == 513U) ||
+         (param == 1058U) || (param == 1059U) || (param == 1062U) || (param == 1063U) || (param == 1570U) || (param == 1571U) || (param == 2082U) || (param == 2083U) || (param == 2211U) ||
          (param == 4096U) || (param == 4097U) || (param == 6178U) || (param == 6179U);
 }
 
@@ -33,7 +36,8 @@ inline bool honda_stock_aol_param(uint16_t param_raw) {
 // published aolSafetyWire and selfdrived raised commIssue from boot, Biscuit-Labs#149).
 inline bool honda_nidec_aol_param(uint16_t param_raw) {
   const uint16_t param = honda_param_without_angle(param_raw);
-  return (param == 0U) || (param == 4U) || (param == 260U) || (param == 544U) || (param == 548U) || (param == 804U);
+  return (param == 0U) || (param == 4U) || (param == 260U) || (param == 544U) || (param == 548U) || (param == 804U) ||
+         (param == 1028U);  // the manual Fit: 4 | NIDEC_MANUAL (1024)
 }
 
 inline constexpr AolSafetyProfile HONDA_STOCK_AOL_PROFILE{20U, honda_stock_aol_param, true};

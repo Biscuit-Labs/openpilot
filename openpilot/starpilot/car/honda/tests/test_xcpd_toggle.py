@@ -10,7 +10,7 @@ from opendbc.car import gen_empty_fingerprint
 from opendbc.car.honda.bosch_a_radar import VERIFIED_BOSCH_A_CARS
 from opendbc.car.honda.interface import CarInterface as HondaInterface
 from opendbc.car.honda.values import CAR as HondaCAR, HondaFlags
-from openpilot.common.params import Params
+from openpilot.common.params import Params, UnknownKeyName
 from openpilot.starpilot.car.honda import xcp_auto_setup as files
 from openpilot.starpilot.car.honda.tests.conftest import cp_with_radar_fw
 from openpilot.starpilot.car.honda.xcp_radar_assist import ANCHOR_ONLY_KEY, ANCHOR_ONLY_LABEL, anchor_only_enabled
@@ -216,3 +216,66 @@ def test_setup_button_on_the_comma_while_locked(tmp_path, monkeypatch):
   files.write_state(files.DIR, fw="36802-TVA-A170", unlocked=True, survey="not_needed")
   rows = {r.key: r for r in _vehicle_rows(owner)}
   assert files.KEY not in rows and rows[KEY].choices == ("Off", "On")
+
+
+@pytest.mark.parametrize("galaxy", (False, True))
+def test_patched_radar_has_the_same_toggles_without_setup_or_xcp_wording(tmp_path, monkeypatch, galaxy):
+  from openpilot.starpilot.galaxy.setting_descriptions import description
+  from openpilot.starpilot.galaxy.settings import _question
+  monkeypatch.setattr(files, "DIR", tmp_path / "xcp")  # never set up: not needed on this radar
+  params = Params(str(tmp_path / "p"))
+  cp = _device_owner(params, fw="36802+TVA+A170").vehicle_params()
+  owner = _owner(params, cp, galaxy=galaxy, on_device=not galaxy)
+  rows = owner.honda_xcp_radar.rows()
+  assert [(r.key, r.label, r.value, r.choices) for r in rows] == [
+    (KEY, "Radar Assist (Bosch-A)", "On", ("Off", "On")), (ANCHOR_ONLY_KEY, "Radar Anchor-Only Mode (Beta)", "On", ("Off", "On"))]
+  for row in rows:
+    request = FeatureSettingsRequest(row.key, row.source, "Off", capability=row.capability, vehicle_fingerprint=row.vehicle_fingerprint)
+    assert "XCP" not in " ".join((row.label, row.reason, description(row), _question(row, request)))
+    assert owner.apply(request)
+  assert params.get_bool(KEY) is False and anchor_only_enabled(params) is False
+
+
+def test_radar_relay_row_is_on_the_vehicle_page_of_the_patched_radar_only(tmp_path):
+  params = Params(str(tmp_path))
+  stock = _device_owner(params, fw="36802-TVA-A170")
+  assert all(r.key != "RadarRelay" for r in _vehicle_rows(stock))
+  owner = _device_owner(params, fw="36802+TVA+A170")
+  row = next(r for r in _vehicle_rows(owner) if r.key == "RadarRelay")
+  assert (row.label, row.value, row.choices, row.available) == ("Radar Relay", "Off", ("Off", "On"), True)
+  night_star = owner.snapshot(FeaturePage.NIGHT_STAR, parked=True, system_long=True, lateral_context=True, metric=False).rows
+  assert all(r.key != "RadarRelay" for r in night_star)  # one place only
+  assert owner.apply(FeatureSettingsRequest(row.key, row.source, "On", vehicle_fingerprint=row.vehicle_fingerprint))
+  assert params.get_bool("RadarRelay") is True
+
+
+def test_no_relay_row_when_the_params_library_does_not_know_the_setting(tmp_path, monkeypatch):
+  owner = _device_owner(Params(str(tmp_path)), fw="36802+TVA+A170")
+  check = Params.check_key
+
+  def old_library(self, key):
+    if str(key).startswith("RadarRelay"):
+      raise UnknownKeyName(key)
+    return check(self, key)
+  monkeypatch.setattr(Params, "check_key", old_library)
+  keys = [r.key for r in _vehicle_rows(owner)]
+  assert KEY in keys and "RadarRelay" not in keys
+
+
+def test_own_gas_row_only_under_a_radar_relay_that_is_on(tmp_path):
+  params = Params(str(tmp_path))
+  params.put_bool("RadarRelay", True, block=True)
+  assert all(r.key != "RadarRelayOwnGas" for r in _vehicle_rows(_device_owner(params, fw="36802-TVA-A170")))   # stock radar
+  owner = _device_owner(params, fw="36802+TVA+A170")
+  keys = [r.key for r in _vehicle_rows(owner)]
+  assert keys[keys.index("RadarRelay") + 1] == "RadarRelayOwnGas"
+  row = next(r for r in _vehicle_rows(owner) if r.key == "RadarRelayOwnGas")
+  assert (row.label, row.value, row.choices, row.default_value, row.available) == ("Use openpilot's Gas", "Off", ("Off", "On"), "Off", True)
+  night_star = owner.snapshot(FeaturePage.NIGHT_STAR, parked=True, system_long=True, lateral_context=True, metric=False).rows
+  assert all(r.key not in ("RadarRelay", "RadarRelayOwnGas") for r in night_star)
+  request = FeatureSettingsRequest(row.key, row.source, "On", vehicle_fingerprint=row.vehicle_fingerprint)
+  params.put_bool("RadarRelay", False, block=True)
+  assert all(r.key != "RadarRelayOwnGas" for r in _vehicle_rows(owner))
+  assert not owner.apply(request)
+  params.put_bool("RadarRelay", True, block=True)
+  assert owner.apply(request) and params.get_bool("RadarRelayOwnGas") is True

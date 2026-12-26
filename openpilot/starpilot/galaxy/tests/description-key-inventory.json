@@ -103,6 +103,8 @@
   "PromptVolume",
   "RadarPoints",
   "RadarRecoveryAlert",
+  "RadarRelay",
+  "RadarRelayOwnGas",
   "RedneckCruise",
   "ReduceBorderAnimations",
   "ReduceMotion",

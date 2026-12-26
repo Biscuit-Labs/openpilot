@@ -105,3 +105,16 @@ def anchor_only_enabled(params) -> bool:
   except (OSError, TypeError, ValueError, AttributeError):
     return False
   return bool(readable and raw in (None, b"1"))
+
+
+# The same two toggles on the patched radar, which broadcasts its tracks on normal CAN (radar_can_tracks.py): no XCP, so no XCP in
+# the text. key -> (label, reason).
+CAN_TRACKS_TEXT = {
+  KEY: ("Radar Assist (Bosch-A)",
+        "Uses the radar's own tracking of the car ahead, which the patched radar firmware sends on normal CAN: its range, closing " +
+        "speed, and acceleration. On: blends them into verified radar tracks and applies the lead rules tuned on a 10th-gen Accord. " +
+        "Off: only the object list the camera publishes is used. Applies on the next drive."),
+  ANCHOR_ONLY_KEY: ("Radar Anchor-Only Mode (Beta)",
+                    "Needs Radar Assist on. Limits radar lead selection to tracks the radar itself confirms; other camera-list tracks " +
+                    "fall back to vision, with a 1 s hold bounded by camera speed when pairing drops. Applies on the next drive."),
+}

@@ -35,6 +35,7 @@ from openpilot.starpilot.ui.feature_settings_state import (
   FeatureRow, FeatureSettingsRequest, SettingLevel, setting_levels, FEATURE_CONFIRM_ACTIONS, is_heading, is_long_confirm_action, row_change, row_default,
 )
 from openpilot.starpilot.saved_source import read_saved
+from openpilot.starpilot.car.honda.xcp_radar_assist import CAN_TRACKS_TEXT
 from openpilot.starpilot.car.honda.xcp_auto_setup import KEY as XCP_AUTO_SETUP_KEY, LOCK_KEY as XCP_AUTO_LOCK_KEY, LOCKED_VALUE
 from openpilot.starpilot.car.honda.xcp_auto_setup import SETUP_QUESTION as XCP_AUTO_SETUP_QUESTION
 from openpilot.starpilot.car.honda.xcp_auto_setup import locked_message as xcp_locked_message
@@ -599,6 +600,8 @@ def _question(row: FeatureRow, request: FeatureSettingsRequest) -> str:
     return ("Lock XCP back to stock? This writes one setting in your radar (after saving a backup) and locks XCP Radar Assist. "
             + "The car must be parked with ignition on and Drive Mode set to Offroad. openpilot pauses its car connection "
             + "while it runs, under a minute.")
+  if key in CAN_TRACKS_TEXT and row.label == CAN_TRACKS_TEXT[key][0]:  # the patched radar: the same toggles without XCP
+    return f"Turn {request.value} {row.label}? {row.reason}"
   if key == "AlphaHondaXcpRadarAssist":
     return (f"Turn {request.value} XCP Radar Assist (Bosch-A)? On reads the radar's extra XCP data, blends it into radar tracks and "
             + "applies the Accord-tuned lead rules; Off = no XCP reads. Applies on the next drive.")

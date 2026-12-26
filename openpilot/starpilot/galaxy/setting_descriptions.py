@@ -3,6 +3,7 @@
 Rows and their availability still come from the canonical feature owners.
 This presentation catalog supplies the purpose before any genuine prerequisite.
 """
+from openpilot.starpilot.car.honda.xcp_radar_assist import CAN_TRACKS_TEXT
 from openpilot.starpilot.ui.long_profile_feature import CATEGORY_HELP, VALUE_HELP
 from openpilot.starpilot.galaxy.tesla_vehicle_text import WAKE_DESCRIPTION, alpha_long_description, is_tesla
 from openpilot.starpilot.ui.feature_settings_state import SLC_OFFSET_KEYS
@@ -214,6 +215,10 @@ DESCRIPTIONS = {
                              'After you let go it eases back onto the planned path from where the wheel is. Smaller corrections ' +
                              'and higher speeds are unchanged. Off: the target stays on the plan during an override.'),
   'DisableSeatbeltCheck': "Allows engaging and staying engaged with the driver's seatbelt unlatched.",
+  'RadarRelay': ("Lets a patched radar stay on, carry out openpilot's speed requests and keep its own emergency braking. Needs patched " +
+                 "radar firmware and openpilot longitudinal; a stock radar ignores it. Applies at the next start."),
+  'RadarRelayOwnGas': ("Radar Relay with radar firmware v6. Off: the radar works out the gas itself, which gives smoother take-offs. " +
+                       "On: openpilot's own gas control, as without Radar Relay. Applies at the next start."),
   'RemoteStartBootsComma': 'Wakes comma during GM remote start.',
   'HKGRemoteStartBootsComma': 'Wakes comma during Hyundai, Kia or Genesis remote climate operation.',
   'IgnoreIgnitionLine': 'Uses GM CAN ignition instead of the harness ignition signal.',
@@ -548,6 +553,8 @@ def purpose(row):
 def description(row):
   """Keep actual error/prerequisite information after the setting's purpose."""
   if row.key == 'DisableOpenpilotLongitudinal' and (row.capability or ())[1:2] == ('toyota',):
+    return row.reason
+  if row.label == CAN_TRACKS_TEXT.get(row.key, (None,))[0]:  # the patched radar: the same toggles without XCP
     return row.reason
   base = purpose(row)
   if base is None:

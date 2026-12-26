@@ -7,6 +7,7 @@ in angle mode, so there are no override rows; the modified-EPS torque rows are g
 """
 import math
 
+from openpilot.common.params import UnknownKeyName
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.ui.feature_settings_state import FeatureRow
@@ -16,6 +17,9 @@ ANGLE_MODE_KEY = "HondaMepsAngleMode"
 OVERRIDE_FOLLOW_KEY = "HondaEpsOverrideFollow"   # opendbc meps/angle_mode.OVERRIDE_FOLLOW_PARAM; CarController reads it live
 FORCE_ANGLE_KEY = "HondaAccordForceAngleMode"   # opendbc meps/angle_mode.FORCE_ANGLE_TEST_PARAM; read once at car start
 LOOKAHEAD_KEY = "HondaAngleLookaheadMs"   # nrdr's semantics (selfdrive/modeld/honda_angle_lookahead.py)
+RADAR_RELAY_KEY = "RadarRelay"   # opendbc car/honda/radar_relay.RADAR_RELAY_PARAM; read once at car start
+RADAR_OWN_GAS_KEY = "RadarRelayOwnGas"   # radar_relay.RADAR_OWN_GAS_PARAM; read once at car start
+RADAR_KEYS = (RADAR_RELAY_KEY, RADAR_OWN_GAS_KEY)   # on the Vehicle page, beside the other radar rows
 OFFROAD_ONLY = frozenset((LOOKAHEAD_KEY,))
 CLAMP_ON_READ = frozenset(("HondaEpsAngleRateLimit",))   # a saved value above the maximum is read as the maximum
 CLARITY = "HONDA_CLARITY"
@@ -30,6 +34,13 @@ def _angle_image(cp) -> bool:
   if not (str(cp.carFingerprint) == CLARITY or str(cp.carFingerprint) in {str(c) for c in ANGLE_PROFILES}):
     return False
   return any(str(fw.ecu) == "eps" and is_angle_image(bytes(fw.fwVersion)) for fw in cp.carFw)
+
+
+def _radar_relay_eligible(cp) -> bool:
+  """openpilot longitudinal on a car with a patched radar (HondaFlags.RADAR_RELAY_FW, which interface._get_params sets)."""
+  from opendbc.car.honda.values import HondaFlags
+  return cp.brand == "honda" and bool(cp.flags & HondaFlags.RADAR_RELAY_FW) and cp.openpilotLongitudinalControl
+
 
 # key -> (label, reason)
 BOOL_ROWS = {
@@ -50,6 +61,14 @@ BOOL_ROWS = {
                      'does NOT steer, and shows a steering fault about 2 seconds after each engage. Does nothing when the EPS ' +
                      'firmware can be read. This setting will be removed once the firmware can be detected without comma power. ' +
                      'Takes effect at the next car start.')),
+  RADAR_RELAY_KEY: ("Radar Relay",
+                    ("Keeps the factory radar on while openpilot drives. openpilot sends its speed request to the radar, the radar " +
+                     "carries it out, and the radar's own emergency braking stays active. Only for a car with patched radar firmware. " +
+                     "Off: openpilot turns the radar's control off, as before. Applies at the next start.")),
+  RADAR_OWN_GAS_KEY: ("Use openpilot's Gas",
+                      ("Off: the radar works out the gas itself, which gives smoother take-offs. On: openpilot controls the gas, as " +
+                       "without Radar Relay. Braking is the same either way. Needs radar firmware v6, an older one ignores this. " +
+                       "Applies at the next start.")),
   SEATBELT_KEY: ("Disable Seatbelt Check", "Allow engaging and staying engaged with the driver's seatbelt unlatched."),
 }
 # key -> (label, reason, minimum, maximum, step, unit, integer)
@@ -118,6 +137,16 @@ class NightStarFeature:
     keys.append(SEATBELT_KEY)
     return tuple(keys)
 
+  def _radar_keys(self) -> tuple[str, ...]:
+    """Radar Relay and, with it on, Use openpilot's Gas; none on every car without a patched radar."""
+    cp = self.vehicle_params()
+    if cp is None or not _radar_relay_eligible(cp):
+      return ()
+    try:
+      return RADAR_KEYS if self._saved_bool(RADAR_RELAY_KEY) else (RADAR_RELAY_KEY,)
+    except UnknownKeyName:   # the params library is older than these settings: nothing to choose
+      return ()
+
   def _saved_bool(self, key):
     raw, readable = read_saved(self.params, key, 8)
     if not readable or raw not in (None, b"0", b"1"):
@@ -135,7 +164,12 @@ class NightStarFeature:
   def _row(self, key, live, capability, parked=True) -> FeatureRow:
     raw, readable = read_saved(self.params, key, 32)
     allowed = live and (parked or key not in OFFROAD_ONLY)
-    binding = {} if key == SEATBELT_KEY else {"capability": capability, "vehicle_fingerprint": self.vehicle_fingerprint()}
+    if key == SEATBELT_KEY:
+      binding = {}
+    elif key in RADAR_KEYS:
+      binding = {"vehicle_fingerprint": self.vehicle_fingerprint()}
+    else:
+      binding = {"capability": capability, "vehicle_fingerprint": self.vehicle_fingerprint()}
     if key in BOOL_ROWS:
       label, reason = BOOL_ROWS[key]
       value = self._saved_bool(key) if readable else None
@@ -162,14 +196,19 @@ class NightStarFeature:
     live = self.authority("preferences")
     return tuple(self._row(key, live, capability, parked is True) for key in self._keys(capability))
 
+  def radar_rows(self, parked):
+    """The radar rows, shown on the Vehicle page and not here."""
+    return tuple(self._row(key, self.authority("preferences"), None, parked is True) for key in self._radar_keys())
+
   def apply(self, request):
     key = request.key
     capability = self.capability()
-    if (key not in self._keys(capability) or request.dependencies or request.related_source is not None or
+    if (key not in (*self._keys(capability), *self._radar_keys()) or request.dependencies or request.related_source is not None or
         request.display_unit or request.direction):
       return False
-    if key != SEATBELT_KEY and (request.capability is None or request.capability != capability or
-                                not request.vehicle_fingerprint or self.vehicle_fingerprint() != request.vehicle_fingerprint):
+    if key not in (SEATBELT_KEY, *RADAR_KEYS) and (request.capability is None or request.capability != capability):
+      return False
+    if key != SEATBELT_KEY and (not request.vehicle_fingerprint or self.vehicle_fingerprint() != request.vehicle_fingerprint):
       return False
     if key in BOOL_ROWS:
       if request.value not in ("Off", "On") or request.expected not in (None, b"0", b"1"):

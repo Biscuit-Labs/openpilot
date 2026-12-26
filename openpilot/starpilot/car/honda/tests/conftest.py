@@ -7,8 +7,11 @@ def cp_with_radar_fw(cp, fw=None):
   """`cp` with a fwdRadar carFw entry (default: the table FW the autouse fixture below puts in the state file). Runtime gates compare it
   with the state file's FW, so a CP without one is "no radar connected" and stays off."""
   from opendbc.car import structs
+  from opendbc.car.honda.values import HondaFlags, has_radar_relay_fw
   fw = next(iter(xcp_radar_logger._ARRAY_B_LAYOUT_BY_FW)) if fw is None else fw
   cp.carFw = [structs.CarParams.CarFw(ecu=structs.CarParams.Ecu.fwdRadar, fwVersion=fw.encode())]
+  if has_radar_relay_fw(cp.carFw):   # as interface._get_params does from the same carFw
+    cp.flags |= int(HondaFlags.RADAR_RELAY_FW)
   return cp
 
 

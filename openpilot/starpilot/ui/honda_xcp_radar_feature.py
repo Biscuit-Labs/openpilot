@@ -6,6 +6,7 @@ from openpilot.starpilot.car.honda.xcp_radar_assist import (
   ANCHOR_ONLY_KEY,
   ANCHOR_ONLY_LABEL,
   ANCHOR_ONLY_REASON,
+  CAN_TRACKS_TEXT,
 )
 from openpilot.starpilot.car.honda.xcp_radar_assist import capability as assist_capability
 from openpilot.starpilot.car.honda.xcpd_toggle import KEY, LABEL, REASON, capability
@@ -30,6 +31,8 @@ class HondaXcpRadarFeature:
     binding = self.capability()
     if binding is None:
       return ()
+    if self._can_tracks():  # the patched radar broadcasts its tracks: no XCP to set up or lock
+      return self._toggle_rows(binding)
     # Vehicle page: the setup button first, the lock button once unlocked, then the one toggle (locked until unlocked).
     result = xcp_auto_setup.read_result(self.directory)  # read once per refresh, shared by every helper below
     if not self.galaxy():  # on the comma: the setup button only while XCP still needs it, then just the toggles
@@ -39,12 +42,18 @@ class HondaXcpRadarFeature:
     lock_rows = self._lock_rows(binding, result)
     return (self._setup_row(binding, result, lock_shown=bool(lock_rows)), *lock_rows, *self._toggle_rows(binding))
 
+  def _can_tracks(self):
+    from openpilot.starpilot.car.honda.radar_can_tracks import can_tracks_radar
+    return can_tracks_radar(self.owner.vehicle_params())
+
   def toggle_rows(self):
     """Just the toggle, for the page where they originally lived (Galaxy driving profiles)."""
     binding = self.capability()
     return () if binding is None else self._toggle_rows(binding)
 
   def _toggle_rows(self, binding):
+    if self._can_tracks():
+      return tuple(self._row(key, label, reason, binding) for key, (label, reason) in CAN_TRACKS_TEXT.items())
     return (
       self._row(KEY, LABEL, REASON, binding),
       self._row(ANCHOR_ONLY_KEY, ANCHOR_ONLY_LABEL, ANCHOR_ONLY_REASON, binding),
@@ -120,13 +129,14 @@ class HondaXcpRadarFeature:
     if not (self.owner.authority("preferences") and request.capability == self.capability() and
             bool(request.vehicle_fingerprint) and request.vehicle_fingerprint == self.owner.vehicle_fingerprint()):
       return False
-    if not self._setup_status()[0]:
+    if self._can_tracks() or not self._setup_status()[0]:
       return False
     return xcp_auto_setup.write_request(self.directory)
 
   def _features_unlocked(self):
     # Unlocked by the radar AND (table FW or a derived layout the drive check verified); a candidate stays locked.
-    return xcp_auto_setup.features_unlocked(self.directory)
+    # The patched radar broadcasts its tracks on CAN and needs no unlock.
+    return self._can_tracks() or xcp_auto_setup.features_unlocked(self.directory)
 
   def _row(self, key, label, reason, binding, default_on=True):
     if not self._features_unlocked():

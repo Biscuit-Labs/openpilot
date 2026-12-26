@@ -52,7 +52,7 @@ class TestUploadPreferences(unittest.TestCase):
       return observations[state.index].get('phone_uplink', False)
 
     namespace: dict = {'threading': NS(Event=object), 'Params': Saved, 'Uploader': InertUploader,
-                 'Paths': NS(log_root=lambda: '/unused'), 'clear_locks': lambda _: None, 'clear_legacy_locks': lambda: None,
+                 'Paths': NS(log_root=lambda: '/unused'), 'clear_locks': lambda _: None,
                  'set_core_affinity': lambda _: None, 'messaging': NS(SubMaster=lambda _: Master()),
                  'NetworkType': Network, 'force_wifi': force_wifi, 'allow_sleep': False,
                  'cloudlog': NS(info=lambda *_: None, exception=lambda *_: None),

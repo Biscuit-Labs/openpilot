@@ -81,21 +81,6 @@ def clear_locks(root: str) -> None:
       cloudlog.exception("clear_locks failed")
 
 
-def clear_legacy_locks() -> None:
-  """Clear the .lock files left in the legacy recording roots (realdata_konik, realdata_HD) by an older branch that
-  crashed mid-segment. Nothing on this branch writes there, and the deleter skips any segment that still holds a
-  .lock, so without this those routes would never be reclaimed and /data fills up."""
-  from openpilot.system.loggerd.storage_roots import recording_roots
-  try:
-    roots = recording_roots()
-  except OSError:
-    cloudlog.exception("clear_legacy_locks failed")
-    return
-  for root in roots:
-    if root.legacy:
-      clear_locks(root.path)
-
-
 class Uploader:
   def __init__(self, dongle_id: str, root: str):
     self.dongle_id = dongle_id
@@ -306,7 +291,6 @@ def main(exit_event: threading.Event | None = None) -> None:
     cloudlog.exception("failed to set core affinity")
 
   clear_locks(Paths.log_root())
-  clear_legacy_locks()
 
   params = Params()
   dongle_id = params.get("DongleId")

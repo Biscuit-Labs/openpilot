@@ -12,6 +12,7 @@ class HondaCan:
   def __init__(self, ci):
     self.ci = ci
     ci.update([])
+    self.extra: dict[str, dict[str, float]] = {}   # fields on top of the ones frames() sets
     self.packers = {bus: CANPacker(parser.dbc.name) for bus, parser in ci.can_parsers.items()}
     self.gear_msg = ci.CS.gearbox_msg
     self.main_msg = ci.CS.car_state_scm_msg
@@ -60,6 +61,8 @@ class HondaCan:
       'CRUISE': {'CRUISE_SPEED_PCM': 45.0},
     }
     intended.setdefault(self.main_msg, {})['MAIN_ON'] = int(main)
+    for name, fields in self.extra.items():
+      intended[name] = intended.get(name, {}) | fields
     frames = []
     for bus, parser in self.ci.can_parsers.items():
       for address in sorted(parser.addresses):

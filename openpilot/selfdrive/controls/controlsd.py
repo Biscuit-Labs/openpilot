@@ -49,6 +49,7 @@ from openpilot.starpilot.lateral.model_turn_assist import (
 )
 from openpilot.starpilot.lateral.turn_unlock import TurnUnlock
 from openpilot.starpilot.lateral.turn_initiation_preferences import TurnInitiationPreference
+from openpilot.starpilot.aol.late_source_hold import control_hold
 from openpilot.starpilot.aol.runtime import (
   current_axis,
   current_native,
@@ -216,6 +217,7 @@ class Controls:
     self.steer_limited_by_safety = False
     self.curvature = 0.0
     self.desired_curvature = 0.0
+    self.last_steering_angle_deg = 0.0
     self.model_turn_assist = ModelTurnAssist()
     self.turn_unlock = TurnUnlock()
     self.turn_initiation_preferences = TurnInitiationPreference(self.params)
@@ -590,6 +592,12 @@ class Controls:
     if fault_latch is not None:
       latched = fault_latch.update(requested=lateral_requested, temporary_fault=bool(CS.steerFaultTemporary), cruise_enabled=bool(CS.cruiseState.enabled))
       CC.latActive = bool(CC.latActive and not latched)
+
+    hold_target = False
+    if self.aol_replay and not replay:
+      CC.latActive, hold_target = control_hold(self.CP, car_state_age_ns=now_ns - int(self.sm.logMonoTime['carState']),
+                                               lat_active=bool(CC.latActive),
+                                               previous_active=bool(getattr(self, 'aol_previous_lateral_active', False)))
 
     CC.latActive = allow_lateral_onset(
       self.CP,
@@ -984,6 +992,11 @@ class Controls:
       actuators.curvature = float(lateral_output)
     else:
       actuators.steeringAngleDeg = float(lateral_output)
+    if hold_target and CC.latActive:
+      # a late carState moves nothing: the last target goes out again
+      actuators.steeringAngleDeg = self.last_steering_angle_deg
+      actuators.curvature = self.desired_curvature = previous_curvature
+    self.last_steering_angle_deg = actuators.steeringAngleDeg
     # Ensure no NaNs/Infs
     for p in ACTUATOR_FIELDS:
       attr = getattr(actuators, p)

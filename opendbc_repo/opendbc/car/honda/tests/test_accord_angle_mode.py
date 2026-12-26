@@ -298,7 +298,7 @@ def test_standstill_below_min_steer_speed_is_standby():
     assert ok and not request(dat), i
 
 
-@pytest.mark.parametrize("v", [2.2, 10., 20.])
+@pytest.mark.parametrize("v", [2.2, 4.9, 5.5, 6.5, 8., 10., 11.5, 20.])
 def test_sender_through_an_override_passes_panda(v):
   car = Car(accord(), v=v)
   plan = 0.5 * vm_angle_limit(v, PROFILE)

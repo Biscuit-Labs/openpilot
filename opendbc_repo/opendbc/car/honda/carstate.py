@@ -11,6 +11,7 @@ from opendbc.car.honda import pcm_acc
 from opendbc.car.honda.bcan_blinker import TapHold
 from opendbc.car.honda.meps.cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
+from opendbc.car.honda.meps.tva_angle import map_for_fw
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.meps.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, SteeringPressedHysteresis, \
   angle_mode_threshold, modified_eps, steering_pressed_threshold
@@ -45,7 +46,8 @@ class CarState(CarStateBase):
     # is the firmware map inverted from 0x14A
     self.linear_angle = LinearAngle(self.eps_cal_status.angle,
                                     from_14a=self.eps_cal_status.stock and not self.eps_cal_status.carry,
-                                    from_carry=self.eps_cal_status.carry)
+                                    from_carry=self.eps_cal_status.carry,
+                                    tva_map=map_for_fw([bytes(fw.fwVersion) for fw in CP.carFw if fw.ecu == "eps"]))
     self.published_angle_deg = 0.0
 
     if CP.transmissionType != TransmissionType.manual:

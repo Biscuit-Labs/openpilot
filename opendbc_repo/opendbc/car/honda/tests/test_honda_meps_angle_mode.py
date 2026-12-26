@@ -92,7 +92,8 @@ DRIVE, YIELD = meps_protocol.V3_DRIVE, 0x0C   # YIELD (the prototype builds' fra
 
 
 def e4(ci, lat, angle_des, measured, v=10.0, pressed=False, t=[2_000_000_000]):
-  ci.CS.out = structs.CarState(vEgo=float(v), steeringAngleDeg=float(measured), steeringPressed=bool(pressed)).as_reader()
+  ci.CS.out = structs.CarState(vEgo=float(v), steeringAngleDeg=float(measured), steeringPressed=bool(pressed),
+                            steeringTorque=2500.0 if pressed else 0.0).as_reader()
   cc = structs.CarControl(latActive=lat)
   cc.actuators.steeringAngleDeg = float(angle_des)
   t[0] += 10_000_000
@@ -423,6 +424,61 @@ def test_follow_opens_beyond_the_gate_and_holds_until_the_release():
   assert not s.follow_open and s.handback
 
 
+def _press(torques, wheel=lambda k: 300.0):
+  """A press in a tight turn, plan 30 deg away from the wheel; returns the sender and the frames in which it followed."""
+  s = cam.AngleModeSender(PROFILE)
+  s.update(False, 270.0, 270.0, 3.0, True)
+  for _ in range(300):
+    s.update(True, 270.0, 270.0, 3.0, True, override_follow=True, driver_torque=0.0)
+  opened = []
+  for k, tq in enumerate(torques):
+    s.update(True, 270.0, wheel(k), 3.0, True, driver_pressed=True, override_follow=True, driver_torque=tq)
+    if s.follow_open:
+      opened.append(k)
+  return s, opened
+
+
+def test_a_swinging_torque_sensor_does_not_open_the_follow():
+  # 12-24 drive, start of the unwind: 1-3 Nm, 40-60 ms per direction, over the press level. Not a hand: the target stays on the plan
+  s, opened = _press([2500.0 if (k // 6) % 2 else -2500.0 for k in range(60)])
+  assert not opened and not s.handback
+  assert s.apply_angle == pytest.approx(270.0, abs=0.1)
+  # one direction with gaps below the level is not a hand either
+  assert not _press([2500.0 if k % 10 < 8 else 300.0 for k in range(60)])[1]
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_a_hand_opens_the_follow_after_the_hold_time(sign):
+  hold = round(cam.FOLLOW_HOLD_S / cam.DT_CTRL)
+  _, opened = _press([sign * 2500.0] * 40)
+  assert opened == list(range(hold - 1, 40))
+  # a hand after a swing opens it the hold time after the last change of direction
+  _, opened = _press([-sign * 2500.0] * 5 + [sign * 2500.0] * 40)
+  assert opened[0] == 5 + hold - 1
+  # once open it stays open until the release, also when the hand lets the torque drop or reverses it
+  _, opened = _press([sign * 2500.0] * 20 + [0.0] * 5 + [-sign * 2500.0] * 10)
+  assert opened == list(range(hold - 1, 35))
+
+
+def test_torque_before_the_press_level_counts_for_the_hold():
+  # a hand that builds up its torque has kept its direction before the press is detected: no delay at all
+  s = cam.AngleModeSender(PROFILE)
+  s.update(False, 270.0, 270.0, 3.0, True)
+  for k in range(300):
+    s.update(True, 270.0, 270.0, 3.0, True, override_follow=True, driver_torque=1200.0 if k >= 280 else 0.0)
+  s.update(True, 270.0, 300.0, 3.0, True, driver_pressed=True, override_follow=True, driver_torque=2100.0)
+  assert s.follow_open
+
+
+def test_each_press_needs_its_own_hold():
+  s, opened = _press([2500.0] * 30)
+  assert opened
+  s.update(True, 270.0, 300.0, 3.0, True, override_follow=True, driver_torque=0.0)
+  assert not s.follow_open and not s.press_held
+  s.update(True, 270.0, 300.0, 3.0, True, driver_pressed=True, override_follow=True, driver_torque=-2500.0)
+  assert not s.follow_open
+
+
 def test_release_fade_is_shorter_than_the_engage_fade():
   # after a press the effort fade restarts with RELEASE_FADE_S; at engage it runs ENGAGE_FADE_S
   def run(press):
@@ -444,17 +500,37 @@ def test_release_fade_is_shorter_than_the_engage_fade():
   assert rel[-1] > eng[-1] + 0.2                     # the release fade hands the wheel back sooner
 
 
-def test_press_follow_respects_the_per_frame_step():
-  # a wheel moving faster than the sender's per-frame step: the sent angle follows at most one step per frame
+@pytest.mark.parametrize("v", [1.0, 2.0, 4.9, 5.5, 6.5, 8.0, 10.0, 11.5])
+def test_press_follow_respects_the_per_frame_step(v):
+  # a wheel moving faster than the follow step: the sent angle follows at most one follow step per frame, which is
+  # 0.6 x the EPS jump threshold and never more than the jerk step panda allows
   s = cam.AngleModeSender(PROFILE)
-  s.update(False, 0.0, 0.0, 2.0, True)
-  s.update(True, 0.0, 0.0, 2.0, True, override_follow=True)
-  step = min(float(np.interp(2.0, cam._V, cam.ANGLE_STEP_DEG)), cam.std_angle_step(2.0, PROFILE))
-  prev = s.out_angle
-  for k in range(1, 60):
-    s.update(True, 0.0, -8.0 * k, 2.0, True, -800.0, driver_pressed=True, override_follow=True)
+  s.update(False, 0.0, 0.0, v, True)
+  s.update(True, 0.0, 0.0, v, True, override_follow=True)
+  step = min(0.6 * float(np.interp(v, cam._V, cam.EPS_JUMP_DEG)), cam.std_angle_step(v, PROFILE))
+  prev, moved = s.out_angle, 0.0
+  for k in range(1, 30):
+    s.update(True, 0.0, -8.0 * k, v, True, -800.0, driver_pressed=True, override_follow=True)
     assert abs(s.out_angle - prev) <= step + 1e-9
+    moved = max(moved, abs(s.out_angle - prev))
     prev = s.out_angle
+  assert moved == pytest.approx(step, abs=1e-6)   # and it does use the whole step
+
+
+def test_press_follow_keeps_up_with_a_fast_hand():
+  # 12-23 drives: hands unwinding at 230-550 deg/s. At 240 deg/s the target is on the wheel again within 0.2 s of the
+  # hand slowing down, where the reference-slew step (1.53 deg/frame) was still 60 deg behind
+  assert cam.FOLLOW_STEP_DEG[0] == pytest.approx(2.4) and max(cam.ANGLE_STEP_DEG) == pytest.approx(1.53)
+  s = cam.AngleModeSender(PROFILE)
+  s.update(False, 0.0, 300.0, 3.0, True)
+  wheel = 300.0
+  for k in range(150):   # 0.3 s settling on the plan, then the hand: 0.5 s at 350 deg/s, 0.4 s at 100 deg/s
+    rate = 0.0 if k < 30 else (-350.0 if k < 80 else -100.0)
+    wheel += rate * cam.DT_CTRL
+    s.update(True, 300.0, wheel, 3.0, True, rate, cam.ENGAGE_FADE_S, driver_pressed=k >= 30, override_follow=True)
+    if k == 79:
+      assert 50.0 < s.out_angle - wheel < 60.0     # behind while the hand is faster than the step
+  assert abs(s.out_angle - wheel) < 2.5            # caught up before the release
 
 
 @pytest.mark.parametrize("v", [3.0, 6.0, 9.0, 11.5])
@@ -487,10 +563,13 @@ def test_handback_never_holds_back_a_wheel_rolling_toward_the_plan():
     wheel -= 1.2
     s.update(True, 0.0, wheel, v, True, -120.0, cam.ENGAGE_FADE_S, override_follow=True)
     assert s.apply_angle <= wheel + 1e-9 and s.out_angle <= wheel + 1.5 + 1e-9   # never behind the wheel (one frame of step at most)
-  for _ in range(40):           # the wheel overshoots the plan: the trajectory stops at the plan
+  past = 0.0
+  for _ in range(60):           # the wheel overshoots the plan: the trajectory brakes from the closing rate and settles on the plan
     wheel -= 1.2
     s.update(True, 0.0, wheel, v, True, -120.0, cam.ENGAGE_FADE_S, override_follow=True)
-  assert wheel < -15.0 and s.apply_angle == pytest.approx(0.0, abs=1e-6)
+    past = max(past, -s.apply_angle)
+  assert past < 2.5             # it does not go along with the wheel (0.7 deg at 40 deg/s, 2.1 deg at 80)
+  assert wheel < -35.0 and s.apply_angle == pytest.approx(0.0, abs=1e-6)
 
 
 def test_handback_follows_a_plan_that_is_itself_moving():
@@ -508,7 +587,7 @@ def test_handback_follows_a_plan_that_is_itself_moving():
     ref.update(True, plan, ref.out_angle, v, True, 0.0, cam.ENGAGE_FADE_S)
     rates.append((s.apply_angle - prev) / cam.DT_CTRL)
   assert max(rates) > cam.HANDBACK_RATE_DEG_S + 30.0 and max(rates) <= cam.HANDBACK_RATE_DEG_S + 100.0 + 1e-6
-  assert s.apply_angle == pytest.approx(ref.apply_angle, abs=1.0)   # it caught the moving plan instead of trailing it at 40 deg/s
+  assert s.apply_angle == pytest.approx(ref.apply_angle, abs=1.0)   # it caught the moving plan instead of trailing it at the capped rate
 
 
 def test_fault_mid_drive_stops_the_target_at_once(angle_file):

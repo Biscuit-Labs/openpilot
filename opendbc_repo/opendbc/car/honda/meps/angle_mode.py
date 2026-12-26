@@ -35,8 +35,8 @@ Limits (all inside the EPS's own, so its jump-reject fault and its clamps never 
     limit falls below it (hard acceleration in a tight turn); if the limit runs away from it, STANDBY until the wheel is inside
   - override, setting "Follow Wheel During Override" on (OVERRIDE_FOLLOW_PARAM; openpilot reads it for the Accord only, default
     on there; every other car and a controller without settings run with it off): once the driver has
-    pressed the wheel more than FOLLOW_GATE_DEG away from the trajectory below FOLLOW_MAX_SPEED, the target follows the
-    wheel until the release
+    pressed the wheel more than FOLLOW_GATE_DEG away from the trajectory below FOLLOW_MAX_SPEED, and the torque sensor has kept
+    one direction for FOLLOW_HOLD_S in that press, the target follows the wheel until the release
     (frames stay DRIVE, so the EPS keeps damping the spring-back at the release); after the release the trajectory
     restarts at the wheel, at rest, with the engage fade (RELEASE_FADE_S) and closes on the plan no faster than
     HANDBACK_JERK / HANDBACK_RATE_DEG_S on top of the plan's own rate (a wheel rolling toward the plan faster than that
@@ -61,6 +61,10 @@ _V = [0., 5., 8., 10., 12., 15., 20., 25., 30.]
 EPS_JUMP_DEG = [4.0, 4.0, 3.1, 2.5, 1.9, 1.0, 1.0, 1.0, 1.0]                     # per 10 ms
 EPS_SLEW_DEG_S = [170.0, 170.0, 170.0, 143.9, 103.1, 69.7, 43.8, 31.8, 25.3]
 ANGLE_STEP_DEG = [min(0.6 * j, 0.9 * s * DT_CTRL) for j, s in zip(EPS_JUMP_DEG, EPS_SLEW_DEG_S, strict=True)]
+# While the target follows the driver's wheel it asks for no motion, so the EPS reference slew does not bound it: only the
+# jump threshold does (12-23 drives: hands unwinding at 230-550 deg/s left the target up to 81 deg behind at the release,
+# and the EPS pulled the wheel back 6-13 deg toward it)
+FOLLOW_STEP_DEG = [0.6 * j for j in EPS_JUMP_DEG]
 # target trajectory (v2): rate and acceleration limits by speed, engage fade
 _VT = [0., 5., 10., 15., 20., 30.]
 TARGET_RATE_DEG_S = [150., 150., 100., 60., 40., 25.]
@@ -74,10 +78,17 @@ LIMIT_MARGIN_MS = 0.7                 # inside panda's own 1 m/s: ordinary drivi
 PAUSE_MARGIN_MS = 0.95                # steering pauses only when the sent angle cannot stay inside the limit at this margin
 # Follow Wheel During Override (2026-12-15, Accord jgw32 emulator runs with this sender in the loop, eps_fw_work NOTES (35)):
 FOLLOW_GATE_DEG = 10.0                # the target follows the wheel once a press has moved it this far from the trajectory
+# At the start of the unwind out of a tight turn the torque sensor swings by itself: 1-3 Nm, 40-60 ms per direction, enough to cross the
+# press level. Taken for the driver, it put the target on the wheel and restarted the fade, and the wheel went back into the turn (12-24
+# drive, three turns). A hand keeps one direction. 18 drives, open loop: 206 of 206 presses of 0.5 s or more still open the follow (median
+# 0.02 s later, longest 0.45 s), none of 11 such pulses does.
+FOLLOW_HOLD_TORQUE = 1000.0           # STEER_TORQUE_SENSOR counts (0.001 Nm)
+FOLLOW_HOLD_S = 0.12
 FOLLOW_MAX_SPEED = 12.0               # m/s: and only below this speed (from there up overrides stay with the EPS, as without the setting)
 RELEASE_FADE_S = 0.6                  # the same fade after a driver press, from the wheel where the driver let go
-HANDBACK_JERK = 1.5                   # m/s^3: lateral jerk of the trajectory closing on the plan after a press
-HANDBACK_RATE_DEG_S = 40.0            # and never faster than this (parking speeds, where the jerk bound is loose)
+# (1.5 and 40 until 12-23; replayed releases with the plan further into the turn: the wheel is on the plan 1.05 s after the driver lets go, was 1.28)
+HANDBACK_JERK = 3.0                   # m/s^3: lateral jerk of the trajectory closing on the plan after a press
+HANDBACK_RATE_DEG_S = 80.0            # and never faster than this (parking speeds, where the jerk bound is loose)
 PLAN_RATE_ALPHA, PLAN_RATE_MAX = 0.2, 200.0   # the plan's own rate (deg/s): first-order filter per frame, clamp
 OVERRIDE_FOLLOW_PARAM = "HondaEpsOverrideFollow"   # BOOL, default "1" (params_keys.h)
 RAW_MAX = 32767
@@ -197,10 +208,23 @@ class AngleModeSender:
     self.sent_active = False
     self.out_angle = 0.0      # the angle actually sent (= apply_angle once the effort fade is done)
     self.follow_open = False  # this press has moved the wheel more than FOLLOW_GATE_DEG from the trajectory
+    self.hold_frames = 0      # frames the torque sensor has been beyond FOLLOW_HOLD_TORQUE in one direction
+    self.hold_sign = 0
+    self.press_held = False   # this press has kept one direction for FOLLOW_HOLD_S: a hand, not a swing of the sensor
     self.from_press = False   # the fade running now restarted at a driver release (RELEASE_FADE_S), not at engage
     self.handback = False     # after a press, until the trajectory is back on the plan: the closing rate is capped
     self.last_target: float | None = None
     self.target_rate = 0.0    # the plan's own rate, deg/s (the hand-back cap is a closing rate on top of it)
+
+  def _driver_holds(self, driver_pressed: bool, driver_torque: float | None) -> bool:
+    """The press is a hand on the wheel. Without a torque (None) every press counts."""
+    if driver_torque is None:
+      return driver_pressed
+    sign = int(np.sign(driver_torque)) if abs(driver_torque) > FOLLOW_HOLD_TORQUE else 0
+    self.hold_frames = 0 if sign == 0 else self.hold_frames + 1 if sign == self.hold_sign else 1
+    self.hold_sign = sign
+    self.press_held = driver_pressed and (self.press_held or self.hold_frames * DT_CTRL >= FOLLOW_HOLD_S - 1e-6)
+    return self.press_held
 
   def _plan_rate(self, target: float) -> None:
     if self.last_target is not None:
@@ -217,7 +241,8 @@ class AngleModeSender:
   def update(self, lat_active: bool, desired_deg: float, measured_deg: float, v_ego: float,
              angle_ready: bool, measured_rate_deg_s: float = 0.0, engage_s: float = ENGAGE_S,
              rate_limit_deg_s: float = 0.0, effort_fade: bool = True, driver_pressed: bool = False,
-             override_follow: bool = False, transmission_speed: float = 0.0) -> tuple[int, bool]:
+             override_follow: bool = False, driver_torque: float | None = None, transmission_speed: float = 0.0) -> tuple[int, bool]:
+    driver_holds = self._driver_holds(bool(driver_pressed), driver_torque)
     active = bool(lat_active and angle_ready)
     v_lim = max(float(v_ego), float(transmission_speed) - LIMIT_MARGIN_MS)   # the speed of every limit panda checks
     # step: 0.6 x the EPS jump threshold and panda's jerk step (the 3.6 m/s^3 standard)
@@ -245,12 +270,12 @@ class AngleModeSender:
     if not (override_follow and driver_pressed):
       self.follow_open = False
     elif not self.follow_open:
-      self.follow_open = v_ego < FOLLOW_MAX_SPEED and abs(self.apply_angle - float(measured_deg)) > FOLLOW_GATE_DEG
+      self.follow_open = driver_holds and v_ego < FOLLOW_MAX_SPEED and abs(self.apply_angle - float(measured_deg)) > FOLLOW_GATE_DEG
     if self.follow_open:
       # Driver override. The EPS lets go by itself, but a plan target that keeps moving trails the driver's wheel by up
       # to ~300 deg in a tight turn, and the EPS pulls against the hand (or back onto the stale target at the release)
       # whenever its own override latch drops (12-15 drives: grinding at parking speed with a 220-300 deg gap). While
-      # pressed the trajectory is the wheel and the sent angle follows it within the per-frame step; the frames stay
+      # pressed the trajectory is the wheel and the sent angle follows it within FOLLOW_STEP_DEG per frame; the frames stay
       # DRIVE (STANDBY would lose the EPS's damping of the spring-back at the release: emulator, highway J5 6.7 -> 19.8).
       # The trajectory is at rest at the wheel: with the wheel's own rate it would leave the release at the spring-back
       # speed and run past the plan. Presses that stay within FOLLOW_GATE_DEG, and all presses from
@@ -261,7 +286,8 @@ class AngleModeSender:
       self.active_frames, self.from_press, self.handback = 0, True, True
       if not self.sent_active:
         self.out_angle = float(measured_deg)   # panda: the first target within one step of the measured angle
-      self._move_out(float(measured_deg), step, std_lim, walk)
+      follow_step = min(float(np.interp(v_lim, _V, FOLLOW_STEP_DEG)), std_angle_step(v_lim, self.profile))
+      self._move_out(float(measured_deg), follow_step, std_lim, walk)
       self.sent_active = True
       return angle_to_raw(self.out_angle), True
     if self.from_press and engage_s > 0.0:

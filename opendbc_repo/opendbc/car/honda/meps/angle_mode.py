@@ -74,8 +74,9 @@ ENGAGE_FADE_S = 1.25                  # the engage fade CarController uses (the 
 FOLLOW_GATE_DEG = 10.0                # the target follows the wheel once a press has moved it this far from the trajectory
 FOLLOW_MAX_SPEED = 12.0               # m/s: and only below this speed (from there up overrides stay with the EPS, as without the setting)
 RELEASE_FADE_S = 0.6                  # the same fade after a driver press, from the wheel where the driver let go
-HANDBACK_JERK = 1.5                   # m/s^3: lateral jerk of the trajectory closing on the plan after a press
-HANDBACK_RATE_DEG_S = 40.0            # and never faster than this (parking speeds, where the jerk bound is loose)
+# (1.5 and 40 until 12-23; replayed releases with the plan further into the turn: the wheel is on the plan 1.05 s after the driver lets go, was 1.28)
+HANDBACK_JERK = 3.0                   # m/s^3: lateral jerk of the trajectory closing on the plan after a press
+HANDBACK_RATE_DEG_S = 80.0            # and never faster than this (parking speeds, where the jerk bound is loose)
 PLAN_RATE_ALPHA, PLAN_RATE_MAX = 0.2, 200.0   # the plan's own rate (deg/s): first-order filter per frame, clamp
 OVERRIDE_FOLLOW_PARAM = "HondaEpsOverrideFollow"   # BOOL, default "1" (params_keys.h)
 RAW_MAX = 32767

@@ -827,3 +827,34 @@ def test_only_v3_and_torque_frames_are_packed():
   assert not {"eps_mode", "angle_payload", "arm_bits"} & set(args)
   for name in ("AuthorityRamp", "stock_arm_bits", "STOCK_ARM_IMAGES", "ANGLE_PAYLOAD", "HOLD_LIMITS_FADE_S"):
     assert not hasattr(cam, name), name
+
+
+def _after_override(v, wheel, plan, quick, seconds, follow=True):
+  """The driver held the wheel at `wheel` and lets go; the plan is `plan`; the wheel follows the command. Returns the sender and commands."""
+  s = cam.AngleModeSender(PROFILE)
+  s.update(True, plan, plan, v, True, override_follow=follow, quick_unwind=quick)
+  for k in range(300):
+    s.update(True, plan, plan + (wheel - plan) * min(1.0, k / 200), v, True, 0.0, cam.ENGAGE_FADE_S, driver_pressed=True,
+             override_follow=follow, quick_unwind=quick)
+  out = []
+  for _ in range(round(seconds / cam.DT_CTRL)):
+    s.update(True, plan, s.out_angle, v, True, 0.0, cam.ENGAGE_FADE_S, override_follow=follow, quick_unwind=quick)
+    out.append(s.out_angle)
+  return s, out
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_quicker_unwind_returns_faster_from_a_sharp_turn_and_stops_at_the_plan(sign):
+  _, slow = _after_override(2.0, sign * 290.0, 0.0, False, 4.0)
+  _, fast = _after_override(2.0, sign * 290.0, 0.0, True, 6.0)
+  assert abs(fast[150]) < abs(slow[150]) - 60.0
+  assert min(sign * a for a in fast) > -1.0                                       # never past the plan
+  steps = [abs(b - a) for a, b in zip(fast, fast[1:], strict=False)]
+  assert max(steps) <= cam.UNWIND_RATE_DEG_S * cam.DT_CTRL + 0.05                      # never above the sender's own rate limit
+  assert abs(fast[20] - fast[0]) < 6.0                                            # and still starts gently after the release
+
+
+@pytest.mark.parametrize("v,wheel,plan", [(5.0, 30.0, 0.0), (3.0, 40.0, 120.0), (3.0, -60.0, -200.0), (cam.FOLLOW_MAX_SPEED, 80.0, 0.0), (20.0, 20.0, 0.0)])
+def test_quicker_unwind_leaves_other_hand_backs_alone(v, wheel, plan):
+  # small angles, a plan further into the turn, and FOLLOW_MAX_SPEED up: the same frames as with the setting off
+  assert _after_override(v, wheel, plan, True, 3.0)[1] == _after_override(v, wheel, plan, False, 3.0)[1]

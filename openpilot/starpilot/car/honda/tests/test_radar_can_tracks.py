@@ -127,7 +127,8 @@ def test_other_frames_are_ignored():
 
 @pytest.mark.parametrize(("car", "fw", "expected"), [
   (CAR.HONDA_ACCORD, b"36802+TVA+A170\x00\x00", True), (CAR.HONDA_ACCORD, b"36802-TVA-A170\x00\x00", False),
-  (CAR.HONDA_ACCORD, b"36802,TVA,A170\x00\x00", False), (CAR.HONDA_CIVIC_BOSCH, b"36802-TBA-A160\x00\x00", False)])
+  (CAR.HONDA_ACCORD, b"36802,TVA,A170\x00\x00", False), (CAR.HONDA_CIVIC_BOSCH, b"36802-TBA-A160\x00\x00", False),
+  (CAR.HONDA_CIVIC_BOSCH, b"36802+TBA+A160\x00\x00", True)])
 def test_only_the_patched_radar(car, fw, expected, tmp_path):
   car_fw = [structs.CarParams.CarFw(ecu=structs.CarParams.Ecu.fwdRadar, fwVersion=fw, address=0x18DAB0F1, subAddress=0)]
   cp = CarInterface.get_params(car, {0: {}, 1: {}, 2: {}}, car_fw, True, False, False)

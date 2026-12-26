@@ -604,6 +604,7 @@ def is_angle_image(fw_version: bytes) -> bool:
 # goes here and into its car's FW_VERSIONS (fingerprints.py). Until it is here, openpilot treats it as a stock radar.
 RADAR_RELAY_FW_VERSIONS = frozenset((
   b"36802+TVA+A170",  # Accord 10G
+  b"36802+TBA+A160",  # Civic 10G (Bosch); tested in simulation only, no car has driven with it
 ))
 
 

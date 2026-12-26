@@ -10,7 +10,7 @@ from opendbc.car import Bus, structs
 from opendbc.car.honda import bosch_gas_alpha, radar_relay as rr
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.stock_aol import qualified
-from opendbc.car.honda.values import DBC, HondaFlags
+from opendbc.car.honda.values import CAR, DBC, HondaFlags
 from openpilot.cereal import log
 from openpilot.common.params import Params
 from openpilot.selfdrive.car.car_events import CarEvents
@@ -139,11 +139,11 @@ def isolated_gas_alpha(tmp_path, monkeypatch):
   monkeypatch.setenv(bosch_gas_alpha.PATH_ENV, str(tmp_path / "alpha.json"))
 
 
-def relay_cp(tmp_path, relay=True, own_gas=False, v5_frames=False):
+def relay_cp(tmp_path, relay=True, own_gas=False, v5_frames=False, car=CAR.HONDA_ACCORD, radar_fw=PLUS_RADAR):
   params = Params(str(tmp_path / f"p{relay}{own_gas}{v5_frames}"))
   for key, value in (("RadarRelay", relay), ("RadarRelayOwnGas", own_gas), ("RadarRelayV5Frames", v5_frames)):
     params.put_bool(key, value, block=True)
-  cp = vehicle(radar_fw=PLUS_RADAR)
+  cp = vehicle(car, radar_fw)
   cp.carVin = ""
   return prepare(cp, params)
 
@@ -177,6 +177,22 @@ def script():
     for i in range(n):
       accel = start + (end - start) * i / n
       yield {"accel": accel, "state": state, "v_ego": v_ego, "a_ego": 0.7 * accel}
+
+
+@pytest.mark.parametrize("proto", (5, 6))
+def test_the_civic_gets_the_same_link(tmp_path, proto):
+  civic = {"car": CAR.HONDA_CIVIC_BOSCH, "radar_fw": b"36802+TBA+A160\x00\x00"}
+  assert not relay_cp(tmp_path, relay=False, **civic).flags & HondaFlags.RADAR_RELAY
+  cars = [relay_cp(tmp_path, **kwargs) for kwargs in ({}, civic)]
+  assert all(cp.flags & HondaFlags.RADAR_RELAY and cp.safetyConfigs[-1].safetyParam & 576 == 576 for cp in cars)
+  accord, other = (Drive(cp, proto) for cp in cars)
+  requests = 0
+  for step in script():
+    links = [[(addr, dat, bus) for addr, dat, bus in d.step(**step) if addr == 0x0E4 and bus == 0 or addr in rr.RADAR_OWNED_ADDRS]
+             for d in (accord, other)]
+    assert links[0] == links[1] and all(addr == 0x0E4 for addr, _, _ in links[1])
+    requests += len(links[1])
+  assert requests == 1400
 
 
 def test_own_gas_is_what_direct_control_sends(tmp_path):

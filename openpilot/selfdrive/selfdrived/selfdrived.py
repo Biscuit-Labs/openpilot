@@ -54,6 +54,7 @@ from opendbc.car.subaru.values import CAR as SUBARU_CAR, FROGGER_ANGLE_SIBLINGS
 from opendbc.car.gm.values import (GMFlags, NO_ACC_BOLT_CAR, bolt_pedal_in_drive_requires_low, is_bolt_euv_longitudinal,
                                   is_bolt_pedal_profile, is_ordinary_ascm_profile,
                                   is_ordinary_camera_profile, is_ordinary_sdgm_profile, is_volt_ascm_longitudinal, malibu_hybrid_profile)
+from openpilot.starpilot.aol import late_source_hold
 from openpilot.starpilot.aol.intent import read_settings, vehicle_settings
 from openpilot.starpilot.aol.intent_companion import IntentCompanion
 from openpilot.starpilot.aol.latch_notice import LatchNotice, latch_state
@@ -2081,6 +2082,10 @@ class SelfdriveD:
     if self.aol_axis_decision.lateral_active or self.aol_axis_decision.longitudinal_active:
       self.aol_ever_active = True
     reason = getattr(self, 'aol_fault_reason', 'none')
+    # Honda angle EPS: lateral stays published through one late carState; the decision and the fault state stay as they are.
+    held_intent = late_source_hold.held_intent(self, CS, now_ns) if source_clock_scoped else None
+    if held_intent is not None:
+      reason = 'none'
     event_now_ns = now_ns
     ce_send = None
     if ((self.sm.frame % int(1. / DT_CTRL) == 0) or self.events.names != self.events_prev or
@@ -2105,6 +2110,8 @@ class SelfdriveD:
       accepted_intent = getattr(self, 'aol_last_intent', None)
       if accepted_intent is None and reason == 'availabilityPause' and not self.aol_car_state_log_ns:
         accepted_intent = getattr(self, 'aol_publication_retained_intent', None)
+      if held_intent is not None:
+        accepted_intent = held_intent
       accepted_companion = getattr(self, 'aol_intent_companion', None)
       axis.intentProducerSessionId = accepted_intent.producerSessionId if accepted_intent is not None else ''
       axis.intentIntegrityEpoch = accepted_companion.integrity_epoch if accepted_companion is not None else 0
@@ -2124,6 +2131,11 @@ class SelfdriveD:
       axis.qualified = bool((self.aol_replay or getattr(self, 'ordinary_axis_ack_required', False)) and
         (not source_clock_scoped or self.aol_car_state_log_ns > 0 or
          reason in ('transportPause', 'availabilityPause', 'critical')))
+      if held_intent is not None:
+        axis_msg.valid = axis.qualified = True
+        axis.sourceCarStateMonoTime = held_intent.carStateLogMonoTime
+        axis.mode = 'lateralOnly'
+        axis.lateralActive = axis.desiredLateral = axis.nativeAcknowledged = True
       axis_deferred = False
       if source_clock_scoped:
         final_ns = time.monotonic_ns()

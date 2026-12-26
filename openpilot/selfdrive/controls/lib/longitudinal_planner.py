@@ -10,8 +10,6 @@ from openpilot.cereal import log
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from opendbc.car.hyundai.values import CAR as HYUNDAI
 from opendbc.car.gm.values import NO_ACC_BOLT_CAR, bolt_pedal_regen_gear, is_bolt_pedal_profile
-from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, coast_prior
-from opendbc.car.honda.bosch_longitudinal import bosch_a_harness
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import MAX_ACCEL as TAKEOFF_ACCEL_MAX
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -58,6 +56,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, LeadApproachKey, project as project_approach
 from openpilot.starpilot.longitudinal import human_acceleration, human_following
 from openpilot.starpilot.longitudinal.honda_bosch_a_long import HondaBoschALongEnhancement
+from openpilot.starpilot.longitudinal.honda_coast import HondaCoastRules
 from openpilot.starpilot.longitudinal.bosch_a_release import BoschARelease
 from openpilot.starpilot.longitudinal.bosch_a_turnoff import raw_track_y
 from openpilot.starpilot.longitudinal.honda_bosch_a_long import _model_lead0
@@ -82,28 +81,6 @@ MIN_ALLOW_THROTTLE_SPEED = 2.5
 NATIVE_ALLOW_THROTTLE_PROBABILITY = 0.4
 NATIVE_PLAN_INPUTS = ('carControl', 'carState', 'controlsState', 'vehicleParameters',
                       'radarState', 'modelV2', 'selfdriveState')
-
-# Coast to Set Speed (HondaCoastToSetSpeed, default off): after the driver lowers the set speed, the cruise plan
-# coasts at the learned coast decel instead of braking, while nothing else (lead, stop, curve, ceiling, e2e, FCW)
-# asks for the brakes. The lead/stop/e2e/FCW plans are never capped.
-COAST_TO_SET_MARGIN_MPS = 0.3
-COAST_TO_SET_LEAD_FOLLOW_S = 3.0
-COAST_TO_SET_LEAD_MIN_GAP_M = 40.0
-COAST_TO_SET_LEAD_OPENING_MPS = 0.5
-COAST_TO_SET_NOT_SLOWING_ACCEL = -0.05
-COAST_TO_SET_NOT_SLOWING_S = 2.0
-COAST_TO_SET_DECEL_MIN = 0.15
-COAST_TO_SET_DECEL_MAX = 0.5
-COAST_TO_SET_DECEL_FALLBACK = 0.3
-
-# Coast Behind Far Cars (HondaLeadCoast, default off): while a far lead limits the plan and coasting alone keeps a
-# safe gap, the lead candidate coasts at the learned coast decel instead of braking; the cruise (Coast to Set Speed
-# owns it), e2e, stop, curve and FCW plans are never capped by it.
-LEAD_COAST_MIN_SPEED_MPS = 5.0
-LEAD_COAST_MIN_GAP_M = 10.0
-LEAD_COAST_GAP_FLOOR_M = 20.0
-LEAD_COAST_ALEADK_MAX = -0.5
-
 
 
 # Lookup table for turns
@@ -178,7 +155,7 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
   return float(min(target_accel, max_accel)) if speed_step or downhill_error is not None else target_accel
 
 
-class LongitudinalPlanner:
+class LongitudinalPlanner(HondaCoastRules):
   def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL, clock_ns: Callable[[], int] = time.monotonic_ns, *,
                developer_tuning=None, navigation_slowdown_percent: int = DEFAULT_SLOWDOWN_PERCENT, downhill_surplus_mps: float = 0.,
                bosch_a=None, coast_to_set_speed: bool = False, lead_coast: bool = False):
@@ -187,32 +164,7 @@ class LongitudinalPlanner:
     self.last_gap_setting = None
     self.next_gap_log_ns = 0
     self.ev6_stopped_gap = CP.carFingerprint == HYUNDAI.KIA_EV6
-    # Coast to Set Speed (HondaCoastToSetSpeed) and Coast Behind Far Cars (HondaLeadCoast), both read once at start
-    # like BoschCoastPreference: Honda Bosch-A with openpilot longitudinal only; inert on every other car. The coast
-    # decel is the car's own trusted learner fit (HondaCoastC0/C2/Samples, same trust rule as Coast Before Braking),
-    # else a fixed 0.3 m/s^2.
-    self.coast_gate = False
-    try:
-      self.coast_gate = (CP is not None and CP.brand == "honda" and CP.openpilotLongitudinalControl
-                         and bosch_a_harness(CP))
-    except Exception:
-      self.coast_gate = False
-    self.coast_to_set = bool(coast_to_set_speed) and self.coast_gate
-    self.lead_coast = bool(lead_coast) and self.coast_gate
-    self.coast_to_set_learner = None
-    if self.coast_to_set or self.lead_coast:
-      from openpilot.common.params import Params
-      try:
-        params = Params()
-        stored = (float(params.get("HondaCoastC0", return_default=True)),
-                  float(params.get("HondaCoastC2", return_default=True)),
-                  int(params.get("HondaCoastSamples", return_default=True)))
-      except Exception:  # unreadable or malformed: the learner keeps its prior and stays untrusted (fallback decel)
-        stored = (None, None, None)
-      self.coast_to_set_learner = CivicCoastLearner(dt, coast_prior(CP.carFingerprint))
-      self.coast_to_set_learner.load(*stored)
-    self.coast_to_set_not_slowing = False  # downhill deactivation: coasting is not slowing the car
-    self.coast_to_set_not_slowing_s = 0.0
+    self.init_coast(CP, dt, coast_to_set_speed, lead_coast)  # Coast to Set Speed, Coast Behind Far Cars (honda_coast.py)
     # Tesla: hold the true speed at which the car's own dash shows the set speed, learned per car (dash_speed.py)
     self.dash_speed = (tesla_dash_speed.DashSpeed(tesla_dash_speed.car_key(CP), now_s=clock_ns() * 1e-9)
                        if tesla_dash_speed.enabled(CP) else None)
@@ -287,88 +239,6 @@ class LongitudinalPlanner:
     self.vision_stop_buffer = vision_stop_owner(CP)
     self.ford_stop_approach = ford_stop_owner(CP, STOP_DISTANCE - .5) or vw_stop_owner(CP, STOP_DISTANCE - .5)
     self.preap_adaptive = preap_adaptive_owner(CP)
-
-  def _coast_decel(self, v_ego):
-    """The shared coast decel (m/s^2, positive): the car's trusted learner fit clipped to [0.15, 0.5], else the
-    0.3 fallback (the learner is not trusted, same trust rule as Coast Before Braking)."""
-    decel = self.coast_to_set_learner.coast_decel(v_ego) if self.coast_to_set_learner is not None else None
-    if decel is None:
-      decel = COAST_TO_SET_DECEL_FALLBACK
-    return float(np.clip(decel, COAST_TO_SET_DECEL_MIN, COAST_TO_SET_DECEL_MAX))
-
-  def _coast_to_set_step(self, v_ego, v_cruise, selected_mps, a_ego, radar_state, reset_state):
-    """Coast to Set Speed: returns the coast decel (m/s^2) while active, else None. The cruise plan's lower limit is
-    capped at -decel for this cycle; the lead, stop, e2e and FCW plans are never capped (they win the candidate
-    minimum whenever they ask for more). RELEASE is instant: a lead in the gate, the plan source leaving 'cruise',
-    any ceiling/stop/curve limit on v_cruise, FCW, or the not-slowing deactivation below."""
-    if reset_state:
-      self.coast_to_set_not_slowing = False
-      self.coast_to_set_not_slowing_s = 0.0
-      return None
-    lead_in_gate = any(lead.present and lead.dRel < max(COAST_TO_SET_LEAD_FOLLOW_S * v_ego, COAST_TO_SET_LEAD_MIN_GAP_M) and
-                       lead.vRel <= COAST_TO_SET_LEAD_OPENING_MPS
-                       for lead in (radar_state.leadOne, radar_state.leadTwo))
-    if (self.mpc.source != LongitudinalPlanSource.cruise or v_cruise != selected_mps or
-        v_ego <= v_cruise + COAST_TO_SET_MARGIN_MPS or self.fcw or self.force_stop_plan.forcing or lead_in_gate):
-      self.coast_to_set_not_slowing_s = 0.0
-      if v_ego <= v_cruise + COAST_TO_SET_MARGIN_MPS:
-        self.coast_to_set_not_slowing = False  # back at the set speed: normal braking resumes
-      return None
-    if self.coast_to_set_not_slowing:
-      # downhill: a_ego stayed above -0.05 for 2 s, coasting does not slow the car; deactivated until v_ego <= v_cruise + margin
-      return None
-    if a_ego > COAST_TO_SET_NOT_SLOWING_ACCEL:
-      self.coast_to_set_not_slowing_s += self.dt
-      if self.coast_to_set_not_slowing_s >= COAST_TO_SET_NOT_SLOWING_S:
-        self.coast_to_set_not_slowing = True
-        return None
-    else:
-      self.coast_to_set_not_slowing_s = 0.0
-    return self._coast_decel(v_ego)
-
-  def _lead_coast_metrics(self, v_ego, radar_state, source=None):
-    """The limiting lead of the plan source (lead0 -> leadOne, lead1 -> leadTwo) and its kinematics:
-    a_need (signed decel needed to hold the 1 s / 10 m gap), the minimum gap a coast at -c would reach (the lead
-    keeps its speed) and the safety floor. None when the plan is not lead-limited or the lead is absent.
-    source defaults to self.mpc.source (the last cycle's, before the candidate minimum below updates it)."""
-    source = self.mpc.source if source is None else source
-    if source == LongitudinalPlanSource.lead0:
-      lead = radar_state.leadOne
-    elif source == LongitudinalPlanSource.lead1:
-      lead = radar_state.leadTwo
-    else:
-      return None  # the lead candidate is not the limiting plan
-    if not lead.present:
-      return None
-    c = self._coast_decel(v_ego)
-    gap_min = max(1.0 * v_ego, LEAD_COAST_MIN_GAP_M)
-    dRel, vRel = lead.dRel, lead.vRel
-    if dRel <= gap_min:
-      a_need = -math.inf
-    elif vRel >= 0.0:
-      a_need = 0.0
-    else:
-      a_need = -(vRel ** 2) / (2.0 * (dRel - gap_min))
-    pred_min_gap = dRel - vRel ** 2 / (2.0 * c) if vRel < 0.0 else dRel
-    gap_floor = max(1.2 * (v_ego + vRel), LEAD_COAST_GAP_FLOOR_M)
-    return {'lead': lead, 'c': c, 'a_need': a_need, 'pmg': pred_min_gap, 'gfl': gap_floor}
-
-  def _lead_coast_step(self, v_ego, radar_state, reset_state, *, standstill: bool, stopping: bool, source=None):
-    """Coast Behind Far Cars (HondaLeadCoast): returns the coast decel (m/s^2) while the lead rule is ACTIVE, else
-    None. The lead candidate's accel is capped at -decel for this cycle; the cruise, e2e, stop, curve and FCW plans
-    are never capped (Coast to Set Speed owns the cruise plan). RELEASE is instant: any condition failing this
-    cycle releases it. Evaluated with the last cycle's plan source (the current one is the result of the candidate
-    minimum below) and the same bounded radar state the MPC sees."""
-    if reset_state:
-      return None
-    m = self._lead_coast_metrics(v_ego, radar_state, source=source)
-    if m is None:
-      return None
-    if v_ego <= LEAD_COAST_MIN_SPEED_MPS or standstill or stopping or self.fcw or self.force_stop_plan.forcing:
-      return None
-    if m['a_need'] <= -m['c'] or m['pmg'] < m['gfl'] or m['lead'].aLeadK < LEAD_COAST_ALEADK_MAX:
-      return None
-    return m['c']
 
   def update(self, sm, *, cruise_ceiling: CruiseCeiling | None = None,
              profile_tuning: ProfileTuning | None = None, curve_ceiling: CurveCeiling | None = None,
@@ -554,6 +424,7 @@ class LongitudinalPlanner:
     # D-080/implausible-drop (a2 seg 50): the MPC and the enhancement's stock-feel law read the same bounded leads.
     planner_radar_state = self.bosch_a_long.planner_radar_state(sm['radarState'], float(sm['carState'].aEgo),
                                                                  model_v2=sm['modelV2'])
+    plan_source = self.mpc.source  # chosen last cycle; mpc.update() overwrites it with lead0 / lead1
     self.mpc.update(planner_radar_state, personality=personality,
                     follow_seconds=follow if follow is not None else profile_follow,
                     acceleration_max=acceleration_cap, faster_takeoffs=faster_takeoffs,
@@ -617,7 +488,7 @@ class LongitudinalPlanner:
     # Coast to Set Speed: cap the cruise plan's decel at the coast value while the plan's limit is the set speed.
     # Evaluated with the last cycle's plan source (the current one is the result of the candidate minimum below).
     coast_to_set_floor = self._coast_to_set_step(v_ego, v_cruise, selected_mps, float(sm['carState'].aEgo),
-                                                 planner_radar_state, reset_state) if self.coast_to_set else None
+                                                 planner_radar_state, reset_state, source=plan_source) if self.coast_to_set else None
 
     # Save starting point for next iteration
     a_prev = self.output_a_target
@@ -838,7 +709,7 @@ class LongitudinalPlanner:
     # deepened the braking (TTC floor), that wins.
     lead_coast_floor = (self._lead_coast_step(v_ego, planner_radar_state, bool(reset_state),
                                               standstill=bool(sm['carState'].standstill),
-                                              stopping=bool(output_should_stop_mpc))
+                                              stopping=bool(output_should_stop_mpc), follow_s=base_follow)
                         if self.lead_coast else None)
     if lead_coast_floor is not None and lead_a >= float(output_a_target_mpc):
       lead_a = max(lead_a, -lead_coast_floor)
@@ -956,7 +827,8 @@ class LongitudinalPlanner:
                                        self.a_cruise, steer_angle_without_offset, self.CP, self.dt,
                                        accel_coast, self.allow_throttle, cruise_profile,
                                        base_brake_floor=global_floor, selected_acceleration_max=selected_acceleration,
-                                       faster_takeoffs=faster_takeoffs, a_target_prev=self.output_a_target, jerk_limit=False)
+                                       faster_takeoffs=faster_takeoffs, a_target_prev=self.output_a_target, jerk_limit=False,
+                                       coast_floor=self._coast_to_set_seed(v_ego, v_cruise, selected_mps, planner_radar_state))
       self.a_cruise = min(self.a_cruise, engage_target)
     output_a_target = self.bosch_a_long.step(
       lead_one=planner_radar_state.leadOne, lead_two=planner_radar_state.leadTwo, prev=float(a_prev),

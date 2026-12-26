@@ -13,7 +13,8 @@ HONDA_BOSCH_COAST_REASON = ("Lets the car coast with the gas off before using th
                             "Applies after the next startup.")
 
 HONDA_COAST_TO_SET_SPEED_REASON = ("When you lower the set speed and there is no car close ahead, the car coasts down to the new speed " +
-                                   "instead of braking. A close lead, a stop, a curve or the speed limiter keep normal braking. " +
+                                   "instead of braking. That takes about three times as long, so brake yourself if you slow down for traffic. " +
+                                   "A close lead, a stop, a curve or the speed limiter keep normal braking. " +
                                    "Honda Bosch with openpilot longitudinal only. Off by default. Applies after the next startup.")
 
 HONDA_LEAD_COAST_REASON = ("When the car ahead is far enough that lifting off is enough, the car coasts instead of braking, and brakes " +

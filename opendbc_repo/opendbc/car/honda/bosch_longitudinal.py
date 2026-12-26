@@ -341,6 +341,9 @@ class BoschLongitudinal:
       self.wind_learn_speed = 100.0 if cp.carFingerprint in (CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR) else 1000.0
     self.accel = 0.0
     self.gas = 0.0
+    # False while the patched radar makes the gas itself (radar relay): what the car does then says nothing about this gas, so every
+    # gas-side learner stays as it is (gas factor, wind factor, alpha, launch gain) and engaged ticks are no known zero-pedal coast
+    self.gas_applied = True
     self.bosch_braking = False
     self.bosch_last_gas = 0.0
     # Civic Bosch runs the ns live gas learner (bosch_gas_learner.py); every other car keeps the shared learner below.
@@ -490,7 +493,7 @@ class BoschLongitudinal:
     if ended:
       # A normal end hands the fixed launch factor to the learner so the lookup (and the gas) has no step; an
       # abort (driver gas/brake, long-control drop) leaves the learned factors exactly as they were.
-      if normal_end:
+      if normal_end and self.gas_applied:
         self.bosch_gas_factor = float(np.clip(BOSCH_A_LAUNCH_FACTOR, 0.1, 3.0))
       self.launch_window_open = False
       self.launch_window_s = 0.0
@@ -564,7 +567,7 @@ class BoschLongitudinal:
     if self.CP.carFingerprint not in HONDA_BOSCH_RADARLESS:
       wind_force = wind_brake_mps2 * self.bosch_wind_factor
       gas_pedal_force += wind_force
-      if (actuators.longControlState == LongCtrlState.pid and (not CS.out.gasPressed) and not self.coast_in and
+      if (self.gas_applied and actuators.longControlState == LongCtrlState.pid and (not CS.out.gasPressed) and not self.coast_in and
           not self.launch_window_open and not self.launch_open):
         gas_error = self.accel - CS.out.aEgo
         if gas_error != 0.0 and gas_pedal_force > min_gas:
@@ -678,6 +681,8 @@ class BoschLongitudinal:
   def _learn_gas_alpha(self, CC, CS, gas_pedal_force: float, min_gas: float):
     """MVL gasalpha update: alpha += (accel_before_pid - aEgo) / learn_speed / 10, in a force window relative to the
     gas-on threshold, above 1 m/s, long control in pid and no driver gas. Also not while the driver brakes."""
+    if not self.gas_applied:
+      return
     if self.gas_response is not None:
       return  # the Odyssey gas-response loop owns this error; the saved alpha stays applied but stops learning
     if not (CC.longActive and CC.actuators.longControlState == LongCtrlState.pid and not CS.out.gasPressed and
@@ -706,10 +711,11 @@ class BoschLongitudinal:
       # applied factor from before this tick's update: the factor may not rise while the gas table is already saturated
       at_accel_max = gas_lookup_accel(gas_pedal_force, hill_brake, learner.gasfactor, min_gas,
                                       learner.calib) >= self.params.BOSCH_GAS_LOOKUP_BP[-1]
-    learner.update(self.accel, CS.out.aEgo, gas_pedal_force, wind_brake_mps2,
-                   engaged=CC.longActive and actuators.longControlState == LongCtrlState.pid and not self.coast_in and not self.launch_open,
-                   gas_pressed=CS.out.gasPressed, brake_pressed=CS.out.brakePressed, v_ego=CS.out.vEgo,
-                   pitch=self.hill_pitch, at_accel_max=at_accel_max)
+    if self.gas_applied:
+      learner.update(self.accel, CS.out.aEgo, gas_pedal_force, wind_brake_mps2,
+                     engaged=CC.longActive and actuators.longControlState == LongCtrlState.pid and not self.coast_in and not self.launch_open,
+                     gas_pressed=CS.out.gasPressed, brake_pressed=CS.out.brakePressed, v_ego=CS.out.vEgo,
+                     pitch=self.hill_pitch, at_accel_max=at_accel_max)
     # Saved values are the learned factors; the applied ones trail them through the filter.
     self.bosch_gas_factor = learner.raw_gasfactor
     self.bosch_wind_factor = learner.raw_windfactor
@@ -773,7 +779,8 @@ class BoschLongitudinal:
 
   def _update_launch_learner(self, a_ego, stopping):
     """After the ramp step, so it sees this tick's brake_edge.limited; no output depends on it. Idle while the Accord tune owns the launch."""
-    if self.launch_window is None or self.launch_learner is None or self.brake_edge is None or self.launch_tune_enabled:
+    if (self.launch_window is None or self.launch_learner is None or self.brake_edge is None or self.launch_tune_enabled or
+        not self.gas_applied):
       return
     self.launch_learner.update(self.launch_window, self.accel, a_ego, stopping, self.brake_edge.limited)
 
@@ -819,9 +826,9 @@ class BoschLongitudinal:
     no_pedals = not (CS.out.gasPressed or CS.out.brakePressed)
     if CC.longActive:
       gas_off = gas_pedal_force <= self.params.BOSCH_GAS_LOOKUP_BP[0] or self.gas <= 0.0 or self.coast_withhold
-      zero_cmd = gas_off and not self.bosch_braking
+      zero_cmd = gas_off and not self.bosch_braking and self.gas_applied
     else:
-      zero_cmd = True
+      zero_cmd = self.gas_applied or not CC.enabled
     learner.update(CS.out.vEgo, CS.out.aEgo, self.hill_pitch, self.pitch_valid, getattr(CS.out, "steeringAngleDeg", 0.0), no_pedals, zero_cmd)
 
   def _update_coast(self, gas_pedal_force, stopping, long_active, v_ego, driver_pedal, braking, coast_force):

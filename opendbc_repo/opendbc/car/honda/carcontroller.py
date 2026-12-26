@@ -192,6 +192,8 @@ class CarController(CarControllerBase):
     self.standstill_hold = pcm_acc.StandstillHold()
     # The patched radar stays on and takes the longitudinal request from 0x0E4 (radar_relay.py). Decided once, by card's startup hook.
     self.radar_relay = bool(CP.flags & HondaFlags.RADAR_RELAY)
+    if self.radar_relay and self.bosch_longitudinal is not None:
+      self.bosch_longitudinal.gas_applied = False   # the radar makes the gas: the gas learners stay as they are
 
     self.braking = False
     self.brake_steady = 0.

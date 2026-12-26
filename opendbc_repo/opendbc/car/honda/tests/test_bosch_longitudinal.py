@@ -696,3 +696,50 @@ def test_legacy_controller_passes_the_planner_accel_to_the_brake():
   assert controller._update_braking(-1.0, False, True)
   controller.accel = 0.05
   assert controller._update_braking(-1.0, True, True)
+
+
+def _learner_state(controller):
+  return (controller.bosch_gas_factor, controller.bosch_wind_factor, controller.gas_alpha, controller.launch_learner.gain,
+          controller.coast_learner.state())
+
+
+@pytest.mark.parametrize("identity", (CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_BOSCH))
+@pytest.mark.parametrize("launch_tune", (False, True))
+def test_no_gas_learner_moves_while_the_radar_makes_the_gas(identity, launch_tune, tmp_path):
+  # launches, cruising, coasting and stops with the car never doing what is asked; with own gas the same drive moves the learners
+  def drive(gas_applied):
+    path = tmp_path / f"alpha_{gas_applied}.json"
+    controller = owner(identity, launch_tune)
+    controller.gas_alpha_store = bosch_gas_alpha.GasAlphaStore(str(path), clock=iter(range(10 ** 6)).__next__)
+    controller.gas_applied = gas_applied
+    controller.set_coast(True)
+    before = _learner_state(controller)
+    for state, speed, request, measured in (("stopping", 0.0, -1.0, 0.0), ("pid", 0.1, 1.5, 0.2), ("pid", 3.0, 1.5, 0.6), ("pid", 20.0, 0.5, 0.1),
+                                            ("pid", 20.0, 2.0, 0.1), ("pid", 20.0, -0.2, -0.25), ("pid", 8.0, -1.0, -0.4)):
+      for i in range(150):
+        cc, cs = inputs(speed, measured, state=state)
+        cc.enabled = True
+        controller.observe_orientation((0.0, 0.0, 0.0))
+        controller.update(cc, cs, request + 0.05 * math.sin(i / 10))
+    controller.gas_alpha_store.thread and controller.gas_alpha_store.thread.join()
+    return before, _learner_state(controller), path.exists()
+
+  before, after, saved = drive(False)
+  assert after == before and not saved
+  before, after, saved = drive(True)
+  assert all(a != b for a, b in zip(before[:3], after[:3], strict=True)) and saved
+
+
+def test_coast_learner_with_the_radars_gas_takes_driver_coasts_only():
+  seen = []
+  controller = owner()
+  controller.set_coast(True)
+  controller.gas_applied = False
+  controller.coast_learner.update = lambda *args: seen.append(args[-1])
+  for active, enabled, expected in ((True, True, False), (False, True, False), (False, False, True)):
+    cc, cs = inputs(20.0, -0.2, active=active)
+    cc.enabled = enabled
+    controller.observe_orientation((0.0, -0.06, 0.0))  # downhill: this gas would be off, without the brake
+    controller.update(cc, cs, 0.05)
+    assert not controller.bosch_braking
+    assert seen.pop() is expected

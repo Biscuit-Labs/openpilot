@@ -11,7 +11,8 @@ import os
 import time
 
 USB_DEVICES = "/sys/bus/usb/devices"
-PANDA_VENDOR = "bbaa"
+PANDA_VENDORS = ("3801", "bbaa")  # comma's registered id (our firmware, panda/board/config.h) and the older one
+PANDA_PRODUCTS = ("ddcc", "ddee")  # app, bootstub
 UNO_ID = "05"  # bcdDevice high byte the MR.ONE bootstub reports
 DOS_UNO_STRAPS = "0601"  # DOS with the UNO-strap marker (our F4 firmware, panda/board/stm32f4/board.h)
 
@@ -31,7 +32,7 @@ def usb_clone_panda(usb_root: str = USB_DEVICES) -> bool:
     return False
   for dev in devices:
     base = os.path.join(usb_root, dev)
-    if _read(os.path.join(base, "idVendor")) != PANDA_VENDOR:
+    if _read(os.path.join(base, "idVendor")) not in PANDA_VENDORS or _read(os.path.join(base, "idProduct")) not in PANDA_PRODUCTS:
       continue
     bcd = _read(os.path.join(base, "bcdDevice"))
     if bcd == DOS_UNO_STRAPS or bcd[:2] == UNO_ID:

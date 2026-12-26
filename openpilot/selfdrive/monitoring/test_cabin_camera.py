@@ -30,7 +30,8 @@ def _usb(tmp_path, *bcds):
   for i, bcd in enumerate(bcds):
     d = tmp_path / f"1-{i}"
     d.mkdir()
-    (d / "idVendor").write_text("bbaa\n")
+    (d / "idVendor").write_text("3801\n")  # panda/board/config.h
+    (d / "idProduct").write_text("ddcc\n")
     (d / "bcdDevice").write_text(bcd + "\n")
   return str(tmp_path)
 

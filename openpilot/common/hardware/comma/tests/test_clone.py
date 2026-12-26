@@ -1,4 +1,7 @@
 """C3XL clone detection, and the sound pieces that use it: a real comma 3 must never match."""
+import re
+from pathlib import Path
+
 import pytest
 
 from openpilot.cereal import log
@@ -6,29 +9,46 @@ from openpilot.common.hardware.comma import amplifier, buzzerd, clone
 
 AudibleAlert = log.SelfdriveState.AudibleAlert
 
+# the ids our panda firmware really reports: a hard-coded copy here once hid a check that never matched the device
+PANDA_CONFIG = (Path(__file__).resolve().parents[5] / "panda" / "board" / "config.h").read_text()
+FIRMWARE_VENDOR = re.search(r"#define USB_VID 0x([0-9A-Fa-f]{4})U", PANDA_CONFIG).group(1).lower()
+FIRMWARE_PRODUCTS = [p.lower() for p in re.findall(r"#define USB_PID 0x([0-9A-Fa-f]{4})U", PANDA_CONFIG)]
 
-def _usb(tmp_path, *devices):
+
+def _usb(tmp_path, *devices, product="ddcc"):
   for i, (vendor, bcd) in enumerate(devices):
     d = tmp_path / f"1-{i}"
     d.mkdir()
     (d / "idVendor").write_text(vendor + "\n")
+    (d / "idProduct").write_text(product + "\n")
     (d / "bcdDevice").write_text(bcd + "\n")
   return str(tmp_path)
 
 
+@pytest.mark.parametrize("vendor", ["3801", "bbaa"])
 @pytest.mark.parametrize("bcd", ["0601", "0500", "0501"])
-def test_a_tici_with_the_clone_panda_board_is_the_clone(tmp_path, bcd):
+def test_a_tici_with_the_clone_panda_board_is_the_clone(tmp_path, bcd, vendor):
   # 0601: our F4 firmware found the board through the UNO straps; 05xx: MR.ONE's bootstub
-  assert clone.is_c3xl_clone("tici", _usb(tmp_path, ("2c7c", "0318"), ("bbaa", bcd)))
+  assert clone.is_c3xl_clone("tici", _usb(tmp_path, ("2c7c", "0318"), (vendor, bcd)))
+
+
+@pytest.mark.parametrize("product", FIRMWARE_PRODUCTS)
+def test_the_clone_is_found_by_the_ids_in_our_firmware(tmp_path, product):
+  assert len(FIRMWARE_PRODUCTS) == 2  # app and bootstub
+  assert clone.is_c3xl_clone("tici", _usb(tmp_path, (FIRMWARE_VENDOR, "0601"), product=product))
+
+
+def test_another_comma_usb_device_is_not_the_clone(tmp_path):
+  assert not clone.is_c3xl_clone("tici", _usb(tmp_path, (FIRMWARE_VENDOR, "0601"), product="ddcf"))
 
 
 @pytest.mark.parametrize("devices", [
   (),                                   # real comma 3: TRES on SPI, nothing on USB
   (("2c7c", "0318"),),                  # its modem
-  (("bbaa", "0600"),),                  # early comma 3: internal DOS (F4) over USB
-  (("bbaa", "0600"), ("bbaa", "0700")),  # early comma 3 with an external red panda
-  (("bbaa", "0700"),),                  # an external red panda (H7)
-  (("bbaa", "0900"), ("bbaa", "0a00")),  # H7 ids
+  ((FIRMWARE_VENDOR, "0600"),),                  # early comma 3: internal DOS (F4) over USB
+  ((FIRMWARE_VENDOR, "0600"), (FIRMWARE_VENDOR, "0700")),  # early comma 3 with an external red panda
+  ((FIRMWARE_VENDOR, "0700"),),                  # an external red panda (H7)
+  ((FIRMWARE_VENDOR, "0900"), (FIRMWARE_VENDOR, "0a00")),  # H7 ids
   (("1d6b", "0601"),),                  # another vendor with the same bcd
 ])
 def test_a_real_comma_3_is_never_the_clone(tmp_path, devices):
@@ -37,7 +57,7 @@ def test_a_real_comma_3_is_never_the_clone(tmp_path, devices):
 
 @pytest.mark.parametrize("device", ["tizi", "mici", "pc"])
 def test_other_devices_are_never_the_clone(tmp_path, device):
-  assert not clone.is_c3xl_clone(device, _usb(tmp_path, ("bbaa", "0601")))
+  assert not clone.is_c3xl_clone(device, _usb(tmp_path, (FIRMWARE_VENDOR, "0601")))
 
 
 def test_missing_sysfs_is_not_the_clone(tmp_path):

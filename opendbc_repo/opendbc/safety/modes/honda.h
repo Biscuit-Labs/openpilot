@@ -42,11 +42,14 @@ static bool honda_bosch_odyssey_long = false;
 static bool honda_insight_gas_offset = false;
 static bool honda_bosch_radarless = false;
 static bool honda_bosch_canfd = false;
+static bool honda_radar_relay = false;
 static bool honda_accord_angle = false;
 static bool honda_mvl_stock = false;
 static uint8_t honda_mvl_buttons_fresh = 0U;
 static bool honda_rdx_high_gas = false;
 static bool aol_honda_bosch_long = false;
+static bool relay_bus1_e4_valid = false;  // radar_relay: the last bus-1 0xE4 was allowed (its bytes are kept in honda_tx_hook)
+static bool relay_v6_gas_ok = false;  // v6: the last half A was allowed and does not brake
 // Legacy and source-bound Honda owners are mutually exclusive. Both require
 // the same physical MAIN timestamp, so retain a single storage location.
 #define aol_honda_main_ts honda_stock_aol_main_ts
@@ -188,6 +191,18 @@ static uint16_t honda_param_without_angle(uint16_t param_raw) {
   }
   return param_raw & (uint16_t)~mask;
 }
+
+#ifdef ALLOW_DEBUG
+// radar_relay (a Bosch param without its angle bits): 512 | 64 with BOSCH_LONG on classic Bosch, the same rule as opendbc
+// radar_relay.relay_param_mask and starpilot aol_policy.h honda_param_without_relay. No other word has both bits with
+// BOSCH_LONG: the Insight's signed gas (514, 2594) and StarPilot's 512 words (512, 513, 1570, 1571) have no 64, and the CAN FD
+// MVL's 80 / 81 no 512. Without this rule (a release build, older firmware) bit 64 without CAN FD sends nothing.
+#define HONDA_PARAM_RADAR_RELAY 576U
+static bool honda_param_is_relay(uint16_t param) {
+  return (param & (HONDA_PARAM_RADAR_RELAY | 2U | 8U | 16U | 1024U)) == (HONDA_PARAM_RADAR_RELAY | 2U);
+}
+#endif
+
 static bool honda_angle_mode = false;
 static int honda_angle_last = 0;
 static bool honda_angle_from_wheel = true;   // the next target's step is measured from the wheel, not the last target
@@ -709,6 +724,41 @@ static void honda_insight_clamp_coast(CANPacket_t *msg) {
   }
 }
 
+// radar_relay v6: bus-0 0xE4 with marker 3 (byte 4 bits 7:6), half A or B by the counter's bit 0 (opendbc radar_relay.py pack_e4_v6).
+// It carries no steering at all, and openpilot's 0x1DF limits apply to its request and gas.
+static bool honda_relay_v6_violation(const CANPacket_t *msg) {
+  const int request = (16 * to_signed(msg->data[3] & 0x7FU, 7)) + to_signed(msg->data[1] >> 4, 4);  // 1/128 m/s^2
+  const bool active = GET_BIT(msg, 21U);
+  const bool hold = GET_BIT(msg, 31U);
+
+  bool violation = (msg->data[2] & 0xDFU) != 0x10U;  // mute set, no steering request, arm or angle marker
+  violation |= safety_max_limit_check(request, 448, -448);
+  violation |= active && !get_longitudinal_allowed();
+  violation |= !active && ((msg->data[3] != 0U) || ((msg->data[1] >> 4) != 0U));
+  violation |= hold && (request >= 0);
+
+  if (!GET_BIT(msg, 36U)) {
+    // half A: set speed, brake, release, enabled
+    const bool brake = GET_BIT(msg, 10U);
+    const bool release = GET_BIT(msg, 9U);
+    const bool enabled = GET_BIT(msg, 8U);
+    const uint8_t set_speed = msg->data[0];
+    violation |= brake && (!active || (request > 0));
+    violation |= release && (!active || hold);
+    violation |= enabled && !controls_allowed;
+    violation |= (set_speed != 0U) && (!enabled || (set_speed < 8U) || (set_speed > 160U));
+    relay_v6_gas_ok = !violation && !brake;
+  } else {
+    // half B: gas. The radar brakes from -1.0 m/s^2 on whatever the brake bit says: no gas then either
+    const bool idle = GET_BIT(msg, 7U);
+    const int gas = ((msg->data[0] & 0x7FU) << 4) | (msg->data[1] & 0xFU);
+    violation |= gas > 2000;
+    violation |= idle && (gas != 0);
+    violation |= !idle && (!active || !relay_v6_gas_ok || (request <= -128));
+  }
+  return violation;
+}
+
 static bool honda_tx_hook(const CANPacket_t *msg) {
   const LongitudinalLimits HONDA_BOSCH_LONG_LIMITS = {
     .max_accel = 350,   // accel is used for brakes
@@ -820,12 +870,14 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
     }
   }
 
-  // STEER: safety check
-  if (honda_angle_mode && (msg->addr == 0xE4U)) {
+  // STEER: safety check. In radar relay the bus-0 0xE4 is a side-channel copy of the bus-1 frame,
+  // so these generic 0xE4 checks apply only to the bus-1 frame there (the bus-0 copy is validated
+  // against the last allowed bus-1 frame in the radar_relay block below).
+  if (honda_angle_mode && (msg->addr == 0xE4U) && !(honda_radar_relay && (msg->bus == 0U))) {
     if (honda_angle_tx_violation(msg)) {
       tx = false;
     }
-  } else if ((msg->addr == 0xE4U) || (msg->addr == 0x194U)) {
+  } else if (((msg->addr == 0xE4U) || (msg->addr == 0x194U)) && !(honda_radar_relay && (msg->bus == 0U))) {
     if (!lateral_controls_allowed()) {
       bool steer_applied = msg->data[0] | msg->data[1];
       if (steer_applied) {
@@ -855,7 +907,7 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
 
   // STEER: angle setpoint frames (STEER_CONTROL_ARM == 2, Accord angle-loop EPS) must stay inside the lateral
   // acceleration and jerk limits, checked with the vehicle model on the value as sent
-  if ((msg->addr == 0xE4U) && (((msg->data[2] >> 2) & 0x3U) == 2U)) {
+  if ((msg->addr == 0xE4U) && (((msg->data[2] >> 2) & 0x3U) == 2U) && !(honda_radar_relay && (msg->bus == 0U))) {
     const AngleSteeringLimits HONDA_ACCORD_ANGLE_LIMITS = {
       .max_angle = 4000,  // 400 deg, the EPS clamps its setpoint just above this
       .angle_deg_to_can = 10,
@@ -884,6 +936,46 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
     }
     if (violation) {
       tx = false;
+    }
+  }
+
+  // radar_relay: the bus-0 0xE4 carries the side channel for the patched radar (byte 2 bits 5:4
+  // active/mute, byte 3 hold+request). It must be a byte-for-byte copy of the last ALLOWED bus-1
+  // 0xE4 (bytes 0-1 and byte 2 bits other than 5:4) with the mute bit set, so its steering content
+  // is exactly what the powertrain already accepted; then the side channel itself is validated.
+  // Marker (byte 4 bits 7:6) 0; 3 is a v6 frame with its own rules, 1 and 2 are nothing.
+  static uint8_t relay_bus1_e4_b0 = 0U;
+  static uint8_t relay_bus1_e4_b1 = 0U;
+  static uint8_t relay_bus1_e4_b2 = 0U;  // byte 2 & ~0x30
+  const bool relay_e4 = honda_radar_relay && (msg->addr == 0xE4U) && (msg->bus == 0U);
+  const uint8_t relay_marker = msg->data[4] >> 6;
+  if (relay_e4 && (relay_marker != 0U)) {
+    if ((relay_marker != 3U) || honda_relay_v6_violation(msg)) {
+      tx = false;
+    }
+  }
+  if (relay_e4 && (relay_marker == 0U)) {
+    // without an allowed bus-1 0xE4 there is nothing to mirror
+    const bool relay_mirrors = relay_bus1_e4_valid && (msg->data[0] == relay_bus1_e4_b0) && (msg->data[1] == relay_bus1_e4_b1) &&
+                               ((msg->data[2] & ~0x30U) == relay_bus1_e4_b2);
+    if (!relay_mirrors || !GET_BIT(msg, 20U)) {
+      tx = false;  // byte 2 bit 4 (mute) must be set
+    }
+    // side channel
+    const bool relay_active = GET_BIT(msg, 21U);  // byte 2 bit 5
+    const int relay_request = to_signed(msg->data[3] & 0x7FU, 7);
+    const bool relay_hold = GET_BIT(msg, 31U);    // byte 3 bit 7
+    if (relay_active && !get_longitudinal_allowed()) {
+      tx = false;  // active only while longitudinal is allowed (the 0x1DF accel/gas condition)
+    }
+    if (!relay_active && (msg->data[3] != 0U)) {
+      tx = false;  // inactive: byte 3 must be 0
+    }
+    if (safety_max_limit_check(relay_request, 16, -28)) {
+      tx = false;  // request must be within -28..+16
+    }
+    if (relay_hold && (relay_request >= 0)) {
+      tx = false;  // hold only with a negative request
     }
   }
 
@@ -928,6 +1020,19 @@ static bool honda_tx_hook(const CANPacket_t *msg) {
 
   if (tx && honda_mvl_stock && msg_matches(msg, 0x296U, 2U, 4U)) {
     honda_mvl_buttons_fresh = 10U;
+  }
+
+  // radar_relay: record the last ALLOWED bus-1 0xE4 steering content (the bus-0 side-channel copy
+  // must mirror it byte-for-byte); clear the valid flag when a bus-1 0xE4 is blocked.
+  if (honda_radar_relay && (msg->addr == 0xE4U) && (msg->bus == 1U)) {
+    if (tx) {
+      relay_bus1_e4_b0 = msg->data[0];
+      relay_bus1_e4_b1 = msg->data[1];
+      relay_bus1_e4_b2 = msg->data[2] & ~0x30U;
+      relay_bus1_e4_valid = true;
+    } else {
+      relay_bus1_e4_valid = false;
+    }
   }
   return tx;
 }
@@ -980,6 +1085,8 @@ static safety_config honda_nidec_init(uint16_t param_raw) {
   honda_insight_gas_offset = false;
   honda_bosch_radarless = false;
   honda_bosch_canfd = false;
+  honda_radar_relay = false;
+  relay_bus1_e4_valid = false;
   honda_rdx_high_gas = false;
 
   safety_config ret = {0};
@@ -1030,7 +1137,15 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
   // The angle bit with a profile is our angle mode (a vehicle-model row); the angle bit with no profile is the Accord
   // angle-loop EPS firmware (StarPilot's rule), applied only to the classic Bosch base configurations the host can select;
   // anywhere else profile 0 has no row and never steers.
-  const uint16_t param = honda_param_without_angle(param_raw);
+  uint16_t param = honda_param_without_angle(param_raw);
+  // radar_relay: its bits are stripped here, so every exact-value check below (AOL included) sees the word it would without the
+  // relay. A relay word is never an Insight signed gas word: those have no bit 64.
+#ifdef ALLOW_DEBUG
+  const bool relay_param = honda_param_is_relay(param);
+  if (relay_param) {
+    param &= (uint16_t)~HONDA_PARAM_RADAR_RELAY;
+  }
+#endif
   const bool angle_bit = GET_FLAG(param_raw, HONDA_PARAM_ANGLE);
   const uint16_t profile = angle_bit ? honda_angle_profile_of(param_raw) : 0U;
   bool accord_base = (param == 0U) || (param == 1U);
@@ -1071,6 +1186,23 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
     {0x33DA, 1, 5, .check_relay = true},
     {0x33DB, 1, 8, .check_relay = true},
     {0x39F, 1, 8, .check_relay = false},
+    {0x18DAB0F1, 1, 8, .check_relay = false},
+    {0x16F118F0, 0, 8, .check_relay = false},
+    {0x1EC00079, 1, 8, .check_relay = false},
+  };
+
+  // radar_relay: the patched radar owns longitudinal and sends 0x1DF/0x1EF/0x30C/0x39F itself, so openpilot may not. 0xE4 goes
+  // to the powertrain (bus 1, unchanged) and, with the side channel, to the radar (bus 0). No relay check on bus 1: the radar
+  // sends its own frames there. Bus 0 keeps it, as in HONDA_BOSCH_TX_MSGS: it also blocks forwarding the camera's 0xE4 and LKAS
+  // HUD to the radar, which would otherwise receive two senders. The LKAS HUD goes to bus 0 and the radar relays it to bus 1.
+  static const CanMsg HONDA_BOSCH_RADAR_RELAY_TX_MSGS[] = {
+    {0xE4, 1, 5, .check_relay = false},
+    {0xE4, 0, 5, .check_relay = true},
+    {0x1FA, 1, 8, .check_relay = false},
+    {0x33D, 0, 5, .check_relay = true},
+    {0x33D, 0, 8, .check_relay = true},
+    {0x33DA, 0, 5, .check_relay = true},
+    {0x33DB, 0, 8, .check_relay = true},
     {0x18DAB0F1, 1, 8, .check_relay = false},
     {0x16F118F0, 0, 8, .check_relay = false},
     {0x1EC00079, 1, 8, .check_relay = false},
@@ -1154,13 +1286,17 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
   const bool insight_aol = param == (2082U | HONDA_INSIGHT_GAS_OFFSET_FLAG);
 
   // radar disabled so allow gas/brakes
+  honda_radar_relay = false;
+  relay_bus1_e4_valid = false;
+  relay_v6_gas_ok = false;
 #ifdef ALLOW_DEBUG
   const uint16_t HONDA_PARAM_BOSCH_LONG = 2;
   const uint16_t HONDA_PARAM_ODYSSEY_LONG = 4;
   honda_bosch_long = GET_FLAG(param, HONDA_PARAM_BOSCH_LONG);
   honda_bosch_odyssey_long = honda_bosch_long && GET_FLAG(param, HONDA_PARAM_ODYSSEY_LONG) &&
                              !GET_FLAG(param, HONDA_INSIGHT_GAS_OFFSET_FLAG);
-  honda_insight_gas_offset = honda_insight_gas_offset_config(param_raw, alternative_experience);
+  honda_radar_relay = honda_bosch_long && relay_param;
+  honda_insight_gas_offset = !honda_radar_relay && honda_insight_gas_offset_config(param_raw, alternative_experience);
   honda_rdx_high_gas = (param == 131U) || (param == 163U) || (param == 2211U);
   aol_honda_bosch_long = honda_bosch_long && ((param == 34U) || (param == 35U) || (param == 39U) || (param == 163U));
 #endif
@@ -1241,7 +1377,9 @@ static safety_config honda_bosch_init(uint16_t param_raw) {
       ret.tx_msgs_len = 0;
     }
   } else {
-    if (honda_bosch_long) {
+    if (honda_radar_relay) {
+      SET_TX_MSGS(HONDA_BOSCH_RADAR_RELAY_TX_MSGS, ret);
+    } else if (honda_bosch_long) {
       SET_TX_MSGS(HONDA_BOSCH_LONG_TX_MSGS, ret);
     } else {
       SET_TX_MSGS(HONDA_BOSCH_TX_MSGS, ret);

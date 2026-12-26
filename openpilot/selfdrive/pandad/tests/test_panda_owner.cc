@@ -262,6 +262,19 @@ void test_insight_startup() {
   cp.setCarFingerprint("ACURA_MDX_4G");
   slot.setSafetyParam(1570U);  // unrelated TJA bit 9
   configure(true);
+  // The Accord's radar relay (576 = 512 | 64, flags 2097152 | 4194304) is no Insight word: no capability is asked for.
+  board.insight_gas_offset_supported = false;
+  cp.setCarFingerprint("HONDA_ACCORD");
+  cp.setFlags(4U | 32768U | 2097152U | 4194304U);
+  for (const uint16_t word : {578U, 2658U, 2659U, 6754U, 6755U}) {
+    cp.setAlternativeExperience((word & 32U) != 0U ? 32U : 0U);
+    slot.setSafetyParam(word);
+    configure(true);
+  }
+  // 512 without 64 is the Insight's word: refused on this car.
+  cp.setAlternativeExperience(32U);
+  slot.setSafetyParam(6690U);
+  configure(false);
   for (auto key : {"CarParams", "FirmwareQueryDone", "ControlsReady", "ObdMultiplexingChanged"}) params.remove(key);
   if (old_prefix.empty()) unsetenv("OPENPILOT_PREFIX"); else setenv("OPENPILOT_PREFIX", old_prefix.c_str(), 1);
 }

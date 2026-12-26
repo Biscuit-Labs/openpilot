@@ -1,6 +1,7 @@
 from opendbc.car import structs
 from opendbc.car.honda.cluster_profile import ALT_BRAKE_CLUSTER_WORD, CLUSTER_WORD, cluster_supported, cluster_word
 from opendbc.car.honda.meps.angle_profiles import angle_param_mask, angle_profile, safety_param_bits
+from opendbc.car.honda.radar_relay import relay_param_mask
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, insight_gas_offset_enabled
 
 CLASSIC_BOSCH = frozenset((CAR.HONDA_NBOX_2G, CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_BOSCH,
@@ -56,8 +57,10 @@ _DETECTED |= int(HondaFlags.HYBRID_ALT_BRAKEHOLD | HondaFlags.EPS_ANGLE_LOOP_FW 
 # (safety bit ANGLE with the car's profile, which only tightens 0xE4) and keeps AOL. The words below are compared with
 # the angle bits masked out, and the angle bits must be set exactly when the flag is.
 _DETECTED |= int(HondaFlags.MEPS_ANGLE_MODE)
-# The patched radar's firmware changes nothing about steering.
-_DETECTED |= int(HondaFlags.RADAR_RELAY_FW)
+# The patched radar (RADAR_RELAY_FW) and its relay (RADAR_RELAY) change who sends the longitudinal frames, not lateral: AOL
+# stays. The relay's safety bits must be set exactly when the flag is (_bosch_param), and panda strips them before its word
+# checks.
+_DETECTED |= int(HondaFlags.RADAR_RELAY_FW | HondaFlags.RADAR_RELAY)
 _ALLOWED_FLAGS = {str(car): int(car.config.flags) | _DETECTED
                   for car in CLASSIC_BOSCH | NIDEC | RADARLESS | CANFD_STOCK | ALT_RADAR_STOCK | {CAR.HONDA_ACCORD_11G}}
 _ALLOWED_FLAGS[str(CAR.HONDA_INSIGHT)] |= int(HondaFlags.INSIGHT_GAS_OFFSET)
@@ -85,6 +88,10 @@ def _bosch_param(cp, flags, param, expected) -> bool:
   elif cp.carFingerprint == CAR.HONDA_ACCORD and flags & int(HondaFlags.EPS_ANGLE_LOOP_FW):
     # the angle-loop Accord: the angle bit (4096) with no profile, on classic Bosch panda's Accord angle check
     angle_bits = int(HondaSafetyFlags.ANGLE)
+  relay = relay_param_mask(param)
+  if bool(relay) != bool(flags & int(HondaFlags.RADAR_RELAY)):
+    return False
+  param &= ~relay
   return (param & ~angle_param_mask(param)) == expected and (param & angle_param_mask(param)) == angle_bits
 
 

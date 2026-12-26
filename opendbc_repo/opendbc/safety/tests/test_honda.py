@@ -1821,6 +1821,293 @@ class TestHondaBoschLongSafety(HondaButtonEnableBase, TestHondaBoschBcanTurnSign
       self.assertTrue(self._tx(self._send_gas_brake_msg(self.NO_GAS, 0)))
 
 
+class TestHondaBoschRadarRelaySafety(TestHondaBoschLongSafety):
+  """
+    Covers the radar relay safety mode: the patched Bosch radar owns longitudinal. 0xE4 goes to the
+    powertrain (bus 1, unchanged) and to the radar (bus 0, side channel); the radar-owned long frames
+    (0x1DF/0x1EF/0x30C/0x39F) are dropped and the LKAS HUD (0x33D/0x33DA/0x33DB) moves to bus 0. A
+    bus-0 0xE4 is allowed only as a byte-for-byte mirror (bytes 0-1 and byte 2 bits other than 5:4) of
+    the last ALLOWED bus-1 0xE4, with the mute bit set and a valid side channel. Without the RADAR_RELAY
+    bit, TestHondaBoschLongSafety covers the unchanged behavior (its TX_MSGS has no [0xE4, 0], so a
+    bus-0 0xE4 is blocked there).
+  """
+  SAFETY_PARAM = HondaSafetyFlags.BOSCH_LONG | HondaSafetyFlags.RADAR_RELAY
+
+  TX_MSGS = [[0xE4, 1], [0xE4, 0], [0x1FA, 1], [0x33D, 0], [0x33DA, 0], [0x33DB, 0], [0x18DAB0F1, 1], [0x16F118F0, 0]]
+  # the radar keeps sending on bus 1; on bus 0 the camera's own 0xE4 and LKAS HUD must not reach the radar next to openpilot's
+  FWD_BLACKLISTED_ADDRS = {2: [0xE4, 0x33D, 0x33DA, 0x33DB]}
+  RELAY_MALFUNCTION_ADDRS = {0: (0xE4, 0x33D, 0x33DA, 0x33DB)}
+
+  # In relay mode openpilot does not send 0x1DF (the radar does), so the inherited gas/brake/AEB
+  # checks on the 0x1DF frame do not apply.
+  def test_gas_safety_check(self):
+    pass
+
+  def test_brake_safety_check(self):
+    pass
+
+  def test_block_aeb(self):
+    pass
+
+  def _bus1_e4(self, byte2, b0=0, b1=0, byte3=0):
+    # a bus-1 0xE4 with the given steering bytes
+    dat = bytearray(5)
+    dat[0] = b0 & 0xFF
+    dat[1] = b1 & 0xFF
+    dat[2] = byte2 & 0xFF
+    dat[3] = byte3 & 0xFF
+    return libsafety_py.make_CANPacket(0xE4, 1, bytes(dat))
+
+  def _bus0_e4(self, byte2, b0=0, b1=0, active=False, request=0, hold=False, mute=True):
+    # a bus-0 0xE4 (the side-channel copy): byte 2 = steering bits | active(0x20) | mute(0x10)
+    dat = bytearray(5)
+    dat[0] = b0 & 0xFF
+    dat[1] = b1 & 0xFF
+    dat[2] = (byte2 & ~0x30) | (0x20 if active else 0) | (0x10 if mute else 0)
+    dat[3] = (0x80 if hold else 0) | (request & 0x7F)
+    return libsafety_py.make_CANPacket(0xE4, 0, bytes(dat))
+
+  def _allow_bus1(self, byte2, b0=0, b1=0):
+    # TX an allowed bus-1 0xE4 (records its steering content for the bus-0 mirror check)
+    self.safety.set_controls_allowed(True)
+    self.assertTrue(self._tx(self._bus1_e4(byte2, b0, b1)))
+
+  def test_radar_relay_bus0_mirror_of_bus1(self):
+    # an allowed bus-1 0xE4, then an identical bus-0 copy with the side channel, is allowed
+    self._allow_bus1(0x00, 0, 0)
+    self.assertTrue(self._tx(self._bus0_e4(0x00, 0, 0, active=True, request=0)))
+
+  def test_radar_relay_bus0_diff_bytes_blocked(self):
+    # a bus-0 copy whose bytes 0-1 differ from the last allowed bus-1 frame is blocked
+    self._allow_bus1(0x00, 0, 0)
+    self.assertFalse(self._tx(self._bus0_e4(0x00, 1, 0, active=True, request=0)))
+    self.assertFalse(self._tx(self._bus0_e4(0x00, 0, 1, active=True, request=0)))
+
+  def test_radar_relay_bus0_no_mute_blocked(self):
+    # a bus-0 copy without the mute bit (byte 2 bit 4) is blocked
+    self._allow_bus1(0x00, 0, 0)
+    self.assertFalse(self._tx(self._bus0_e4(0x00, 0, 0, active=True, request=0, mute=False)))
+
+  def test_radar_relay_bus0_after_blocked_bus1(self):
+    # a blocked bus-1 0xE4 clears the stored frame, so a subsequent bus-0 copy is blocked
+    self._allow_bus1(0x00, 0, 0)
+    self.safety.set_controls_allowed(False)
+    self.assertFalse(self._tx(self._bus1_e4(0x00, 1, 0)))  # no lateral + non-zero steering: blocked
+    # bytes match the originally stored frame, so only the cleared valid flag blocks it
+    self.assertFalse(self._tx(self._bus0_e4(0x00, 0, 0, active=False, request=0)))
+
+  def test_radar_relay_active_bit(self):
+    # the active bit (byte 2 bit 5) is allowed only while longitudinal is allowed
+    self._allow_bus1(0x00, 0, 0)
+    for controls_allowed in (True, False):
+      self.safety.set_controls_allowed(controls_allowed)
+      self.assertEqual(controls_allowed,
+                       self._tx(self._bus0_e4(0x00, 0, 0, active=True, request=0)))
+      # active clear with byte 3 = 0 is always allowed
+      self.assertTrue(self._tx(self._bus0_e4(0x00, 0, 0, active=False, request=0)))
+
+  def test_radar_relay_inactive_carries_no_request(self):
+    # active clear: byte 3 must be 0
+    self._allow_bus1(0x00, 0, 0)
+    self.assertFalse(self._tx(self._bus0_e4(0x00, 0, 0, active=False, request=1)))
+
+  def test_radar_relay_request_range(self):
+    # the s7 request (byte 3 bits 6:0) must be within -28..+16
+    self._allow_bus1(0x00, 0, 0)
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(self._bus0_e4(0x00, 0, 0, active=True, request=-29)))
+    self.assertFalse(self._tx(self._bus0_e4(0x00, 0, 0, active=True, request=17)))
+    self.assertTrue(self._tx(self._bus0_e4(0x00, 0, 0, active=True, request=-28)))
+    self.assertTrue(self._tx(self._bus0_e4(0x00, 0, 0, active=True, request=16)))
+
+  def test_radar_relay_hold(self):
+    # the hold bit (byte 3 bit 7) is allowed only with a negative request
+    self._allow_bus1(0x00, 0, 0)
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._tx(self._bus0_e4(0x00, 0, 0, active=True, request=4, hold=True)))
+    self.assertTrue(self._tx(self._bus0_e4(0x00, 0, 0, active=True, request=-4, hold=True)))
+    self.assertTrue(self._tx(self._bus0_e4(0x00, 0, 0, active=True, request=4, hold=False)))
+
+  def test_radar_relay_1df_blocked(self):
+    # 0x1DF is not in the relay TX list, so openpilot cannot send it
+    self.safety.set_controls_allowed(True)
+    msg = self.packer.make_can_msg_safety("ACC_CONTROL", self.PT_BUS, {"GAS_COMMAND": 0, "ACCEL_COMMAND": 0})
+    self.assertFalse(self._tx(msg))
+
+  def test_radar_relay_radar_1df_no_malfunction(self):
+    # the radar's own 0x1DF on the powertrain bus must not trip the relay malfunction
+    self.safety.set_relay_malfunction(False)
+    self._rx(common.make_msg(1, 0x1DF, 8))
+    self.assertFalse(self.safety.get_relay_malfunction())
+
+  # *** v6 frames (opendbc radar_relay.py pack_e4_v6): marker 3, half A on an even counter, half B on an odd one ***
+
+  def _v6(self, half, v=0, active=True, hold=False, b0=0, low=0, b2=None, marker=3, counter=None):
+    b2 = (0x30 if active else 0x10) if b2 is None else b2
+    q = (v + 8) >> 4
+    fine = v - 16 * q
+    dat = bytes((b0, (fine & 0xF) << 4 | low, b2, (0x80 if hold else 0) | (q & 0x7F), marker << 6 | ("AB".index(half) if counter is None else counter) << 4))
+    return self._tx(libsafety_py.make_CANPacket(0xE4, 0, dat))
+
+  def _v6_a(self, brake=False, release=False, enabled=False, set_speed=0, gas_mode=False, **kwargs):
+    return self._v6("A", b0=set_speed, low=8 * gas_mode + 4 * brake + 2 * release + enabled, **kwargs)
+
+  def _v6_b(self, gas=None, idle=None, **kwargs):
+    idle = gas is None if idle is None else idle
+    gas = gas or 0
+    return self._v6("B", b0=0x80 * idle | gas >> 4, low=gas & 0xF, **kwargs)
+
+  def _not_allowed(self):
+    """Each way longitudinal is not allowed: disengaged, on the gas, on the brake."""
+    self.safety.set_controls_allowed(False)
+    yield "disengaged"
+    self.safety.set_controls_allowed(True)
+    self._rx(self._user_gas_msg(True))
+    yield "gas"
+    self._rx(self._user_gas_msg(False))
+    self.safety.set_controls_allowed(True)
+    self._rx(self._user_brake_msg(True))
+    yield "brake"
+    self._rx(self._user_brake_msg(False))
+
+  def test_v6_request_range(self):
+    # no bus-1 0xE4 is needed first: a v6 frame copies no steering
+    self.safety.set_controls_allowed(True)
+    for q in range(-64, 64):
+      for fine in range(-8, 8):
+        v = 16 * q + fine
+        for counter in range(4):
+          dat = bytes((0x80 if counter & 1 else 0, (fine & 0xF) << 4, 0x30, q & 0x7F, 0xC0 | counter << 4))
+          self.assertEqual(-448 <= v <= 448, self._tx(libsafety_py.make_CANPacket(0xE4, 0, dat)), (v, counter))
+
+  def test_v6_marker(self):
+    self._allow_bus1(0x00, 0, 0)
+    for half in "AB":
+      for marker in range(4):
+        self.assertEqual(marker in (0, 3), self._v6(half, b0=0x80 if half == "B" and marker else 0, marker=marker))
+    # marker 3 is no way around the copy rule of the older frames, and marker 0 none around the v6 rules
+    self.assertFalse(self._v6("A", v=20 * 16, marker=0))
+    self.assertTrue(self._v6("A", v=20 * 16))
+    self.assertFalse(self._v6("B", b0=0x80, marker=0))
+
+  def test_v6_never_carries_steering(self):
+    self.safety.set_controls_allowed(True)
+    for half in "AB":
+      for b2 in range(256):
+        self.assertEqual(b2 in (0x10, 0x30), self._v6(half, b0=0x80 if half == "B" else 0, b2=b2), hex(b2))
+
+  def test_v6_active_only_while_allowed(self):
+    for reason in self._not_allowed():
+      for v in (-448, 0, 100):
+        self.assertFalse(self._v6_a(v=v), reason)
+        self.assertFalse(self._v6_b(v=v), reason)
+        self.assertFalse(self._v6_b(v=v, gas=0), reason)
+      self.assertTrue(self._v6_a(active=False), reason)
+      self.assertTrue(self._v6_b(active=False), reason)
+    self.safety.set_controls_allowed(True)
+    self.assertTrue(self._v6_a(v=100))
+    self.assertTrue(self._v6_b(v=100, gas=500))
+
+  def test_v6_inactive_asks_nothing(self):
+    self.safety.set_controls_allowed(True)
+    for v in (-448, -16, -8, -1, 1, 7, 16, 448):
+      self.assertFalse(self._v6_a(v=v, active=False))
+      self.assertFalse(self._v6_b(v=v, active=False))
+    self.assertFalse(self._v6_a(active=False, hold=True))
+    self.assertFalse(self._v6_a(active=False, brake=True))
+    self.assertFalse(self._v6_a(active=False, release=True))
+    self.assertFalse(self._v6_b(active=False, gas=0))
+    self.assertTrue(self._v6_a(active=False, enabled=True, set_speed=64, gas_mode=True))   # the driver on the gas
+
+  def test_v6_brake_hold_release(self):
+    self.safety.set_controls_allowed(True)
+    for v in (-448, -1, 0, 1, 448):
+      self.assertEqual(v <= 0, self._v6_a(v=v, brake=True))
+      self.assertTrue(self._v6_a(v=v, release=True))
+      self.assertFalse(self._v6_a(v=v, hold=True, release=True))
+      for half in (self._v6_a, self._v6_b):
+        self.assertEqual(v < 0, half(v=v, hold=True))
+
+  def test_v6_gas(self):
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._v6_b(v=10, gas=500))   # no half A yet
+    self.assertTrue(self._v6_a(v=10))
+    for gas in range(2048):
+      self.assertEqual(gas <= 2000, self._v6_b(v=10, gas=gas))
+      self.assertEqual(gas == 0, self._v6_b(v=10, gas=gas, idle=True))
+    for v in (-448, -129, -128, -127, 0, 448):    # the radar brakes from -128 on
+      self.assertEqual(v > -128, self._v6_b(v=v, gas=500))
+    self.assertTrue(self._v6_a(v=-10, brake=True))
+    self.assertFalse(self._v6_b(v=-10, gas=500))
+    self.assertTrue(self._v6_b(v=-10))
+    self.assertTrue(self._v6_a(v=10))
+    self.assertTrue(self._v6_b(v=10, gas=500))
+    self.assertFalse(self._v6_a(v=449))           # a blocked half A: the radar still has the one before
+    self.assertFalse(self._v6_b(v=10, gas=500))
+    self.setUp()
+    self.safety.set_controls_allowed(True)
+    self.assertFalse(self._v6_b(v=10, gas=500))   # and nothing is left after a new init
+
+  def test_v6_set_speed(self):
+    self.safety.set_controls_allowed(True)
+    for set_speed in range(256):
+      self.assertEqual(set_speed == 0 or 8 <= set_speed <= 160, self._v6_a(enabled=True, set_speed=set_speed))
+      self.assertEqual(set_speed == 0, self._v6_a(set_speed=set_speed))
+    self.safety.set_controls_allowed(False)
+    self.assertFalse(self._v6_a(active=False, enabled=True))
+    self.assertTrue(self._v6_a(active=False))
+
+  def test_v6_frame_on_bus1_is_checked_as_steering(self):
+    self.safety.set_controls_allowed(False)
+    self.assertFalse(self._tx(libsafety_py.make_CANPacket(0xE4, 1, bytes((64, 1, 0x10, 0, 0xC0)))))
+
+
+class TestHondaBoschRadarRelayAngleSafety(TestHondaBoschRadarRelaySafety):
+  """
+    The real Accord runs the modified-EPS angle mode (0xE4 byte 2 = 0x4C, bits 3:2 = 3). Verify the
+    bus-0 side-channel copy of an ALLOWED angle-mode bus-1 frame (byte 2 = 0x4C) is not blocked by the
+    generic 0xE4 checks (which would reject byte 3 != 0 and the 0x0C marker) and is allowed as a mirror.
+  """
+  PROFILE = ANGLE_PROFILES[HONDA_CAR.HONDA_ACCORD]
+  SAFETY_PARAM = (HondaSafetyFlags.BOSCH_LONG | HondaSafetyFlags.RADAR_RELAY |
+                  HondaSafetyFlags.ANGLE | safety_param_bits(PROFILE))
+
+  def _setup_angle(self):
+    # fresh measured angle (0x14A, the Accord gateway profile) and speed, controls allowed
+    self.safety.set_timer(1_000_000)
+    self.safety.set_controls_allowed(True)
+    for _ in range(6):
+      self._rx(self._speed_msg(20. * 3.6))
+    for _ in range(6):
+      self._rx(self.packer.make_can_msg_safety("STEERING_SENSORS", self.PT_BUS, {
+        "STEER_ANGLE": 0., "STEER_SENSOR_STATUS_1": 1, "STEER_SENSOR_STATUS_2": 1, "STEER_SENSOR_STATUS_3": 1}))
+
+  def test_radar_relay_angle_bus0_mirror_of_bus1(self):
+    self._setup_angle()
+    # a STANDBY frame starts the angle window from the wheel, then an allowed DRIVE frame (byte 2 = 0x4C)
+    self.assertTrue(self._tx(self._bus1_e4(0x0D, 0, 0)))
+    self.assertTrue(self._tx(self._bus1_e4(0x4C, 0, 0)))
+    # an identical bus-0 copy with the side channel (byte 2 = 0x4C | 0x30 = 0x7C) is allowed
+    self.assertTrue(self._tx(self._bus0_e4(0x4C, 0, 0, active=True, request=0)))
+
+
+class TestHondaRelayMarkerWithoutRelay(unittest.TestCase):
+  """The v6 marker (0xE4 byte 4 bits 7:6) means nothing on a safety word without the relay."""
+  def test_marker_changes_nothing(self):
+    safety = libsafety_py.libsafety
+    frames = [bytes((b0, b1, b2, b3, 0x10)) for b0 in (0, 64) for b1 in (0, 1, 0x20) for b2 in (0, 0x10, 0x30, 0x80, 0x90) for b3 in (0, 0x10)]
+    for param in (*range(64), 128, 512, 514, 2082, 2594, 4096 | 2, 0x3002):
+      for allowed in (True, False):
+        for bus in (0, 1):
+          results = []
+          for marker in range(4):
+            safety.set_safety_hooks(CarParams.SafetyModel.hondaBosch, param)
+            safety.init_tests()
+            safety.set_controls_allowed(allowed)
+            results.append([safety.safety_tx_hook(libsafety_py.make_CANPacket(0xE4, bus, dat[:4] + bytes((dat[4] | marker << 6,)))) for dat in frames])
+          self.assertEqual(results.count(results[0]), 4, (param, allowed, bus))
+
+
 class TestHondaBoschLongOdysseySafety(TestHondaBoschLongSafety, TestHondaBoschAltBrakeSafetyBase):
   """Covers Honda Bosch Odyssey 5G MMR safety mode with the -60 gas bridge."""
   SAFETY_PARAM = HondaSafetyFlags.BOSCH_LONG | HondaSafetyFlags.ALT_BRAKE | HondaSafetyFlags.ODYSSEY_LONG

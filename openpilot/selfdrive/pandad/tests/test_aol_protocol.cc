@@ -621,7 +621,8 @@ int main() {
     stock_honda.safety_mode = 20U;
     stock_honda.safety_param = word;
     const bool classic = word == 34U || word == 35U || word == 39U || word == 163U;
-    const bool stock = word == 0U || word == 1U || word == 8U || word == 9U || word == 10U || word == 11U || word == 16U || word == 17U || word == 80U || word == 81U || word == 512U || word == 513U || word == 1058U || word == 1059U || word == 1062U || word == 1063U || word == 1570U || word == 1571U || word == 2082U || word == 2083U || word == 2211U || word == 2594U;
+    const bool stock = word == 0U || word == 1U || word == 8U || word == 9U || word == 10U || word == 11U || word == 16U || word == 17U || word == 80U || word == 81U || word == 512U || word == 513U || word == 1058U || word == 1059U || word == 1062U || word == 1063U || word == 1570U || word == 1571U || word == 2082U || word == 2083U || word == 2211U || word == 2594U ||
+                       word == 2658U || word == 2659U || word == 2787U;  // the patched radar's relay: 2082 / 2083 / 2211 | 576
     assert(aol_capable(stock_honda, 20U, VEHICLE_REGISTRY) == (classic || stock));
     assert(aol_runtime_enabled(false, stock_honda, VEHICLE_REGISTRY) == stock);
     stock_honda.safety_mode = 1U;
@@ -661,7 +662,7 @@ int main() {
     const bool bosch = base == 0U || base == 1U || base == 8U || base == 9U || base == 10U || base == 11U || base == 16U ||
                        base == 17U || base == 80U || base == 81U || base == 512U || base == 513U || base == 1058U ||
                        base == 1059U || base == 1062U || base == 1063U || base == 1570U || base == 1571U || base == 2082U ||
-                       base == 2083U || base == 2211U;
+                       base == 2083U || base == 2211U || base == 2658U || base == 2659U || base == 2787U;
     for (uint16_t profile = 0U; profile < 8U; ++profile) {
       angle_honda.safety_mode = 20U;
       angle_honda.safety_param = static_cast<uint16_t>(word | 4096U | (profile << 13));

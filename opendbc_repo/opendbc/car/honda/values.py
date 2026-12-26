@@ -111,6 +111,10 @@ class HondaSafetyFlags(IntFlag):
   AOL_BOSCH_LONG = 32
   RDX_HIGH_GAS = 128
   GAS_INTERCEPTOR = 32
+  # Radar relay (radar_relay.py, honda.h HONDA_PARAM_RADAR_RELAY). Two bits, 512 | 64: with BOSCH_LONG and none of 8, 16, 1024 no other
+  # word has both. 512 alone with BOSCH_LONG is INSIGHT_GAS_OFFSET (514 / 2594), and 64 without BOSCH_CANFD (16) is no valid word, so a
+  # panda that does not know the relay sends nothing on it.
+  RADAR_RELAY = 576
   NIDEC_ALT = 4
   ODYSSEY_LONG = 4  # Bosch only: allows -60 GAS_COMMAND bridge (NIDEC_ALT is Nidec-only)
   RADARLESS = 8
@@ -165,6 +169,8 @@ class HondaFlags(IntFlag):
   EPS_DECLARED = 524288
   # The forward radar runs one of RADAR_RELAY_FW_VERSIONS below (set in _get_params from car_fw); what follows from it is off until chosen
   RADAR_RELAY_FW = 4194304
+  # Radar relay in use (radar_relay.py): openpilot longitudinal through the patched radar, which stays on
+  RADAR_RELAY = 2097152
   INSIGHT_GAS_OFFSET = 1048576  # Selected once, after identification and before the controller is built.
 
 

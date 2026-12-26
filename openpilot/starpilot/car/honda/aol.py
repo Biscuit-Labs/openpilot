@@ -1,5 +1,6 @@
 from opendbc.car.structs import car
 from opendbc.car.honda.meps.angle_profiles import angle_param_mask
+from opendbc.car.honda.radar_relay import relay_param_mask
 from opendbc.car.honda.stock_aol import qualified as qualified_stock, BOSCH_WORDS, NIDEC_WORDS, manual_aol, temporary_restriction, \
   ALT_RADAR_STOCK, CLASSIC_BOSCH
 from openpilot.starpilot.car.honda.stock_intent import HondaStockCardIntent
@@ -80,8 +81,8 @@ def native_profile_supported(model: int, param: int, *, cp=None) -> bool:
   # Bosch angle car was refused here, pandad never published aolSafetyWire, and Set raised commIssue). A Nidec angle-profile
   # car carries its profile in bits 15:13 too (12-01: the Fit, 4 | 4096 | 7 << 13 = 61444): masking only the angle bit
   # refused pandad's receipt, AOL went critical and selfdrived raised controlsMismatch (Biscuit-Labs#149).
-  return ((model == int(car.CarParams.SafetyModel.hondaBosch) and
-           (param & ~angle_param_mask(param)) in BOSCH_WORDS | {34, 35, 163}) or
+  bosch_word = param & ~(angle_param_mask(param) | relay_param_mask(param))
+  return ((model == int(car.CarParams.SafetyModel.hondaBosch) and bosch_word in BOSCH_WORDS | {34, 35, 163}) or
           (model == int(car.CarParams.SafetyModel.hondaNidec) and (param & ~angle_param_mask(param)) in NIDEC_WORDS))
 
 

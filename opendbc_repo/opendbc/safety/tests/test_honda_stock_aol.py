@@ -63,6 +63,30 @@ class TestHondaStockAol(unittest.TestCase):
           self.assertEqual(safety.safety_test_honda_configuration_bounds(count, bus), expected)
           self.assertFalse(safety.get_controls_allowed())
 
+  def test_radar_relay_keeps_lateral_after_a_brake(self):
+    # the patched radar's relay bits (512 | 64 with BOSCH_LONG) are stripped before the exact AOL words: same grants as without it
+    angle = 4096 | 256   # the Accord's angle bit and profile 8
+    for word in (2082, 2083, 2082 | angle, 2083 | angle):
+      for relay in (0, 576):
+        with self.subTest(word=word, relay=relay):
+          case = ("relay", 20, word | relay, 1, "honda_civic_hatchback_ex_2017_can_generated", False, "GEARBOX_AUTO", 4)
+          self.configure(case)
+          if not self.debug:
+            continue
+          self.stream()
+          if word & 4096:   # the angle profile's measured angle
+            for _ in range(6):
+              self.safety.safety_rx_hook(self.packet("STEERING_SENSORS", {"STEER_ANGLE": 0, "STEER_SENSOR_STATUS_1": 1,
+                                                                          "STEER_SENSOR_STATUS_2": 1, "STEER_SENSOR_STATUS_3": 1}))
+          for button in (3, 0):
+            self.assertTrue(self.safety.safety_rx_hook(self.packet("SCM_BUTTONS", {"CRUISE_BUTTONS": button, "CRUISE_SETTING": 0})))
+          self.assertTrue(self.safety.get_controls_allowed())
+          self.safety.aol_set_host_request(3)
+          self.assertEqual(self.safety.aol_get_permission_mask(), 3)
+          self.press_brake()
+          self.assertFalse(self.safety.get_controls_allowed())
+          self.assertEqual(self.safety.aol_get_permission_mask(), 1)
+
   def tearDown(self):
     # Later safety suites configure hooks before init_tests resets shared experience.
     libsafety_py.libsafety.set_alternative_experience(0)

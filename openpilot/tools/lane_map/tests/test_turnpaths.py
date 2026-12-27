@@ -72,6 +72,63 @@ def test_curbs_are_measured_from_the_path():
   assert np.nanmedian(t.edges[:t.core[0], 0]) == pytest.approx(-6.0, abs=0.15)
 
 
+LINE = 1.7            # m left of the path on the way out
+
+
+def oncoming_drive(line=True, y=IN + R + 3.6) -> Drive:
+  """A drive west, toward the turn's exit, in the lane left of it. It sees the line between the two on its left."""
+  x = np.arange(120.0, -60.0, -0.4)
+  n = len(x)
+  t = np.arange(n) / 20
+  lanes = np.full((n, 4, len(MV_X)), np.nan)
+  lanes[:, 1, :2] = -(y - (IN + R + LINE))
+  probs = np.zeros((n, 4))
+  probs[:, 1] = 0.9 if line else 0.1
+  d = {'mv_t': t, 'cs_t': t, 'cs_v': np.full(n, 8.0), 'mv_x': np.array(MV_X), 'mv_lanes': lanes, 'mv_lane_probs': probs,
+       'mv_lane_stds': np.full((n, 4), 0.1), 'mv_edges': np.full((n, 2, len(MV_X)), np.nan), 'mv_edge_stds': np.full((n, 2), 1.0)}
+  return Drive('o', 32617, np.c_[x, np.full(n, y)], np.full(n, math.pi), 120.0 - x, np.ones(n, bool), d)
+
+
+def test_the_oncoming_lane_is_known_on_the_way_out_only():
+  t, = turnpaths.build([right_turn(), right_turn(), oncoming_drive()])
+  assert np.isnan(t.oncoming[:(t.core[0] + t.core[1]) // 2]).all()
+  assert np.nanmedian(t.oncoming) == pytest.approx(-LINE, abs=0.1) and np.isfinite(t.oncoming[t.core[1] + 2:]).all()
+
+
+@pytest.mark.parametrize('other', [[], [oncoming_drive(line=False)]])
+def test_no_oncoming_lane_without_a_car_in_it_and_a_line(other):
+  t, = turnpaths.build([right_turn(), *other])
+  assert np.isnan(t.oncoming).all()
+  assert 'o' not in turnpaths.features([t], lambda e, n: (n / 1e6, e / 1e6))[0]
+
+
+def test_a_path_too_near_the_line_is_moved_to_its_own_side():
+  near = right_turn(-0.9)                                    # 0.8 m from the line: the body is over it
+  plain, = turnpaths.build([near])
+  t, = turnpaths.build([near, oncoming_drive()])
+  assert np.nanmax(t.oncoming[t.core[1] + 6:]) == pytest.approx(-turnpaths.KEEP_CLEAR, abs=0.1)
+  assert np.allclose(t.xy[:t.core[0]], plain.xy[:t.core[0]], atol=0.02)      # the way in is as driven
+  assert np.abs(np.diff(t.heading - plain.heading)).max() < 0.05
+
+
+def test_it_is_not_moved_into_the_right_curb():
+  near = right_turn(-0.9)
+  near.d['mv_edges'][:, 1, 0] = 1.3
+  t, = turnpaths.build([near, oncoming_drive()])
+  assert np.nanmin(t.edges[t.core[1] + 6:, 1]) > turnpaths.CURB_CLEAR - 0.1
+
+
+def test_the_car_reads_the_oncoming_line_as_its_left_limit():
+  t, = turnpaths.build([right_turn(), right_turn(), oncoming_drive()])
+  feature, = turnpaths.features([t], lambda e, n: (40.0 + n / 111320.0, -80.0 + e / (111320.0 * math.cos(math.radians(40.0)))))
+  feature = json.loads(json.dumps(feature))
+  back, = turns.parse([feature], 40.0, -80.0)
+  assert back.edges[-3, 0] == pytest.approx(-LINE, abs=0.1)
+  assert back.edges[5, 0] == pytest.approx(-6.0, abs=0.15)          # the curb, on the way in
+  before, = turns.parse([{k: v for k, v in feature.items() if k != 'o'}], 40.0, -80.0)      # a map from before
+  assert before.edges[5, 0] == back.edges[5, 0]
+
+
 def test_a_turn_goes_whole_into_one_tile_and_reads_back():
   path = turnpaths.build([right_turn(), right_turn(0.1)])
   feature, = turnpaths.features(path, lambda e, n: (n / 1e3 / 1.11, e / 1e3 / 1.11))       # big enough to cross tiles

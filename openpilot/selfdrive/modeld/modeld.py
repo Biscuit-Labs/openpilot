@@ -58,6 +58,7 @@ from openpilot.starpilot.lateral.blendful_feedback import feedback_message
 from openpilot.starpilot.lane_map.assist import MapAssist
 from openpilot.starpilot.lane_map.settings import LaneMapSettings, read as read_lane_map_settings
 from openpilot.starpilot.lane_map.turn_assist import TurnAssist
+from openpilot.starpilot.lane_map.line_guard import LineGuard
 from openpilot.starpilot.lateral.lane_change_status_wire import (
   Direction as StatusDirection, LaneChangeStatus, Phase as StatusPhase, encode_optional as encode_lane_status,
 )
@@ -630,6 +631,8 @@ def main(demo=False):
   lane_map_opts = LaneMapSettings()
   # ... and mapped turns can be steered by the paths driven through them before (starpilot/lane_map/turn_assist.py).
   turn_assist = TurnAssist()
+  # ... and left turns kept right of the line the camera sees on their left (starpilot/lane_map/line_guard.py), map or none.
+  line_guard = LineGuard()
   params_ticks = 0
 
   while True:
@@ -814,6 +817,11 @@ def main(demo=False):
                                              strength=lane_map_opts.turn_strength)
         else:
           turn_assist.reset()
+        if lane_map_opts.line_guard:
+          correction = line_guard.on_top_of(correction, model_output, sm, v=v_ego, previous=prev_action.desiredCurvature,
+                                            lane_changing=DH.lane_change_state != log.LaneChangeState.off)
+        else:
+          line_guard.reset()
         action = model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, blendful=correction)
       filter_action(action, prev_action, v_ego, steering_smoothing)
       previous_curvature = prev_action.desiredCurvature
@@ -905,7 +913,8 @@ def main(demo=False):
       blendful_send = feedback_message(blendful, model_valid=bool(modelv2_send.valid), model_mono_time=modelv2_send.logMonoTime,
                                        enabled=blendful_enabled,
                                        lane_map=lane_map_assist.state if blendful_enabled and lane_map_opts.control else None,
-                                       turn=turn_assist.state if lane_map_opts.turn_assist else None)
+                                       turn=turn_assist.state if lane_map_opts.turn_assist else None,
+                                       line_guard=line_guard.curvature if lane_map_opts.line_guard else None)
       receipt_owner.publish(pm, time.monotonic_ns())
       pm.send('modelV2', modelv2_send)
       pm.send('starpilotBlendfulState', blendful_send)

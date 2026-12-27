@@ -214,6 +214,13 @@ class TestBlendfulFeedbackEnabled(OpenpilotTestCase):
     assert feedback_message(bf, model_valid=True, model_mono_time=1, enabled=False).starpilotBlendfulState.enabled is False
     assert feedback_message(bf, model_valid=True, model_mono_time=1).starpilotBlendfulState.enabled is False
 
+  def test_feedback_message_says_what_the_line_guard_did(self):
+    from openpilot.starpilot.lateral.blendful_feedback import feedback_message
+    def reason(**kw):
+      return feedback_message(Blendful(), model_valid=True, model_mono_time=1, **kw).starpilotBlendfulState.turnAssistReason
+    assert reason() == ''
+    assert reason(line_guard=0.0123).strip() == 'line 0.0123'
+
 
 
 class _Model:

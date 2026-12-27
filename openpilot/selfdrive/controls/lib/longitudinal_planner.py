@@ -35,6 +35,7 @@ from openpilot.starpilot.navigation.slowdown import DEFAULT_SLOWDOWN_PERCENT
 from openpilot.starpilot.car.tesla.preap_adaptive import startup_owner as preap_adaptive_owner
 from openpilot.starpilot.car.tesla.follow_dial import planner_follow as planner_dial_follow
 from openpilot.starpilot.longitudinal.vehicle_policy import forecast_should_stop, planner_cost_owner, far_follow_owner
+from openpilot.starpilot.lane_map.turn_speed import TurnSpeed
 from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling, CurveCeiling, select_cruise_ceiling, select_curve_ceiling
 from openpilot.starpilot.longitudinal.profile_runtime import (AppliedProfile, ProfileSmoother, ProfileTuning, SelectedProfileTuning,
                                                              TRAFFIC_CRUISE_BRAKE_MAGNITUDE)
@@ -191,6 +192,7 @@ class LongitudinalPlanner:
     self.set_speed_assist_active = False  # SetSpeedAssist owns the e2e candidate this frame; Accel Boost is off
     self.curve_speed = CurveSpeed(dt)
     self.gentle_curve_slowdown = True
+    self.map_turn_speed = TurnSpeed()  # plannerd switches it on (LaneMapTurnSpeed)
     self.personality_accel_boost = PersonalityAccelBoost(dt)
     self.personality_boost_scale = 1.0
     self.encouragement = Encouragement()
@@ -448,6 +450,10 @@ class LongitudinalPlanner:
       v_cruise = curve.effective_mps
     navigation_target = (navigation_ceiling(sm, self.CP, sample_now_ns, v_cruise, slowdown_percent=self.navigation_slowdown_percent)
                          if profile_eligible else None)
+    # a mapped turn is slowed for like a navigation one, with its braking limit
+    map_turn = self.map_turn_speed.ceiling(sm, sample_now_ns, v_cruise) if profile_eligible else None
+    if map_turn is not None:
+      navigation_target = map_turn if navigation_target is None else min(navigation_target, map_turn)
     if navigation_target is not None:
       v_cruise = min(v_cruise, navigation_target)
     coast_plan = None

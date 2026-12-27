@@ -260,6 +260,13 @@ A road's axis cannot describe a turn from one road onto another, so `turnpaths.p
   again (`extract.py`) or drive the turn once.
 - On the 15 RDX drives: 165 turns, 128 of them with a driver-steered pass, 35 with more than one pass (0.9 of 7.9 MB). A pass
   is 0.47 m (p90 1.37) from the path of the others. With `71`-`75`: 218 turns, 179 with a driver-steered pass.
+- On the way out, a turn carries the line to the oncoming lane (`o`), where drives came the other way and a line was seen
+  between. The car takes it for a curb on its left, and a path over it is moved back by up to 0.5 m. Held out on 20 drives, 30 %
+  of the turn paths have one. On straights with a line, 99 % of oncoming drives are beyond it; on unlined streets 53 % of
+  right turns with the car steering and 38 % by hand end where others came the other way, so nothing is claimed there. In the closed loop below it
+  changed little: 2 of 85 turns kept over 0.1 m further from the line, none closer. The body went over it in 5 of 51 engaged
+  turns for the model alone and in 3 with Turn Assist, with or without this. Those 3: over 3 m/s² already, a poor place, and a
+  live match lost in the turn.
 - In sharp turns the model sees the left curb 5 % of the time and the right one 22 %, so the driven path is most of what
   is known about where the car fits.
 
@@ -313,6 +320,10 @@ The **Lane Map** page (Driving Controls on the device, its own section in Galaxy
   into the model's for Blendful.
 - **Map Turn Assist** (`LaneMapTurnAssist`, **Map Turn Strength** `LaneMapTurnStrength`, default 70%): turns are steered
   toward the path driven through them before (below). Does not need Blendful. The torque page's Turn Assist is another one.
+- **Slow for Mapped Turns** (`LaneMapTurnSpeed`): brakes for a mapped turn the blinker is on for (below). Needs openpilot
+  longitudinal.
+- **Left Turn Line Guard** (`LaneMapLineGuard`): after a left turn, keeps right of the line the camera sees (below). Uses no map,
+  so it alone does not start `lane_map_live`.
 
 Any of them starts `lane_map_live` onroad (`starpilot/lane_map/live.py`, matching in `localize.py`). It publishes
 `starpilotLaneMapState` at 20 Hz: the map's lines and edges ahead at the model's `X_IDXS`, `valid`, `confidence`, the
@@ -400,7 +411,35 @@ perfect place. Over the inside edge: 13 of 100 turns for the model alone, 6 at 7
 far left while claiming to be sure, which cuts right turns in: 30 of 100 (at 100 %), against 4 for one too far right.
 Driving straight past a mapped turn it acted on 58 of 11,700 frames, by at most 0.5 m/s² (1.0 on five frames that were the
 start of the turn after all).
-**None of this has been driven yet.** `starpilotBlendfulState.turnAssist*` logs what it did.
+What limited it in the 52 turns where the driver steered further in: 29 had no other pass in the map, 5 none by the driver;
+5 the place's uncertainty, 5 the distance from the path (mostly after the driver took over). The model's intent never did. Of
+engaged frames in turns with a driver-steered path, 8.5 % had lost the live match: 4.5 % uncertain by over 1.2 m, 3.1 % with the
+place wrong. Not fading it while the car is wide toward the line changed nothing: the request was at the 3 m/s² limit by then.
+
+**Place in the turn.** Once the car has turned 8 degrees into a mapped turn, how far it has turned says how far along it is
+(`Place.turn`, every 2 m). That moves the place and leaves its claimed uncertainty alone: counted as evidence it made more wrong
+places look sure. Second half of engaged turns, p90 error 1.90 -> 1.30 m (median unchanged, 0.46). A turn was live in 93.2 % of
+the engaged frames, 91.5 % before; by hand 79.8 %, 77.1 % before. Loss from uncertainty is as frequent as it was.
+
+**Slow for Mapped Turns** (`turn_speed.py`). Lowers the set speed to take the turn at 2.5 m/s², braking at 1 m/s², as for a
+navigation turn. Needs the blinker, and the turn seen before it begins; gas or brake ends it for that turn. Closed loop as above:
+
+| | model alone | Turn Assist | with the slowdown |
+|---|---|---|---|
+| engaged (74): widest outside, p90 | 2.95 | 1.86 | 1.54 |
+| the same, body over the oncoming line | 5 | 3 | 2 |
+| all (135): widest outside, p90 | 4.77 | 3.59 | 2.22 |
+| the same, body over the oncoming line | 14 | 12 | 11 |
+
+It slowed 23 % of the engaged turns by over 0.5 m/s, a median 1.2, and cost 0.2 s (p90). Having to see the turn first loses 12
+of 77 real slowdowns; without that there were 4 false ones, by up to 10 m/s, in junctions driven straight through, with it none.
+
+**Left Turn Line Guard** (`line_guard.py`). For turns with no map. Its gain is small: in all 12 left turns that ended over the
+line the car was over it before the camera saw it, so it only brings the car back sooner (9.2 -> 7.8 s over the line in all). It
+acted 17 times in 6.7 h, by at most 0.83 m/s². After right turns the car was over the line once in 35, so it leaves those alone.
+
+**None of this has been driven yet.** `starpilotBlendfulState.turnAssist*` logs what Turn Assist did; `turnAssistReason` starts
+with `line` and the curvature it added while the guard is on.
 
 New in `params_keys.h` and the cereal schema: `libparams_c.so` must be rebuilt for the settings to save on the device,
 and loggerd (services.h) for `starpilotLaneMapState` to be logged.

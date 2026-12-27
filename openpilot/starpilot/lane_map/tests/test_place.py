@@ -124,3 +124,26 @@ def test_a_wild_gps_makes_it_less_sure():
   sure = place.sigma
   place.x[BE] = 2.0 * BIAS_DOUBT
   assert place.sigma == pytest.approx(2.0 * sure)
+
+
+def test_a_turn_says_how_far_along_it_the_car_is_but_makes_it_no_surer():
+  p = Place()
+  p.x = np.zeros(7)
+  p.P = np.diag([1.0, 1.0, math.radians(1) ** 2, 0.1, 0.1, 1e-6, 1e-6])
+  p.track.append((0.0, 0.0, 0.0, -0.3))        # it has turned left by 0.3 rad
+  before = p.P.copy()
+  p.turn(1 / 10, math.radians(10))             # turned further than the path has where it is thought to be: it is further on
+  assert 0.2 < p.x[0] < 1.8 and abs(p.x[1]) < 0.1
+  assert np.array_equal(p.P, before)
+  at = p.x.copy()
+  p.turn(1 / 10, math.radians(10))             # nothing new until it has driven on
+  assert np.array_equal(p.x, at)
+
+
+@pytest.mark.parametrize('curvature', [-1 / 10, 1 / 100])
+def test_a_car_not_taking_the_turn_is_not_placed_by_it(curvature):
+  p = Place()
+  p.x, p.P = np.zeros(7), np.eye(7)
+  p.track.append((0.0, 0.0, 0.0, -0.3))
+  p.turn(curvature, 0.2)
+  assert not p.x.any()

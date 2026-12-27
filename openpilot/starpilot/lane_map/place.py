@@ -48,6 +48,11 @@ ACROSS_SIGMA = 0.4              # m, one reading, every READ_EVERY m
 HEADING_SIGMA = math.radians(3.0)
 READ_EVERY = 5.0                # m
 GATE = 3.5                      # sigmas past which a reading is not believed ...
+# the path of a turn
+TURN_HEADING = math.radians(12)  # how far a car in a turn is from facing the way the path does there
+TURN_EVERY = 2.0                # m
+TURN_CURV = 1.0 / 40            # 1/m, a gentler path says too little of where along it the car is
+TURN_BEGUN = math.radians(8)    # turned that way over the last 3 s: it is taking the turn
 REJECTS = 8                     # ... until this many in a row say so: then the place is wrong, not they
 JUMP = 1.0                      # m across: a reading this far off may be the wrong lane, so it takes ...
 JUMP_READS = 4                  # ... this many in a row, ...
@@ -73,6 +78,7 @@ class Place:
     self.lost = 0
     self.driven = 0.0
     self.read_at = -math.inf
+    self.turn_at = -math.inf
     self.rejects = 0
     self.jumps: list[float] = []
 
@@ -196,6 +202,24 @@ class Place:
       H = np.zeros((1, STATES))
       H[0, PSI] = 1.0
       self._update(H, np.array([wrap(bearing - self._then(fix_t - BEARING_LAG)[2])]), np.array([[BEARING_SIGMA ** 2]]), GATE)
+
+  def turn(self, curvature: float, heading_error: float):
+    """The car is in a mapped turn, facing heading_error left of its path where that has this curvature (1/m, left-positive).
+
+    How far it has turned is how far along the path it is: 1 m is 6 degrees at R = 10. It moves the place, but does not
+    make it any surer, for the same car says the same wrong thing at every reading. On 20 drives, in the second half of
+    turns, the place was 1.3 m off at p90 with this and 1.9 without; taken as evidence, more places were wrong yet sure."""
+    if (self.x is None or self.driven - self.turn_at < TURN_EVERY or abs(curvature) < TURN_CURV or
+        (self.x[PSI] - self.track[0][3]) * math.copysign(1.0, curvature) < TURN_BEGUN):
+      return
+    self.turn_at = self.driven
+    h = self.x[PSI] - heading_error
+    H = np.zeros((1, STATES))
+    H[0, PSI] = 1.0
+    H[0, E], H[0, N] = -curvature * math.cos(h), -curvature * math.sin(h)
+    before = self.P
+    self._update(H, np.array([-heading_error]), np.array([[TURN_HEADING ** 2]]), 3.0)
+    self.P = before
 
   def road(self, road, project, offset: float, heading_error: float | None):
     """The lines put the device `offset` right of the matched road's axis, turned heading_error left of it.

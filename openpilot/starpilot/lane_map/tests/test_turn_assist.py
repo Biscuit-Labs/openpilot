@@ -187,4 +187,6 @@ def test_modeld_steers_by_it_only_behind_its_toggle():
   def calls(nodes):
     return [n for b in nodes for n in ast.walk(b) if isinstance(n, ast.Attribute) and n.attr == 'on_top_of']
   gated = [n for n in ast.walk(tree) if isinstance(n, ast.If) and ast.unparse(n.test) == 'lane_map_opts.turn_assist']
-  assert len(calls([tree])) == 1 and sum(len(calls(n.body)) for n in gated) == 1
+  assert sum(len(calls(n.body)) for n in gated) == 1
+  guarded = [n for n in ast.walk(tree) if isinstance(n, ast.If) and ast.unparse(n.test) == 'lane_map_opts.line_guard']
+  assert not LaneMapSettings().line_guard and sum(len(calls(n.body)) for n in guarded) == 1 and len(calls([tree])) == 2

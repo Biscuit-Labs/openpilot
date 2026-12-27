@@ -239,6 +239,9 @@ def starpilot_main():
   downhill_available = CP.openpilotLongitudinalControl and not (CP.passive or CP.dashcamOnly or CP.notCar)
   longitudinal_planner = LongitudinalPlanner(CP, developer_tuning=read_tuning(params, CP),
                                              navigation_slowdown_percent=navigation_slowdown_percent)
+  from openpilot.starpilot.lane_map.settings import read as read_lane_map_settings
+  longitudinal_planner.map_turn_speed.enabled = read_lane_map_settings(params).turn_speed
+  map_turn_request_ns = -1_000_000_000
   downhill_request_ns = -1_000_000_000
   if downhill_available and 'REPLAY' in os.environ:
     longitudinal_planner.downhill_surplus_mps = read_surplus(params)
@@ -296,11 +299,11 @@ def starpilot_main():
   if force_stop_owner is not None and 'slcVisionObservation' not in optional_slc:
     optional_slc.append('slcVisionObservation')
   subscribed_services.extend(optional_slc)
-  subscribed_services.append('starpilotNavigation')
+  subscribed_services += ['starpilotNavigation', 'starpilotLaneMapState']
   # radarTracks: raw track lateral positions for the Bosch-A turn-off let-off confirm (bosch_a_turnoff.py). Optional:
   # missing or stale tracks only keep the base let-off, so they never gate planning.
   subscribed_services.append('radarTracks')
-  optional_conditional = ['starpilotNavigation', 'radarTracks'] + optional_slc
+  optional_conditional = ['starpilotNavigation', 'starpilotLaneMapState', 'radarTracks'] + optional_slc
   if downhill_available:
     subscribed_services.append('deviceMotion')
     optional_conditional.append('deviceMotion')
@@ -323,6 +326,9 @@ def starpilot_main():
         if downhill_available and not 0 <= settings_now_ns - downhill_request_ns < 1_000_000_000:
           downhill_request_ns = settings_now_ns
           longitudinal_planner.downhill_surplus_mps = read_surplus(params)
+        if not 0 <= settings_now_ns - map_turn_request_ns < 1_000_000_000:
+          map_turn_request_ns = settings_now_ns
+          longitudinal_planner.map_turn_speed.enabled = read_lane_map_settings(params).turn_speed
       sm.update()
       if sm.updated['modelV2']:
         # Only explicit replay uses the recorded model timeline. In a live host,

@@ -6,8 +6,10 @@
   LaneMapBlend          Blendful: the map's lane lines are mixed into the model's by LaneMapBlendStrength
   LaneMapTurnAssist     mapped turns are steered by the paths driven through them before, by LaneMapTurnStrength
                         (turn_assist.py)
+  LaneMapTurnSpeed      the planner slows for mapped turns the blinker is on for (turn_speed.py)
+  LaneMapLineGuard      left turns are kept right of the line on their left, by the camera alone (line_guard.py)
 
-Any of them runs lane_map_live while driving (it publishes starpilotLaneMapState). The two Blendful modes act only
+Any of them but the last runs lane_map_live while driving (it publishes starpilotLaneMapState). The two Blendful modes act only
 through Blendful, so they need it on (custom model, Lane Centering off); Turn Assist does not. All default off.
 
 The keys are new in params_keys.h: until libparams_c.so is rebuilt with them, reads here give the defaults rather
@@ -23,7 +25,9 @@ BLEND = 'LaneMapBlend'
 BLEND_STRENGTH = 'LaneMapBlendStrength'
 TURN_ASSIST = 'LaneMapTurnAssist'
 TURN_STRENGTH = 'LaneMapTurnStrength'
-BOOL_KEYS = (SHADOW, OVERLAY, FILL_GAPS, BLEND, TURN_ASSIST)
+TURN_SPEED = 'LaneMapTurnSpeed'
+LINE_GUARD = 'LaneMapLineGuard'
+BOOL_KEYS = (SHADOW, OVERLAY, FILL_GAPS, BLEND, TURN_ASSIST, TURN_SPEED, LINE_GUARD)
 KEYS = (*BOOL_KEYS, BLEND_STRENGTH, TURN_STRENGTH)
 
 BLEND_STRENGTH_DEFAULT = 0.3
@@ -41,6 +45,8 @@ class LaneMapSettings:
   blend_strength: float = BLEND_STRENGTH_DEFAULT
   turn_assist: bool = False
   turn_strength: float = TURN_STRENGTH_DEFAULT
+  turn_speed: bool = False
+  line_guard: bool = False
 
   @property
   def control(self) -> bool:
@@ -50,7 +56,7 @@ class LaneMapSettings:
   @property
   def live(self) -> bool:
     """Whether lane_map_live has to run."""
-    return self.shadow or self.overlay or self.control or self.turn_assist
+    return self.shadow or self.overlay or self.control or self.turn_assist or self.turn_speed
 
 
 def clamp_strength(value, default: float = BLEND_STRENGTH_DEFAULT, limits: tuple[float, float] = BLEND_STRENGTH_RANGE) -> float:
@@ -84,4 +90,5 @@ def read(params) -> LaneMapSettings:
   return LaneMapSettings(shadow=_bool(params, SHADOW), overlay=_bool(params, OVERLAY), fill_gaps=_bool(params, FILL_GAPS),
                          blend=_bool(params, BLEND), blend_strength=_strength(params, BLEND_STRENGTH, BLEND_STRENGTH_DEFAULT, BLEND_STRENGTH_RANGE),
                          turn_assist=_bool(params, TURN_ASSIST),
-                         turn_strength=_strength(params, TURN_STRENGTH, TURN_STRENGTH_DEFAULT, TURN_STRENGTH_RANGE))
+                         turn_strength=_strength(params, TURN_STRENGTH, TURN_STRENGTH_DEFAULT, TURN_STRENGTH_RANGE),
+                         turn_speed=_bool(params, TURN_SPEED), line_guard=_bool(params, LINE_GUARD))

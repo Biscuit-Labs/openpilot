@@ -12,15 +12,18 @@ from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.ui.feature_settings_state import FeatureRow
 
-SHADOW, OVERLAY, FILL, BLEND, STRENGTH, TURNS, TURN_STRENGTH = (
+SHADOW, OVERLAY, FILL, BLEND, STRENGTH, TURNS, TURN_STRENGTH, TURN_SPEED, LINE_GUARD = (
   lane_map_settings.SHADOW, lane_map_settings.OVERLAY, lane_map_settings.FILL_GAPS, lane_map_settings.BLEND,
-  lane_map_settings.BLEND_STRENGTH, lane_map_settings.TURN_ASSIST, lane_map_settings.TURN_STRENGTH)
+  lane_map_settings.BLEND_STRENGTH, lane_map_settings.TURN_ASSIST, lane_map_settings.TURN_STRENGTH,
+  lane_map_settings.TURN_SPEED, lane_map_settings.LINE_GUARD)
 BOOL_ROWS = {
   SHADOW: ("Shadow Mode", "Match each drive to the lane map and log how far the map's lines are from the model's. Never steers."),
   OVERLAY: ("Show Map Lanes", "Draw the lane map's lines and road edges on the driving view while the drive is matched to it."),
   FILL: ("Fill Gaps", "When the model cannot see a lane line well, Blendful uses the map's line in its place."),
   BLEND: ("Blend Into Path", "Mix the map's lane lines into the model's for Blendful, by Blend Strength."),
   TURNS: ("Map Turn Assist", "In turns you have driven before, steer toward the path you took, once the model itself starts the turn."),
+  TURN_SPEED: ("Slow for Mapped Turns", "With the blinker on, slow for a turn you have driven before to a speed it can be steered at."),
+  LINE_GUARD: ("Left Turn Line Guard", "After a left turn, keep right of the lane line the camera sees on the left. Needs no map."),
 }
 # label, reason, minimum, maximum, step, unit, default, the toggle it belongs to
 STRENGTH_ROWS = {
@@ -31,7 +34,7 @@ STRENGTH_ROWS = {
 }
 KEYS = frozenset((*BOOL_ROWS, *STRENGTH_ROWS))
 BLENDFUL_KEYS = frozenset((FILL, BLEND))
-ORDER = (SHADOW, OVERLAY, FILL, BLEND, STRENGTH, TURNS, TURN_STRENGTH)
+ORDER = (SHADOW, OVERLAY, FILL, BLEND, STRENGTH, TURNS, TURN_STRENGTH, TURN_SPEED, LINE_GUARD)
 MAX_BYTES = 16
 
 

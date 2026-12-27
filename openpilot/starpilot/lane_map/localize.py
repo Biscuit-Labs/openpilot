@@ -36,7 +36,7 @@ import numpy as np
 from openpilot.starpilot.lane_map.geometry import GPS_POS_LAG, enu_to_latlon, latlon_to_enu, side_step
 from openpilot.starpilot.lane_map.place import Place
 from openpilot.starpilot.lane_map.preview import GPS_LAG
-from openpilot.starpilot.lane_map.turns import TurnIndex, TurnPath, TurnState, parse as parse_turns
+from openpilot.starpilot.lane_map.turns import READ_SIGMA, TurnIndex, TurnPath, TurnState, parse as parse_turns
 
 X_IDXS = np.array([192.0 * (i / 32) ** 2 for i in range(33)])  # ModelConstants.X_IDXS
 VERSION = 1
@@ -559,6 +559,10 @@ class Localizer:
     res = self._on_road(t, dt, v, psi, dp, model, index)
     res.place_sigma = self.place.sigma
     if v >= TURN_MIN_SPEED:
+      for turn in index.turns.near(self.place, READ_SIGMA):
+        if turn.human > 0 and turn.start < 1.0 < turn.end:
+          self.place.turn(float(turn.curvature[0]), turn.heading_error)
+          break
       res.turns = index.turns.near(self.place)
     return res
 

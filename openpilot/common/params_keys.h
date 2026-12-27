@@ -110,6 +110,8 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LaneMapBlendStrength", {PERSISTENT, FLOAT, "0.3"}},  // share of the map in LaneMapBlend, 0.05-1
     {"LaneMapTurnAssist", {PERSISTENT, BOOL, "0"}},  // modeld: steer mapped turns by the paths driven through them before
     {"LaneMapTurnStrength", {PERSISTENT, FLOAT, "0.7"}},  // share of that path in LaneMapTurnAssist, 0.1-1
+    {"LaneMapTurnSpeed", {PERSISTENT, BOOL, "0"}},  // plannerd: slow for mapped turns the blinker is on for
+    {"LaneMapLineGuard", {PERSISTENT, BOOL, "0"}},  // modeld: keep left turns right of the line the camera sees on their left
     {"AggressiveCoolingActive", {CLEAR_ON_MANAGER_START, BOOL}},
     {"AggressiveCoolingEnabled", {PERSISTENT, BOOL, "0"}},
     {"UsageStatsState", {PERSISTENT | DONT_LOG, JSON}},

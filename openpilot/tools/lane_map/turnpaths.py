@@ -12,15 +12,19 @@ from one road onto another belongs to neither. So turns get their own layer:
      driver steered, or corrected, counts for HUMAN_WEIGHT; one the car drove on its own only for ENGAGED_WEIGHT, so that
      the map does not learn the car's own understeer.
   4. Curbs. The road edges every pass saw, as offsets from that path.
+  5. Oncoming lane. On the way out, the painted line between the path and where drives came the other way. Both are needed:
+     without a line people drive down the middle of the street (on 20 drives, half of the unlined exits), and there is no
+     lane to keep to. Where the path itself, a person's, goes over that line, it is moved back to its own side.
 
 The path is the rear axle's (geometry.LEVER behind the device): its direction is the car's heading and its curvature is
 yaw rate over speed, which is what steering is asked for. It is also the part of the car that cuts closest to an inside
 curb.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
+from scipy.spatial import cKDTree
 
 from openpilot.starpilot.lane_map.geometry import LEVER, StationPath, project, sample_weights
 
@@ -44,6 +48,17 @@ EDGE_REACH = 9.0            # m from the path
 EDGE_WINDOW = 2.0           # m either side of a station
 EDGE_MIN = 4                # samples
 EDGE_MAX_STD = 0.7          # m
+ONCOMING_COS = 0.97         # facing the other way within 14 degrees
+ONCOMING_REACH = 12.0       # m left of the path
+LINE_FROM_ONCOMING = (0.8, 3.0)  # m, the line dividing the directions from the middle of an oncoming car
+LINE_OVER = 0.0             # m a path may be over the line and it still be that one
+LINE_STEP = 0.3             # m it may move sideways per point; more, and it is another line
+LINE_MIN_RUN = 6            # points; of several lines the longest is kept
+LINE_MIN_PROB, LINE_MAX_STD, LINE_MAX_MAD = 0.5, 0.4, 0.3
+LINE_BRIDGE = 6             # points without it between two with it
+KEEP_CLEAR = 1.2            # m from the path to that line: half a car and 0.25 m ...
+KEEP_SHIFT, KEEP_SIGMA = 0.5, 3.0  # m ... for which the path is moved this much at most, smoothed over this
+CURB_CLEAR = 1.25           # m from the path to the right curb that has to be left
 SINGLE_SPREAD = 0.6         # m, the spread given to a path only one pass drove
 
 
@@ -74,6 +89,7 @@ class Turn:
   n: int               # passes behind it
   human: int           # of them, steered or corrected by the driver
   spread: float        # m, how far passes typically lie from the path
+  oncoming: np.ndarray | None = None  # (n,) m, the line to the oncoming lane from the path (negative: left); NaN unknown
 
 
 def wrap(a):
@@ -294,10 +310,101 @@ def _edges(turn: Turn, members: list[Pass], drives: list) -> np.ndarray:
   return out
 
 
+class Traffic:
+  """Every drive's frames, to look up who drove past a place and which lines they saw there."""
+
+  def __init__(self, drives: list):
+    self.drives = drives
+    frames = [np.flatnonzero(d.ok & np.all(np.isfinite(d.xy), axis=1) & np.isfinite(d.psi)) for d in drives]
+    self.frame = np.concatenate(frames)
+    self.drive = np.concatenate([np.full(len(f), i) for i, f in enumerate(frames)])
+    self.xy = np.concatenate([d.xy[f] for d, f in zip(drives, frames, strict=True)])
+    self.psi = np.concatenate([d.psi[f] for d, f in zip(drives, frames, strict=True)])
+    self.tree = cKDTree(self.xy)
+
+  def lines(self, near: np.ndarray) -> np.ndarray:
+    """(k, 2) m, the lane line points up to 10 m ahead of these frames."""
+    out = [np.zeros((0, 2))]
+    for i in np.unique(self.drive[near]):
+      d, f = self.drives[i].d, self.frame[near[self.drive[near] == i]]
+      if 'mv_lanes' not in d:
+        continue
+      x = np.asarray(d['mv_x'], dtype=float)
+      ahead = x <= 10.0
+      y = np.asarray(d['mv_lanes'][f], dtype=float)[:, :, ahead]
+      good = ((np.asarray(d['mv_lane_probs'][f]) > LINE_MIN_PROB) & (np.asarray(d['mv_lane_stds'][f]) < LINE_MAX_STD))[:, :, None] & np.isfinite(y)
+      xy, psi = self.drives[i].xy[f], self.drives[i].psi[f][:, None, None]
+      px = xy[:, 0][:, None, None] + x[ahead] * np.cos(psi) + y * np.sin(psi)
+      py = xy[:, 1][:, None, None] + x[ahead] * np.sin(psi) - y * np.cos(psi)
+      out.append(np.c_[px[good], py[good]])
+    return np.concatenate(out)
+
+
+def oncoming(turn: Turn, traffic: Traffic) -> np.ndarray:
+  """Per point on the way out, the offset of the line between the path and the nearest oncoming lane; NaN where no drive came
+  the other way or no line was seen between. Before the car is in line
+  with the road it turns onto it is NaN: a left turn has to cross both roads' oncoming lanes."""
+  n = len(turn.xy)
+  out = np.full(n, np.nan)
+  exit_ = np.flatnonzero((np.arange(n) > np.mean(turn.core)) & (np.cos(turn.heading - turn.heading[-1]) > ONCOMING_COS))
+  if not len(exit_):
+    return out
+  near = np.unique(np.concatenate([np.asarray(a, dtype=int) for a in traffic.tree.query_ball_point(turn.xy[exit_], ONCOMING_REACH + 3.0)]))
+  if not len(near):
+    return out
+  points = traffic.lines(near)
+  for i in exit_:
+    fwd = np.array([np.cos(turn.heading[i]), np.sin(turn.heading[i])])
+    right = np.array([fwd[1], -fwd[0]])
+    v = traffic.xy[near] - turn.xy[i]
+    lat = v @ right
+    here = (np.abs(v @ fwd) < EDGE_WINDOW) & (np.cos(traffic.psi[near] - turn.heading[i]) < -ONCOMING_COS) & (lat > -ONCOMING_REACH) & \
+           (lat < LINE_OVER - LINE_FROM_ONCOMING[0])
+    w = points - turn.xy[i]
+    lines = (w @ right)[np.abs(w @ fwd) < EDGE_WINDOW]
+    drives = traffic.drive[near]
+    for center in sorted((float(np.median(lat[here & (drives == k)])) for k in np.unique(drives[here])), reverse=True):
+      between = lines[(lines > center + LINE_FROM_ONCOMING[0]) & (lines < min(center + LINE_FROM_ONCOMING[1], LINE_OVER))]
+      if len(between) >= EDGE_MIN:
+        y = float(np.median(between))
+        if np.median(np.abs(between - y)) < LINE_MAX_MAD:
+          out[i] = y
+          break
+  known = np.flatnonzero(np.isfinite(out))
+  if not len(known):
+    return out
+  gap = np.diff(known)
+  runs = np.split(known, np.flatnonzero((gap > LINE_BRIDGE) | (np.abs(np.diff(out[known])) > LINE_STEP * gap)) + 1)
+  known = max(runs, key=len)
+  out[np.setdiff1d(np.arange(n), known)] = np.nan
+  if len(known) < LINE_MIN_RUN:
+    return np.full(n, np.nan)
+  for a, b in zip(known[:-1], known[1:], strict=True):
+    out[a:b + 1] = np.interp(np.arange(a, b + 1), [a, b], out[[a, b]])
+  return out
+
+
+def keep_right(turn: Turn) -> Turn:
+  """The turn with its path KEEP_CLEAR of the oncoming lane's line, as far as KEEP_SHIFT and the right curb allow."""
+  short = np.clip(np.nan_to_num(turn.oncoming + KEEP_CLEAR, nan=0.0), 0.0, KEEP_SHIFT)
+  short = np.minimum(short, np.maximum(np.nan_to_num(turn.edges[:, 1] - CURB_CLEAR, nan=KEEP_SHIFT), 0.0))
+  if not short.any():
+    return turn
+  shift = gaussian_filter1d(short, KEEP_SIGMA / STEP, mode='nearest')
+  xy = turn.xy + shift[:, None] * np.c_[np.sin(turn.heading), -np.cos(turn.heading)]
+  heading = turn.heading - np.arctan(np.gradient(shift, STEP))
+  return replace(turn, xy=xy, heading=heading, curv=np.gradient(heading, STEP), edges=turn.edges - shift[:, None],
+                 oncoming=turn.oncoming - shift)
+
+
 def build(drives: list) -> list[Turn]:
   """The turn paths of aligned merge.Drives (one UTM zone)."""
   passes = [p for i, drv in enumerate(drives) for p in find(drv, i)]
-  return [t for t in (fuse(g, drives) for g in places(passes)) if t is not None]
+  turns = [t for t in (fuse(g, drives) for g in places(passes)) if t is not None]
+  if not turns:
+    return []
+  traffic = Traffic(drives)
+  return [keep_right(replace(t, oncoming=oncoming(t, traffic))) for t in turns]
 
 
 def _r(a, nd):
@@ -308,13 +415,16 @@ def features(turns: list[Turn], to_latlon) -> list[dict]:
   """'turn' features, a point every STEP m along the rear axle's path:
     p  latitude, longitude                         h  heading, degrees clockwise from north
     c  curvature, 1/m, left-positive               e  [left, right] road edges from the path, right-positive, m
+    o  the line to the oncoming lane from the path, right-positive, m; only on the way out, and left out where none is known
   with n passes, nh of them the driver's, sd their spread (m), a the degrees turned (left-positive) and ap the first and
   last index of the turn itself."""
   out = []
   for t in turns:
     lat, lon = to_latlon(t.xy[:, 0], t.xy[:, 1])
+    known = t.oncoming is not None and np.isfinite(t.oncoming).any()
     out.append({'k': 'turn', 'i': 0, 'n': t.n, 'nh': t.human, 'sd': round(t.spread, 2), 'a': round(float(np.degrees(t.turned)), 1),
                 'ap': [t.core[0], t.core[1] - 1],
                 'p': np.round(np.c_[lat, lon], 7).tolist(),       # 1 cm
-                'h': _r((90.0 - np.degrees(t.heading)) % 360.0, 2), 'c': _r(t.curv, 5), 'e': [_r(e, 2) for e in t.edges]})
+                'h': _r((90.0 - np.degrees(t.heading)) % 360.0, 2), 'c': _r(t.curv, 5), 'e': [_r(e, 2) for e in t.edges],
+                **({'o': _r(t.oncoming, 2)} if known else {})})
   return out

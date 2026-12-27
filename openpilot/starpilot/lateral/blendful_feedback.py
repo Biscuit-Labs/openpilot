@@ -14,9 +14,10 @@ VERSION = 1
 
 
 def feedback_message(blendful, *, model_valid: bool, model_mono_time: int, enabled: bool = False, lane_map=None,
-                     turn=None):
+                     turn=None, line_guard: float | None = None):
   """lane_map: the frame's lane_map.assist.AssistState, or None while the Lane Map's Blendful options are off.
-  turn: its lane_map.turn_assist.TurnAssistState, or None while Turn Assist is off."""
+  turn: its lane_map.turn_assist.TurnAssistState, or None while Turn Assist is off.
+  line_guard: Line Guard's curvature, or None while it is off; it goes in front of turnAssistReason."""
   event = messaging.new_message(SERVICE, valid=model_valid)
   state = event.starpilotBlendfulState
   state.version = VERSION
@@ -41,6 +42,8 @@ def feedback_message(blendful, *, model_valid: bool, model_mono_time: int, enabl
     state.turnAssistIntent = float(turn.intent)
     state.turnAssistCurb = bool(turn.curb)
     state.turnAssistReason = str(turn.reason)[:40]
+  if line_guard is not None:
+    state.turnAssistReason = f'line {line_guard:.4f} {state.turnAssistReason}'[:40]
   return event
 
 

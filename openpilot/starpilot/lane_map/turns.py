@@ -21,6 +21,7 @@ STEP = 1.0                     # m between path points (turnpaths.STEP)
 NEAR = 2.2                     # m sideways
 HEADING = math.radians(30)
 SIGMA_MAX = 1.2                # m, the place must be known this well
+READ_SIGMA = 1.8               # m, and this well for the turn to say where along it the car is (place.Place.turn)
 AFTER = 5.0                    # m past its end a turn is still published, for steering to let go of it over
 
 
@@ -33,7 +34,8 @@ class TurnPath:
   xy: np.ndarray        # (n, 2) m, ENU, the rear axle
   heading: np.ndarray   # (n,) rad, ENU, unwrapped
   curv: np.ndarray      # (n,) 1/m, left-positive
-  edges: np.ndarray     # (n, 2) m from the path, right-positive, [left, right]; NaN unknown
+  edges: np.ndarray     # (n, 2) m from the path, right-positive, [left, right]; NaN unknown. Left is the oncoming lane's
+                        # line where the map has one nearer than the curb
   core: tuple[int, int]  # first and last point of the turn itself
   turned: float         # rad, left-positive
   passes: int
@@ -93,6 +95,10 @@ def parse(features: list[dict], ref_lat: float, ref_lon: float) -> list[TurnPath
       c = np.asarray(f['c'], dtype=np.float64)
       e = np.array([[np.nan if v is None else float(v) for v in pair] for pair in f['e']]).reshape(-1, 2)
       a, b = (int(v) for v in f['ap'])
+      if 'o' in f:      # the line to the oncoming lane, on the way out: kept clear of like a curb on the left
+        o = np.array([np.nan if v is None else float(v) for v in f['o']])
+        if len(o) == len(e):
+          e[:, 0] = np.fmax(e[:, 0], o)
       if n < 10 or len(h) != n or len(c) != n or len(e) != n or not 0 <= a < b < n or not np.isfinite(p).all() or \
          not np.isfinite(h).all() or not np.isfinite(c).all():
         continue
@@ -113,9 +119,9 @@ class TurnIndex:
       self.tid = np.concatenate([np.full(len(t.xy), i) for i, t in enumerate(paths)])
       self.kid = np.concatenate([np.arange(len(t.xy)) for t in paths])
 
-  def near(self, place: Place) -> list[TurnState]:
+  def near(self, place: Place, sigma_max: float = SIGMA_MAX) -> list[TurnState]:
     """The best left and the best right turn whose path the car is on."""
-    if not self.paths or not place.ready or place.sigma > SIGMA_MAX:
+    if not self.paths or not place.ready or place.sigma > sigma_max:
       return []
     device, psi = place.p, place.psi
     fwd = np.array([math.cos(psi), math.sin(psi)])

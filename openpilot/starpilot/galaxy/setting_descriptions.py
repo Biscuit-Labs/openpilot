@@ -209,6 +209,9 @@ DESCRIPTIONS = {
                                 'steer, and shows a steering fault about 2 seconds after each engage. Does nothing when the EPS firmware can be ' +
                                 'read. This setting will be removed once the firmware can be detected without comma power. Takes effect at the ' +
                                 'next car start.'),
+  'HondaEpsQuickUnwind': ('Honda Accord, angle mode, test feature: after an override below about 27 mph, the steering target returns toward ' +
+    'straight faster when the planned path has already straightened and the wheel is still turned far. ' +
+    'Off: the gentle hand-back everywhere.'),
   'HondaEpsOverrideFollow': ('Honda Accord, angle mode: below about 27 mph, once you have turned the wheel more than 10 degrees away from where ' +
                              'openpilot wants it, the steering target follows the wheel, so the EPS has nothing to pull against. ' +
                              'After you let go it eases back onto the planned path from where the wheel is. Smaller corrections ' +

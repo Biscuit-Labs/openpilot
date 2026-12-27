@@ -70,6 +70,7 @@
   "HondaCoastToSetSpeed",
   "HondaEpsAngleRateLimit",
   "HondaEpsOverrideFollow",
+  "HondaEpsQuickUnwind",
   "HondaLeadCoast",
   "HondaMepsAngleMode",
   "HondaMinSteerSpeed",

@@ -480,6 +480,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaAngleLookaheadMs", {PERSISTENT, INT, "0"}},  // Steering Prediction Time (nrdr 25f309ef): Honda angle mode, absolute lateral horizon 5-400 ms step 5 for a timed action head; 0 = previous timing; read at modeld start (offroad). Was NrdrClarityAngleLookaheadMs (migrated once, honda_eps_settings)
     {"DisableSeatbeltCheck", {PERSISTENT, BOOL, "0"}},  // Night Star: card clears seatbeltUnlatched
     {"HondaEpsOverrideFollow", {PERSISTENT, BOOL, "1"}},  // angle mode: the steering target follows the wheel while the driver presses, capped hand-back after the release
+    {"HondaEpsQuickUnwind", {PERSISTENT, BOOL, "0"}},  // angle mode: quicker unwind out of a sharp turn after an override
     {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},  // mph; angle mode sends no steering below this
     // B-CAN turn signals in the car controller (opendbc/car/honda/bcan_blinker.py)
     {"HondaBcanTurnSignals", {PERSISTENT, BOOL, "0"}},

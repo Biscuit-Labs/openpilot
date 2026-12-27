@@ -31,6 +31,14 @@ def _flag(params, key, fallback):
   return bool(value)
 
 
+def _quick_unwind(params) -> bool:
+  # a test feature must not be able to stop the steering controller: a params library built without the key reads as off
+  try:
+    return _flag(params, "HondaEpsQuickUnwind", False)
+  except Exception:
+    return False
+
+
 def read_settings(params, follow_car: bool = False) -> ModifiedEpsSettings:
   # follow_car: Follow Wheel During Override is read only for the car it was validated on (the Accord, controller_extensions.py);
   # every other angle-mode car runs with it off whatever is saved
@@ -40,6 +48,7 @@ def read_settings(params, follow_car: bool = False) -> ModifiedEpsSettings:
     angle_rate_limit_deg_s=min(_number(params, "HondaEpsAngleRateLimit", d.angle_rate_limit_deg_s, 0.0, ANGLE_RATE_LIMIT_MAX_DEG_S),
                                ANGLE_RATE_LIMIT_MAX_DEG_S),
     override_follow=bool(follow_car) and _flag(params, "HondaEpsOverrideFollow", True),
+    quick_unwind=bool(follow_car) and _quick_unwind(params),
   )
 
 

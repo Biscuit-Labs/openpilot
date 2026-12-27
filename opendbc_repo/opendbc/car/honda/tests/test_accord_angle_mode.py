@@ -340,6 +340,28 @@ def test_release_in_a_turn_passes_panda(v, held, plan, light):
   assert target == pytest.approx(min(plan, cam.RACK_TARGET_MAX_DEG), abs=1.5)
 
 
+@pytest.mark.parametrize("thrown", [10., 25., 60.])
+@pytest.mark.parametrize("v,held,plan", [(2.7, 340., 150.), (2.2, 460., 200.), (4.1, 249., 60.), (6.0, 150., -60.), (9.0, 60., 10.)])
+def test_wheel_thrown_outward_after_a_release_passes_panda(v, held, plan, thrown):
+  """The wheel springs back after the hand, the EPS's first push throws it outward again, then it goes to the target."""
+  held = min(held, 0.8 * vm_angle_limit(v, PROFILE))
+  car = Car(accord(), v=v, wheel=0.5 * held)
+  car.ci.CC.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, override_follow=True)})()
+  for i in range(700):
+    pressed = 150 <= i < 300
+    if pressed:
+      car.wheel = min(car.wheel + 3.5, held)
+    elif 300 <= i < 325:
+      car.wheel = max(car.wheel - 4.0, 0.6 * held)
+    elif 325 <= i < 340:
+      car.wheel = min(car.wheel + thrown / 15., 0.95 * vm_angle_limit(v, PROFILE))
+    elif i >= 340:
+      car.wheel += min(max(0.2 * (car.ci.CC.angle_sender.out_angle - car.wheel), -3.0), 3.0)
+    _, _, ok, target = car.step(True, plan, pressed=pressed, torque=3000. if pressed else 0.)
+    assert ok, (v, i, target, car.wheel)
+  assert target == pytest.approx(plan, abs=1.5)
+
+
 def test_waits_for_the_wheel_inside_the_limit():
   v = 20.
   lim = vm_angle_limit(v, PROFILE)

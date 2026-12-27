@@ -41,6 +41,8 @@ Limits (all inside the EPS's own, so its jump-reject fault and its clamps never 
     HANDBACK_JERK / HANDBACK_RATE_DEG_S on top of the plan's own rate (a wheel rolling toward the plan faster than that
     takes the trajectory with it). Smaller overrides, highway speed, and the setting
     off: nothing changes during a press, the target stays the plan and the EPS lets go of the wheel by itself
+  - Quicker Unwind (QUICK_UNWIND_PARAM, Accord only, default off): below FOLLOW_MAX_SPEED the hand-back toward centre closes
+    at up to UNWIND_RATE_DEG_S from a large angle; small angles keep the gentle cap
   - Rack end (Accord): the target stays within RACK_TARGET_MAX_DEG; from there on the EPS does not push toward the lock any more
   - Release (Accord): with the plan further into the turn the follow goes on after the press until the EPS has ended its own override
     (EpsOverride) and the target has met the wheel, so the hand-back starts where the wheel is when the EPS pushes again
@@ -93,6 +95,10 @@ HANDBACK_JERK = 3.0                   # m/s^3: lateral jerk of the trajectory cl
 HANDBACK_RATE_DEG_S = 80.0            # and never faster than this (parking speeds, where the jerk bound is loose)
 PLAN_RATE_ALPHA, PLAN_RATE_MAX = 0.2, 200.0   # the plan's own rate (deg/s): first-order filter per frame, clamp
 OVERRIDE_FOLLOW_PARAM = "HondaEpsOverrideFollow"   # BOOL, default "1" (params_keys.h)
+# Quicker Unwind (2026-12-22, two drives: the plan was straight again, the command still 150-250 deg into the turn)
+QUICK_UNWIND_PARAM = "HondaEpsQuickUnwind"   # BOOL, default "0" (params_keys.h)
+UNWIND_RATE_DEG_S = 150.0             # hand-back toward centre below FOLLOW_MAX_SPEED: up to this closing rate instead of the cap above
+UNWIND_ANGLE_BP = [30.0, 90.0]        # |trajectory| deg: the cap above up to 30, UNWIND_RATE_DEG_S from 90 (ordinary hand-backs stay gentle)
 # Rack end (2026-12-26, tester drive: the wheel stood at 371 deg while the target went on to 530, and the tracking monitor dropped steering
 # for 1 s). The EPS clamps its own target at 370 deg (rack-linear, 328 at the wheel; the wheel turns to about 408) and eases its push off
 # between 345 and 385, so a target further out moves nothing, it only has to come back.
@@ -105,6 +111,9 @@ EPS_YIELD_ON_S, EPS_YIELD_OFF_S = 0.05, 0.2
 # again. The hand-back waits until they have met: meanwhile the target still goes to the wheel, not away with the plan.
 RELEASE_MEET_DEG = 15.0
 RELEASE_MEET_S = 0.6                  # at most this long after the EPS is back
+# The EPS's first push after a release can throw the wheel outward again while the plan already points back. The target does not
+# follow it out: that would add to the push. Only a wheel further out than this pulls the target along (a hard shove by the driver).
+RELEASE_HOLD_LAG_DEG = 20.0
 RAW_MAX = 32767
 
 
@@ -287,8 +296,8 @@ class AngleModeSender:
   def update(self, lat_active: bool, desired_deg: float, measured_deg: float, v_ego: float,
              angle_ready: bool, measured_rate_deg_s: float = 0.0, engage_s: float = ENGAGE_S,
              rate_limit_deg_s: float = 0.0, effort_fade: bool = True, driver_pressed: bool = False,
-             override_follow: bool = False, driver_torque: float | None = None, eps_release: bool = False,
-             rack_end: bool = False) -> tuple[int, bool]:
+             override_follow: bool = False, quick_unwind: bool = False, driver_torque: float | None = None,
+             eps_release: bool = False, rack_end: bool = False) -> tuple[int, bool]:
     hand_torque = self._hand_torque(driver_torque, measured_rate_deg_s) if eps_release and driver_torque is not None else driver_torque
     driver_holds = self._driver_holds(bool(driver_pressed), hand_torque, driver_torque)
     eps_yields = self.eps_override.update(driver_torque) if driver_torque is not None else False
@@ -357,7 +366,11 @@ class AngleModeSender:
       # hand-back after a press: the trajectory closes on the plan with lateral jerk <= HANDBACK_JERK (std_lim is the
       # 3.6 m/s^2 angle, so that share of it per second) and at most HANDBACK_RATE_DEG_S, on top of the plan's own rate
       # (a plan unwinding out of a turn is followed, not lagged)
-      rate_cap = min(rate_cap, min(HANDBACK_RATE_DEG_S, HANDBACK_JERK / MAX_LATERAL_ACCEL * std_lim) + abs(self.target_rate))
+      closing = min(HANDBACK_RATE_DEG_S, HANDBACK_JERK / MAX_LATERAL_ACCEL * std_lim)
+      if quick_unwind and v_ego < FOLLOW_MAX_SPEED and (target - self.apply_angle) * self.apply_angle < 0.0:
+        # toward centre only, eased back to the gentle cap on the way in: the release fade still starts it, the plan still ends it
+        closing = float(np.interp(abs(self.apply_angle), UNWIND_ANGLE_BP, [closing, max(closing, UNWIND_RATE_DEG_S)]))
+      rate_cap = min(rate_cap, closing + abs(self.target_rate))
     rate_max = fade * rate_cap
     accel_max = fade * float(np.interp(v_ego, _VT, TARGET_ACCEL_DEG_S2))
     err = target - self.apply_angle
@@ -388,6 +401,9 @@ class AngleModeSender:
       x = min(1.0, (self.active_frames + 1) * DT_CTRL / engage_s)
       w = x * x * (3.0 - 2.0 * x)
       out = float(measured_deg) + w * (self.apply_angle - float(measured_deg))
+      side = float(np.sign(self.out_angle))
+      if eps_release and self.handback and self.sent_active and not eps_yields and side * (target - self.out_angle) < 0.0:
+        out = side * min(side * out, max(side * self.out_angle, side * float(measured_deg) - RELEASE_HOLD_LAG_DEG))   # see RELEASE_HOLD_LAG_DEG
     if not self.sent_active:
       self.out_angle = float(measured_deg)   # panda: the first target within one step of the measured angle
     if eps_release and eps_yields and self.handback:

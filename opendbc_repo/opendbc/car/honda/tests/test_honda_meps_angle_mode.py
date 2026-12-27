@@ -906,6 +906,39 @@ def test_only_v3_and_torque_frames_are_packed():
   assert not {"eps_mode", "angle_payload", "arm_bits"} & set(args)
   for name in ("AuthorityRamp", "stock_arm_bits", "STOCK_ARM_IMAGES", "ANGLE_PAYLOAD", "HOLD_LIMITS_FADE_S"):
     assert not hasattr(cam, name), name
+
+
+def _after_override(v, wheel, plan, quick, seconds, follow=True):
+  """The driver held the wheel at `wheel` and lets go; the plan is `plan`; the wheel follows the command. Returns the sender and commands."""
+  s = cam.AngleModeSender(PROFILE)
+  s.update(True, plan, plan, v, True, override_follow=follow, quick_unwind=quick)
+  for k in range(300):
+    s.update(True, plan, plan + (wheel - plan) * min(1.0, k / 200), v, True, 0.0, cam.ENGAGE_FADE_S, driver_pressed=True,
+             override_follow=follow, quick_unwind=quick)
+  out = []
+  for _ in range(round(seconds / cam.DT_CTRL)):
+    s.update(True, plan, s.out_angle, v, True, 0.0, cam.ENGAGE_FADE_S, override_follow=follow, quick_unwind=quick)
+    out.append(s.out_angle)
+  return s, out
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_quicker_unwind_returns_faster_from_a_sharp_turn_and_stops_at_the_plan(sign):
+  _, slow = _after_override(2.0, sign * 290.0, 0.0, False, 4.0)
+  _, fast = _after_override(2.0, sign * 290.0, 0.0, True, 6.0)
+  assert abs(fast[150]) < abs(slow[150]) - 60.0
+  assert min(sign * a for a in fast) > -1.0                                       # never past the plan
+  steps = [abs(b - a) for a, b in zip(fast, fast[1:], strict=False)]
+  assert max(steps) <= cam.UNWIND_RATE_DEG_S * cam.DT_CTRL + 0.05                      # never above the sender's own rate limit
+  assert abs(fast[20] - fast[0]) < 6.0                                            # and still starts gently after the release
+
+
+@pytest.mark.parametrize("v,wheel,plan", [(5.0, 30.0, 0.0), (3.0, 40.0, 120.0), (3.0, -60.0, -200.0), (cam.FOLLOW_MAX_SPEED, 80.0, 0.0), (20.0, 20.0, 0.0)])
+def test_quicker_unwind_leaves_other_hand_backs_alone(v, wheel, plan):
+  # small angles, a plan further into the turn, and FOLLOW_MAX_SPEED up: the same frames as with the setting off
+  assert _after_override(v, wheel, plan, True, 3.0)[1] == _after_override(v, wheel, plan, False, 3.0)[1]
+
+
 def test_release_and_rack_end_are_for_the_accord_only(angle_file, monkeypatch):
   seen = []
   update = cam.AngleModeSender.update
@@ -986,6 +1019,49 @@ def test_release_waits_until_the_target_has_met_the_wheel_but_not_forever(monkey
   assert off + 5 < go(lambda k: max(100.0, 200.0 - 5.0 * k)) < off + most
   monkeypatch.setattr(cam, "RELEASE_MEET_S", 0.2)
   assert go(lambda k: 200.0 - 4.5 * k) == pytest.approx(off + 20, abs=1)
+
+
+def _thrown_back(sign, plan, thrown):
+  """A hand holds 300 deg and lets go; the wheel springs to 280 while the plan is still further out, then the plan comes back to plan
+  and the EPS's first push throws the wheel outward again by thrown deg in 0.15 s.
+  Returns the sent angles and the wheel angles from the moment the EPS pushes again."""
+  s = cam.AngleModeSender(PROFILE)
+  s.update(False, 0.0, 0.0, 3.0, True)
+  off, out, wheels = round(cam.EPS_YIELD_OFF_S / cam.DT_CTRL), [], []
+  for k in range(150 + off + 60):
+    n = k - 150 - off
+    wheel = min(300.0, 2.0 * k) if k < 150 else 300.0 - 20.0 * min(1.0, (k - 150) / off) + thrown * float(np.clip(n / 15.0, 0.0, 1.0))
+    s.update(True, sign * (320.0 if n < 0 else plan), sign * wheel, 3.0, True, 0.0, cam.ENGAGE_FADE_S, driver_pressed=k < 150,
+             override_follow=True, driver_torque=3000.0 if k < 150 else 0.0, eps_release=True)
+    if n >= 0:
+      out.append(sign * s.out_angle)
+      wheels.append(wheel)
+  return np.array(out), np.array(wheels)
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_target_does_not_follow_a_wheel_thrown_outward(sign, monkeypatch):
+  # 12-27 drive: the EPS's first push threw the wheel outward by 20 deg, and the target went out with it
+  after, wheel = _thrown_back(sign, 100.0, 15.0)
+  monkeypatch.setattr(cam, "RELEASE_HOLD_LAG_DEG", 0.0)
+  before, _ = _thrown_back(sign, 100.0, 15.0)
+  assert wheel.max() == 295.0 and np.diff(before).max() > 0.2 and before.max() > before[0] + 3.0
+  assert np.diff(after).max() < 1e-6 and after[-1] < after[0] - 20.0   # never outward, and it goes on to the plan
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_a_wheel_far_out_takes_the_target_along(sign):
+  # a hard shove: a target that stays far behind the wheel makes the EPS push hard, and that reads as a hand
+  s = cam.AngleModeSender(PROFILE)
+  s.update(False, 0.0, 0.0, 3.0, True)
+  s.update(True, 0.0, 0.0, 3.0, True, override_follow=True, driver_torque=0.0, eps_release=True)
+  s.handback, s.active_frames, s.out_angle, s.apply_angle = True, 0, sign * 100.0, sign * 200.0
+  sent = []
+  for _ in range(60):
+    s.active_frames = 0                                    # the fade has only begun: the target belongs at the wheel
+    s.update(True, 0.0, sign * 200.0, 3.0, True, 0.0, cam.ENGAGE_FADE_S, override_follow=True, driver_torque=0.0, eps_release=True)
+    sent.append(sign * s.out_angle)
+  assert max(sent) == pytest.approx(200.0 - cam.RELEASE_HOLD_LAG_DEG, abs=1.0)
 
 
 @pytest.mark.parametrize("hand", [0.0, 1500.0])

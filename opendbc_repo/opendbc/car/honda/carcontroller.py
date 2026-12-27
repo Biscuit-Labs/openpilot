@@ -400,7 +400,7 @@ class CarController(CarControllerBase):
         lkas_active, actuators.steeringAngleDeg, CS.out.steeringAngleDeg, CS.out.vEgo, angle_ready,
         CS.out.steeringRateDeg, ENGAGE_FADE_S, rate_limit_deg_s=settings.angle_rate_limit_deg_s,
         driver_pressed=bool(CS.out.steeringPressed), override_follow=settings.override_follow,
-        driver_torque=CS.out.steeringTorque)
+        quick_unwind=settings.quick_unwind, driver_torque=CS.out.steeringTorque)
       v3_byte2 = meps_protocol.V3_DRIVE if sent else meps_protocol.V3_STANDBY
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent

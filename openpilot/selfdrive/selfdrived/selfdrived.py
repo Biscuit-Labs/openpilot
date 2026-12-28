@@ -1704,7 +1704,7 @@ class SelfdriveD:
         not decision.desired_lateral or not decision.lateral_active or
         decision.desired_longitudinal or decision.longitudinal_active or
         self.enabled or self.active or getattr(self, 'aol_step_started_enabled', True) or
-        not intent.allowedLatch or not intent.lateralArmed or intent.pauseLateral or
+        intent is None or not intent.allowedLatch or not intent.lateralArmed or intent.pauseLateral or
         self.events.contains(ET.SOFT_DISABLE) or self.events.contains(ET.IMMEDIATE_DISABLE)):
       return False
     from openpilot.starpilot.aol.transport_pause import stock_lateral_user_event

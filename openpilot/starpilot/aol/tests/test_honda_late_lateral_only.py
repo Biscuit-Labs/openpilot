@@ -213,6 +213,8 @@ class TestHondaLateLateralOnly(lifecycle.TestHondaCurrentCaller):
       self.assertTrue(sd.late_lateral_only_users(sd.CS_prev, proof, now))
       on = NS(canValid=True, canTimeout=False, steerFaultTemporary=False, steerFaultPermanent=False, cruiseState=NS(enabled=True))
       self.assertFalse(sd.late_lateral_only_users(on, proof, now))
+      sd.aol_last_intent = None
+      self.assertFalse(sd.late_lateral_only_users(sd.CS_prev, proof, now))
     self.late(check, stock=True, held_pedal='brake')
 
 

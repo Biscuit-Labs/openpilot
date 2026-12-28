@@ -1,13 +1,13 @@
-"""Keeping a left turn from ending over the line on its left, from what the camera sees. Needs no map.
+"""Keeping a turn from ending over the line on its left, from what the camera sees. Needs no map.
 
 In 11 of 29 left turns the car made with its left line in clear view on the way out, the body went over that line, by 0.1 to
-0.6 m and for up to a second; the model's own plan went over it too. In 35 right turns it did so once, by 0.1 m. So it acts after
-left turns only, and only to the right.
+0.6 m and for up to a second; the model's own plan went over it too. After right turns it is rarer, once in 35 by 0.1 m, then on
+route 88 by 0.2 m for 0.8 s: the turn ran wide toward the oncoming lane. It acts after both, and only to the right.
 
 It shortens this rather than prevents it: in every one of those turns the car was over the line when the camera first saw it.
 Simulated, the time over it went from 9.2 to 7.8 s in all, and at twice the strength to 7.2.
 
-  When     within AFTER metres of having turned left by TURNED, the left line sure and running along the car's way (a line
+  When     within AFTER metres of having turned by TURNED either way, the left line sure and running along the car's way (a line
            still being crossed is not one to keep to), in view for HOLD frames.
   Law      the plan is to pass the line with half a car and CLEAR between them. What it lacks, up to MAX_SHIFT and to the room
            on the right (road edge or lane line, if seen), over a distance L: k = 2 * lack / L^2.
@@ -51,7 +51,7 @@ class LineGuard:
     self.curvature = 0.0            # 1/m, right-positive, never negative
     self.lack = 0.0                 # m
     self.track: deque[tuple[float, float]] = deque()   # (m driven, rad turned left) per frame, over WINDOW
-    self.left_for = math.inf        # m since it had turned left by TURNED
+    self.since_turn = math.inf      # m since it had turned by TURNED
     self.seen = 0
 
   def _turning(self, v: float, turned: float):
@@ -59,7 +59,7 @@ class LineGuard:
     self.track.append((v * DT, turned))
     while self.track and sum(d for d, _ in self.track) > WINDOW:
       self.track.popleft()
-    self.left_for = 0.0 if sum(a for _, a in self.track) > TURNED else self.left_for + v * DT
+    self.since_turn = 0.0 if abs(sum(a for _, a in self.track)) > TURNED else self.since_turn + v * DT
 
   @staticmethod
   def _lack(plan: tuple[np.ndarray, np.ndarray], lines: np.ndarray, probs: np.ndarray, stds: np.ndarray, edges: np.ndarray,
@@ -89,7 +89,7 @@ class LineGuard:
       return 0.0
     self._turning(v, turned)
     lack = None
-    if self.left_for < AFTER and MIN_SPEED <= v < MAX_SPEED and not driver:
+    if self.since_turn < AFTER and MIN_SPEED <= v < MAX_SPEED and not driver:
       lack = self._lack(plan, lines, probs, stds, edges, edge_stds, x)
     self.seen = self.seen + 1 if lack is not None else 0
     self.lack = lack if lack is not None and self.seen >= HOLD else 0.0

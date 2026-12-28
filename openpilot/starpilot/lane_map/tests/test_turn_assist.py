@@ -83,6 +83,15 @@ def test_limits(v):
     was = out
 
 
+@pytest.mark.parametrize('way', [1, -1])
+def test_an_early_turn_in_is_not_straightened(way):
+  # the path still runs straight for 3 m, then turns; the car is 0.3 m inside of it and turning in already
+  ahead = lambda **kw: turn(way, start=3.0, offset=way * 0.3, **kw)
+  assert run(way * 0.03, [ahead()], planned=way * K, n=5)[0] == 0.0
+  # with the inside curb close it is
+  assert way * run(way * 0.03, [ahead(**{'right' if way > 0 else 'left': way * 1.3})], planned=way * K, n=5)[0] < 0.0
+
+
 def test_steering_out_never_turns_the_other_way():
   model = 0.05
   out, _ = run(model, [turn(offset=1.0, heading=0.2)])

@@ -184,7 +184,7 @@ DESCRIPTIONS = {
                           'scaled by how well the turn is known. Default 70%.'),
   'LaneMapTurnSpeed': ('With the blinker on toward a turn you have driven before, slows to a speed the turn can be steered at. ' +
                        'It never speeds up, and the gas or brake pedal ends it for that turn. Requires StarPilot longitudinal control.'),
-  'LaneMapLineGuard': ('After a left turn, steers slightly right when the car is about to end over the lane line on its left. ' +
+  'LaneMapLineGuard': ('After a left or right turn, steers slightly right when the car is about to end over the lane line on its left. ' +
                        'Uses only what the camera sees, so it does nothing where there is no clear line, and a hand on the wheel ends it. Needs no map.'),
   'UseVOACC': ('Use vision-only adaptive cruise control instead of radar-assisted lead detection. ' +
                'Requires StarPilot longitudinal control. Applies next drive; radar faults and safety checks remain active.'),

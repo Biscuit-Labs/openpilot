@@ -243,7 +243,10 @@ def test_target_rate_and_acceleration_limits(v):
   for k in range(600):                                                   # exact (unrounded) trajectory
     ex.update(True, 60.0 * np.sign(np.sin(k / 40.0)), 0.0, v, True)
     w.append((ex.apply_angle - prev_a) / 0.01); acc.append((w[-1] - prev_w) / 0.01); prev_a, prev_w = ex.apply_angle, w[-1]
-  assert max(map(abs, w)) <= float(np.interp(v, cam._VT, cam.TARGET_RATE_DEG_S)) + 1e-6
+  # away from straight TARGET_RATE, back toward it UNWIND_RATE
+  a = np.cumsum(w) * 0.01; w = np.array(w); out = np.abs(a) > np.abs(np.r_[0.0, a[:-1]])
+  assert np.abs(w[out]).max() <= float(np.interp(v, cam._VT, cam.TARGET_RATE_DEG_S)) + 1e-6
+  assert np.abs(w).max() <= float(np.interp(v, cam._VU, cam.UNWIND_RATE_DEG_S)) + 1e-6
   assert max(map(abs, acc)) <= float(np.interp(v, cam._VT, cam.TARGET_ACCEL_DEG_S2)) + 1e-6
 
 
@@ -264,6 +267,25 @@ def test_engage_carries_the_wheel_rate():
     ex.update(True, 100.0, 10.0, 8.0, True)
     a_floor = cam.ENGAGE_FLOOR * float(np.interp(8.0, cam._VT, cam.TARGET_ACCEL_DEG_S2))
     assert abs(ex.apply_rate - w0) <= a_floor * 0.01 + 1e-6               # continues from the wheel's rate, no jolt
+
+
+@pytest.mark.parametrize("wheel,rate,plan", [(13.0, -415.0, 15.0), (13.0, -415.0, 5.0), (47.0, -415.0, -8.0), (-28.0, 315.0, -29.0)])
+def test_resume_never_runs_past_the_plan(wheel, rate, plan):
+  # the driver spun the wheel straight at the end of a turn and let go (RDX route 88, 637 s: sent 43 deg right for a plan of
+  # 5 deg left): the trajectory never moves away from the plan and never crosses it
+  v = 9.0; s = cam.AngleModeSender(PROFILE); s.update(False, 0.0, wheel, v, True, rate)
+  side = np.sign(wheel - plan); gap = abs(wheel - plan)
+  for _ in range(400):
+    s.update(True, plan, wheel, v, True, rate, cam.ENGAGE_FADE_S)
+    assert side * (s.apply_angle - plan) >= -0.05 and abs(s.apply_angle - plan) <= gap + 1e-6
+    gap = abs(s.apply_angle - plan)
+  assert s.apply_angle == pytest.approx(plan, abs=0.05)
+
+
+def test_unwind_rate_stays_inside_the_eps_slew():
+  for v in np.arange(0.0, 15.1, 0.5):                                    # from 15 m/s up it is TARGET_RATE
+    assert np.interp(v, cam._VU, cam.UNWIND_RATE_DEG_S) <= 0.9 * np.interp(v, cam._V, cam.EPS_SLEW_DEG_S) + 1e-6
+    assert np.interp(v, cam._VU, cam.UNWIND_RATE_DEG_S) >= np.interp(v, cam._VT, cam.TARGET_RATE_DEG_S) - 1e-6
 
 
 def test_no_overshoot_on_a_step():

@@ -24,12 +24,12 @@ Units: bytes 0-1 = the EPS's rack-linear angle (0x6A2), 0.1 deg/bit, raw = -10 *
 Limits (all inside the EPS's own, so its jump-reject fault and its clamps never act in normal driving):
   - per-frame step <= 0.6 x the EPS jump threshold (4 deg/10 ms below 5 m/s, 1 deg/10 ms from 15 m/s; the EPS
     allows 0.8 x at the worst frame spacing) and <= 0.9 x the EPS reference slew (5 m/s^3 lateral jerk, 170 deg/s cap)
-  - the target moves as a rate- and acceleration-limited trajectory: rate <= TARGET_RATE(v), acceleration <=
+  - the target moves as a rate- and acceleration-limited trajectory: rate <= TARGET_RATE(v) (UNWIND_RATE(v) toward straight), acceleration <=
     TARGET_ACCEL(v) (~1.5 x the wheel acceleration openpilot produced hands-off in torque mode, p99), braking ahead of
     the target so it never overshoots
   - the Steering Angle Rate Limit setting (HondaEpsAngleRateLimit, deg/s, 0 = off; CarController passes it) lowers the
     rate cap further
-  - engage: the trajectory starts at the measured angle and wheel rate, its limits ramp
+  - engage: the trajectory starts at the measured angle and wheel rate (no more of it than it can stop at the plan), its limits ramp
     from ENGAGE_FLOOR to full and the effort fade eases the loop in over ENGAGE_FADE_S (no override setting shapes it)
   - |desired| <= panda's 3.6 m/s^2 angle; the sent angle never moves more than panda's 3.6 m/s^3 jerk step per frame
   - override, setting "Follow Wheel During Override" on (OVERRIDE_FOLLOW_PARAM; openpilot reads it for the Accord only, default
@@ -63,6 +63,10 @@ ANGLE_STEP_DEG = [min(0.6 * j, 0.9 * s * DT_CTRL) for j, s in zip(EPS_JUMP_DEG, 
 # target trajectory (v2): rate and acceleration limits by speed, engage fade
 _VT = [0., 5., 10., 15., 20., 30.]
 TARGET_RATE_DEG_S = [150., 150., 100., 60., 40., 25.]
+# coming back toward straight (the exit of a turn), up to 0.9 x the EPS slew: at TARGET_RATE the wheel was still 50-100 deg in
+# when the plan was straight (RDX routes 81, 82, 88)
+_VU = [0., 8., 10., 12., 15., 20., 30.]
+UNWIND_RATE_DEG_S = [150., 150., 125., 90., 60., 40., 25.]
 TARGET_ACCEL_DEG_S2 = [450., 600., 450., 300., 225., 180.]    # 1.5 x torque-mode hands-off p99 (11-15 route)
 ENGAGE_S, ENGAGE_FLOOR = 1.5, 0.15    # limits ramp 15% -> 100% after the request rises; ENGAGE_S = default engage time
 ENGAGE_FADE_S = 1.25                  # the engage fade CarController uses (the EPS owns the override law: no override setting shapes it)
@@ -252,7 +256,8 @@ class AngleModeSender:
     target = float(np.clip(float(desired_deg), -lim, lim))
     self._plan_rate(target)
     fade = 1.0 if engage_s <= 0.0 else min(1.0, ENGAGE_FLOOR + (1.0 - ENGAGE_FLOOR) * self.active_frames * DT_CTRL / engage_s)
-    rate_cap = min(float(np.interp(v_ego, _VT, TARGET_RATE_DEG_S)), step / DT_CTRL)
+    unwinding = abs(target) < abs(self.apply_angle)
+    rate_cap = min(float(np.interp(v_ego, _VU, UNWIND_RATE_DEG_S) if unwinding else np.interp(v_ego, _VT, TARGET_RATE_DEG_S)), step / DT_CTRL)
     if rate_limit_deg_s > 0.0:                # Steering Angle Rate Limit (Night Star / Galaxy), 0 = off
       rate_cap = min(rate_cap, rate_limit_deg_s)
     if self.handback:
@@ -268,9 +273,18 @@ class AngleModeSender:
     ad = accel_max * DT_CTRL
     brake = ad * (((0.25 + 2.0 * abs(err) / (ad * DT_CTRL)) ** 0.5) - 0.5) if ad > 0 else 0.0
     rate_des = float(np.sign(err)) * min(rate_max, brake, abs(err) / DT_CTRL)
-    self.apply_rate += float(np.clip(rate_des - self.apply_rate, -accel_max * DT_CTRL, accel_max * DT_CTRL))
-    # rate_max shapes rate_des only, so a wheel already turning faster at engage eases down at accel_max instead of being
-    # stopped in one frame; the EPS's own per-frame jump limit stays a hard bound
+    if not self.sent_active:
+      # the wheel's own rate is taken over only toward the plan and only as far as the trajectory can still stop there. A
+      # driver spinning the wheel straight at the end of a turn lets go at 200-400 deg/s; with all of it and the faded
+      # accel_max the trajectory ran past the plan (RDX route 88: 43 deg right, 10 m/s, for a plan of 5 deg left)
+      toward = float(np.sign(err))
+      self.apply_rate = toward * min(max(toward * self.apply_rate, 0.0), brake)
+    # the fade eases the loop in, but a trajectory leaving the plan or too fast to stop at it brakes at full acceleration
+    running_past = rate_des * self.apply_rate < 0.0 or abs(self.apply_rate) > brake
+    dw = (float(np.interp(v_ego, _VT, TARGET_ACCEL_DEG_S2)) if running_past else accel_max) * DT_CTRL
+    self.apply_rate += float(np.clip(rate_des - self.apply_rate, -dw, dw))
+    # rate_max shapes rate_des only, so a wheel already turning faster at engage eases down instead of being stopped in
+    # one frame; the EPS's own per-frame jump limit stays a hard bound
     step_rate = step / DT_CTRL
     self.apply_rate = float(np.clip(self.apply_rate, -step_rate, step_rate))
     self.apply_angle += self.apply_rate * DT_CTRL

@@ -41,8 +41,8 @@ class TestLaneMapSettings(unittest.TestCase):
   def test_rows_default_off(self):
     self.assertEqual([row['label'] for row in self.page()['rows']],
                      ['Shadow Mode', 'Show Map Lanes', 'Fill Gaps', 'Blend Into Path', 'Blend Strength', 'Map Turn Assist', 'Map Turn Strength',
-                      'Slow for Mapped Turns', 'Left Turn Line Guard'])
-    for label in ('Shadow Mode', 'Show Map Lanes', 'Fill Gaps', 'Blend Into Path', 'Map Turn Assist', 'Slow for Mapped Turns', 'Left Turn Line Guard'):
+                      'Slow for Mapped Turns', 'Turn Line Guard'])
+    for label in ('Shadow Mode', 'Show Map Lanes', 'Fill Gaps', 'Blend Into Path', 'Map Turn Assist', 'Slow for Mapped Turns', 'Turn Line Guard'):
       self.assertEqual(self.row(label)['value'], 'Off')
       self.assertTrue(self.row(label)['available'])
     for label, value in (('Blend Strength', '30'), ('Map Turn Strength', '70')):
@@ -88,7 +88,7 @@ class TestLaneMapSettings(unittest.TestCase):
     self.assertFalse(opts.control)
 
   def test_the_line_guard_needs_no_live_map_and_the_slowdown_does(self):
-    self.assertTrue(self.set('Left Turn Line Guard', 'On'))
+    self.assertTrue(self.set('Turn Line Guard', 'On'))
     opts = read_settings(self.params)
     self.assertTrue(opts.line_guard)
     self.assertFalse(opts.live or opts.turn_assist or opts.control)

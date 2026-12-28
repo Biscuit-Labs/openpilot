@@ -7,7 +7,7 @@
   LaneMapTurnAssist     mapped turns are steered by the paths driven through them before, by LaneMapTurnStrength
                         (turn_assist.py)
   LaneMapTurnSpeed      the planner slows for mapped turns the blinker is on for (turn_speed.py)
-  LaneMapLineGuard      left turns are kept right of the line on their left, by the camera alone (line_guard.py)
+  LaneMapLineGuard      turns are kept right of the line on their left, by the camera alone (line_guard.py)
 
 Any of them but the last runs lane_map_live while driving (it publishes starpilotLaneMapState). The two Blendful modes act only
 through Blendful, so they need it on (custom model, Lane Centering off); Turn Assist does not. All default off.

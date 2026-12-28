@@ -23,7 +23,7 @@ BOOL_ROWS = {
   BLEND: ("Blend Into Path", "Mix the map's lane lines into the model's for Blendful, by Blend Strength."),
   TURNS: ("Map Turn Assist", "In turns you have driven before, steer toward the path you took, once the model itself starts the turn."),
   TURN_SPEED: ("Slow for Mapped Turns", "With the blinker on, slow for a turn you have driven before to a speed it can be steered at."),
-  LINE_GUARD: ("Left Turn Line Guard", "After a left turn, keep right of the lane line the camera sees on the left. Needs no map."),
+  LINE_GUARD: ("Turn Line Guard", "After a left or right turn, keep right of the lane line the camera sees on the left. Needs no map."),
 }
 # label, reason, minimum, maximum, step, unit, default, the toggle it belongs to
 STRENGTH_ROWS = {

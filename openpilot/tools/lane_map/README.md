@@ -322,7 +322,7 @@ The **Lane Map** page (Driving Controls on the device, its own section in Galaxy
   toward the path driven through them before (below). Does not need Blendful. The torque page's Turn Assist is another one.
 - **Slow for Mapped Turns** (`LaneMapTurnSpeed`): brakes for a mapped turn the blinker is on for (below). Needs openpilot
   longitudinal.
-- **Left Turn Line Guard** (`LaneMapLineGuard`): after a left turn, keeps right of the line the camera sees (below). Uses no map,
+- **Turn Line Guard** (`LaneMapLineGuard`): after a turn, keeps right of the line the camera sees (below). Uses no map,
   so it alone does not start `lane_map_live`.
 
 Any of them starts `lane_map_live` onroad (`starpilot/lane_map/live.py`, matching in `localize.py`). It publishes
@@ -434,9 +434,10 @@ navigation turn. Needs the blinker, and the turn seen before it begins; gas or b
 It slowed 23 % of the engaged turns by over 0.5 m/s, a median 1.2, and cost 0.2 s (p90). Having to see the turn first loses 12
 of 77 real slowdowns; without that there were 4 false ones, by up to 10 m/s, in junctions driven straight through, with it none.
 
-**Left Turn Line Guard** (`line_guard.py`). For turns with no map. Its gain is small: in all 12 left turns that ended over the
+**Turn Line Guard** (`line_guard.py`). For turns with no map. Its gain is small: in all 12 left turns that ended over the
 line the car was over it before the camera saw it, so it only brings the car back sooner (9.2 -> 7.8 s over the line in all). It
-acted 17 times in 6.7 h, by at most 0.83 m/s². After right turns the car was over the line once in 35, so it leaves those alone.
+acted 17 times in 6.7 h, by at most 0.83 m/s². After right turns the car was over the line once in 35; since 2026-12-28 it covers
+those too (below).
 
 **None of this has been driven yet.** `starpilotBlendfulState.turnAssist*` logs what Turn Assist did; `turnAssistReason` starts
 with `line` and the curvature it added while the guard is on.
@@ -468,3 +469,23 @@ Routes 81 and 82, in a development without lane lines.
   145 deg/s (`TARGET_RATE_DEG_S`, 0.9 of the EPS's own 170), so the wheel is still 100-150 degrees in when the request is over.
   Turn Assist adds to it by turning in harder. Limiting it to what the wheel can take back in time was simulated and dropped:
   the tightest turn ended 0.6-0.9 m wider.
+
+## Routes 87 and 88 (2026-12-28)
+
+Six of the turns were taken over by the driver. In four the map had no driver-steered pass (two off the map, two with only the
+car's own), so Turn Assist stayed off and the model asked for 0.003-0.025 1/m where the driver steered 0.06-0.10.
+
+- **Swerving after a turn.** Not the model: the Honda angle sender (`angle_mode.py`). A hard pull on the wheel pauses steering; when
+  it resumed, the trajectory took over the wheel's speed (415 deg/s) with 15 % of its braking, and ran past the plan: 43 degrees
+  right for a plan of 5 left, at 10 m/s. In 14 routes it ran away from the plan by over 3 degrees on 44 of 156 resumes, by up to 63;
+  replayed with the fix, on one, by just over 3.
+- **Turning on after the exit.** The wheel comes back toward straight at up to 150 deg/s to 8 m/s (was 120 there), as far as 0.9 of
+  the EPS's own limit allows. Excess turning at exits falls 12 % (replayed, the wheel as recorded). The rest is the EPS's 170 deg/s.
+- **Early turn-in.** Drivers swing wide before a tight right turn, and Turn Assist held a car that was turning in back onto that line
+  (0.008 asked, 0.018 by the model). It no longer does, until 4 m into the turn and unless the inside curb is close. Closed loop, 135
+  held-out turns: widest outside p90 3.59 -> 3.41 m, over the inside edge 7 of 100 as before; 3 turns changed by over 0.1 m, one
+  better (0.46), two worse (up to 0.49). It would have covered the first half of the moment on route 88, not all of it.
+- **Turn Line Guard after right turns.** One of 15 engaged right turns with the line in view ended over it (0.19 m, 0.8 s). In 2.5
+  engaged hours the guard adds that one activation (0.45 m/s²) and no other. The right edge was never closer than 0.3 m to the body.
+
+None of it has been driven yet.

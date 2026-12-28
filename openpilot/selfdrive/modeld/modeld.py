@@ -631,7 +631,7 @@ def main(demo=False):
   lane_map_opts = LaneMapSettings()
   # ... and mapped turns can be steered by the paths driven through them before (starpilot/lane_map/turn_assist.py).
   turn_assist = TurnAssist()
-  # ... and left turns kept right of the line the camera sees on their left (starpilot/lane_map/line_guard.py), map or none.
+  # ... and turns kept right of the line the camera sees on their left (starpilot/lane_map/line_guard.py), map or none.
   line_guard = LineGuard()
   params_ticks = 0
 

@@ -28,8 +28,9 @@ def after_turn(way=1, **kw):
   return out, g
 
 
-def test_a_left_turn_ending_over_the_line_is_steered_right():
-  out, _ = after_turn()
+@pytest.mark.parametrize('way', [1, -1])
+def test_a_turn_ending_over_the_line_is_steered_right(way):
+  out, _ = after_turn(way=way)
   assert 0.0 < out * V ** 2 <= lg.MAX_ACCEL
 
 
@@ -39,8 +40,7 @@ def test_when_it_does_nothing(kw):
   assert after_turn(**kw)[0] == 0.0
 
 
-def test_only_after_a_left_turn():
-  assert after_turn(way=-1)[0] == 0.0
+def test_only_after_a_turn():
   g = LineGuard()
   assert all(step(g) == 0.0 for _ in range(100))
   _, g = after_turn()

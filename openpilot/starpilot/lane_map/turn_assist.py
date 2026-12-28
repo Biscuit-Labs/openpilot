@@ -15,6 +15,7 @@ smoothing and ahead of controlsd's jerk and acceleration limits. All of it is ri
            it, 1.2. So the map never starts a turn, and a model that gives one up takes the map with it.
   Curbs    it does not steer in past where the inside curb, the map's or the one the model sees, leaves CLEAR to the
            body, nor out toward the outside one; and where the map's inside curb is closer than that it steers out.
+           Off the inside curb, it does not straighten a car that turns in early for a bend just ahead.
   Limits   MAX_ACCEL and MAX_CURV on the correction, MAX_TOTAL on what the turn is asked for with it, MAX_JERK on its rate.
   Driver   a hand on the wheel against it ends it; a hand with it keeps it from growing. Off while not steering.
 """
@@ -238,6 +239,11 @@ class TurnAssist:
     k = k_path - 2.0 / settle * turn - off / settle ** 2
     st.path_curvature = k
     delta = way * weight * (k - model_curvature)          # positive: further into the turn
+    if delta < 0.0 and way * e <= room and s < u.start + 4.0:
+      # Drivers swing wide before a tight turn. A car already turning in then is early, not wrong: it is not straightened
+      # for a bend that begins within the next metres (route 88: a right turn held at 0.008 of the 0.09 it needed)
+      soon = float(np.max(way * np.interp(s + np.arange(CURB_AHEAD + 1), AHEAD, -u.curvature)))
+      delta = min(delta + weight * max(soon - way * k_path, 0.0), 0.0)
     if delta > 0.0:
       limit = min(MAX_ACCEL / v ** 2, MAX_CURV, max(MAX_TOTAL / v ** 2 - way * model_curvature, 0.0))
       if way * e > room:                                  # nearer the inside curb than CLEAR

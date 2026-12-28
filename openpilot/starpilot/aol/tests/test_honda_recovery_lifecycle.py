@@ -9,6 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 from contextlib import ExitStack
+from functools import partial
 from types import SimpleNamespace
 
 from opendbc.can.parser import CANParser
@@ -149,7 +150,8 @@ class TestHondaCurrentCaller(unittest.TestCase):
                          held_pedal=None, sd_stall_tick=None, stale_len=4, arm_only=None,
                          eps_end=95, eps_repeat=None, eps_brake_end=None, native_brake_first=False, diagnostic_from_start=False,
                          override_window=None, mismatch_tick=None, pedal_tick=None, relay_tick=110,
-                         held_source=None, stale_repeat=0, stale_early_ns=5_000_000, eps_firmware=None):
+                         held_source=None, stale_repeat=0, stale_early_ns=5_000_000, eps_firmware=None,
+                         sd_stall_len=4, sd_late_ns=0, sd_late_step=None, cancel_ticks=(), held_from=56):
     # brake_race='health_first': pandad's health read precedes the brake and its native read follows it.
     # arm_only: the master setting is off and LKAS arms the latch; 'unarmed' never presses it, 'armed' does at tick 30.
     # override_window: (start, end) steering override ticks, defaulting to 78-97.
@@ -160,6 +162,9 @@ class TestHondaCurrentCaller(unittest.TestCase):
     # stale_repeat: that many more late carStates, each right after the last; stale_early_ns: how long before the next
     # carState the late step runs. eps_firmware: the EPS version that selects angle mode; the run ends before the torque
     # checks (tick 45).
+    # sd_stall_len: the step after sd_stall_tick comes that many ticks later, sd_late_ns after its carState.
+    # sd_late_step(sd, run): runs that step instead, with every carState it missed queued; returning None ends the drive.
+    # cancel_ticks: the ticks with CANCEL pressed, besides the scripts above. held_from: the first tick of held_pedal.
     safety = libsafety_py.libsafety
     with (
       OpenpilotPrefix(),
@@ -302,15 +307,16 @@ class TestHondaCurrentCaller(unittest.TestCase):
             sd.aol_settings = read_settings(saved)
           # SET press/release is the real first ordinary native grant, preceding engaged HB.
           eps_active = eps_fault(tick)
-          brake_active = (braking(tick) or held_pedal == 'brake' and 56 <= tick < 78 or
+          brake_active = (braking(tick) or held_pedal == 'brake' and held_from <= tick < 78 or
                           eps_pedal == 'brake' and (eps_active or eps_brake_end is not None and 80 <= tick < eps_brake_end))
           incoming = stream.frames(
             cruise_button=2 if host_scenario in ('cancel', 'cancel_gap') and tick == 40 else
-              3 if tick == 20 or host_scenario == 'long_reengage' and tick == 130 else 2 if cancel and 50 <= tick < 53 else 0,
+              3 if tick == 20 or host_scenario == 'long_reengage' and tick == 130 else
+              2 if cancel and 50 <= tick < 53 or tick in cancel_ticks else 0,
             cruise=int(21 <= tick < (52 if brake_race else 51 if native_brake_first else 50) and not cancelled or reengage),
             brake=brake_active,
             eps=(2 if eps_pedal else 6) if eps_active else 0,
-            gas=20 if eps_pedal == 'gas' and eps_active or held_pedal == 'gas' and 56 <= tick < 78 else 0,
+            gas=20 if eps_pedal == 'gas' and eps_active or held_pedal == 'gas' and held_from <= tick < 78 else 0,
             steering_torque=3000 if steering_window(tick) else 1301 if eps_pedal and 80 <= tick < 95 else 0,
             gear=2 if 110 <= tick < 125 else None,
             lkas=1 if arm_only == 'armed' and 30 <= tick < 33 else 0, speed_kph=speed(tick) * 3.6,
@@ -483,9 +489,18 @@ class TestHondaCurrentCaller(unittest.TestCase):
               self.assertFalse(safety.get_controls_allowed())
             receipt, early_order = pandad.step(driven, published, now, after_health_read=native_brake_edge)
             current_receipt = receipt
-          if sd_stall_tick is not None and sd_stall_tick < tick < sd_stall_tick + 4:
+          if sd_stall_tick is not None and sd_stall_tick < tick < sd_stall_tick + sd_stall_len:
             # SelfdriveD alone misses three cycles; Card and Controls keep running on its last output.
             driven_new = {}
+            if sd_late_step is not None:
+              delayed_host.append(published)
+          elif sd_late_step is not None and sd_stall_tick is not None and tick == sd_stall_tick + sd_stall_len:
+            late = partial(selfdrive_step, sd, published, current_receipt, controls_published, cp, safety, now + sd_late_ns,
+                           calibration='calibrated', queued=tuple(delayed_host))
+            delayed_host.clear()
+            driven_new = sd_late_step(sd, late)
+            if driven_new is None:
+              return
           elif host_scenario == 'cancel_gap' and 40 <= tick <= 42:
             delayed_host.append(published)
             driven_new = {}
@@ -499,7 +514,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
             delayed_host.clear()
           retained = dict(driven)
           driven.update(driven_new)
-          if sd_stall_tick is not None and sd_stall_tick + 4 <= tick <= sd_stall_tick + 6:
+          if sd_stall_tick is not None and sd_stall_tick + sd_stall_len <= tick <= sd_stall_tick + sd_stall_len + 2:
             # Route 0000005e--8e1710e613 segment 80: the lease lapsed on SelfdriveD's own late step, with a
             # fresh carState waiting. That is not a mismatch, and steering resumes on the fresh source.
             late_axis = driven_new['aolAxisState'].aolAxisState
@@ -508,7 +523,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
             self.assertTrue(card.aol_card_intent.allowed_latch)
             assert card.aol_transport_feedback is not None
             self.assertFalse(card.aol_transport_feedback.failed)
-            if tick == sd_stall_tick + 6:
+            if tick == sd_stall_tick + sd_stall_len + 2:
               self.assertTrue(late_axis.lateralActive, late_axis.to_dict())
           for service, event in retained.items():
             if service not in driven_new:

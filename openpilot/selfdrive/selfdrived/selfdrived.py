@@ -1691,6 +1691,32 @@ class SelfdriveD:
     return all(event.name == stock_user or held_brake and event.name == EventName.pedalPressed and
                event.name in self.events_prev for event in standing)
 
+  def late_lateral_only_users(self, CS, proof, now_ns):
+    """The driver brakes, presses gas or cancels while only Honda lateral steers, and our own step is a little late.
+
+    The caller has checked that a fresh carState and intent wait, and still has to prove the current native LAT. This
+    step's decision already applied every rule for these presses (pause on brake, the intent, no-entry): lateral that
+    would have stayed on time stays. Anything else than one such press, or a step past the tolerance, is still a loss.
+    2026-12-28, 60 mph, openpilot longitudinal: the step was 2 ms past the lease, brake held, controlsMismatch."""
+    decision, intent = self.aol_axis_decision, self.aol_last_intent
+    if (not honda_aol_qualified(self.CP, marked_only=True) or now_ns - proof[3] > AOL_LEASE_LATE_TOLERANCE_NS or
+        not proof[6] or proof[7] or not proof[8] or proof[9] or
+        not decision.desired_lateral or not decision.lateral_active or
+        decision.desired_longitudinal or decision.longitudinal_active or
+        self.enabled or self.active or getattr(self, 'aol_step_started_enabled', True) or
+        not intent.allowedLatch or not intent.lateralArmed or intent.pauseLateral or
+        self.events.contains(ET.SOFT_DISABLE) or self.events.contains(ET.IMMEDIATE_DISABLE)):
+      return False
+    from openpilot.starpilot.aol.transport_pause import stock_lateral_user_event
+    # Stock ACC off is no press: with stock longitudinal it stands on every frame.
+    stock_user = stock_lateral_user_event(self.CP)
+    samples = ((CS, True), *getattr(self, 'car_state_samples', ()))
+    return (all(event.name in (EventName.pedalPressed, EventName.buttonCancel, stock_user)
+                for event in self.events.to_msg() if event.userDisable) and
+            all(valid and sample.canValid and not sample.canTimeout and not sample.steerFaultTemporary and
+                not sample.steerFaultPermanent and not (self.CP.pcmCruise and sample.cruiseState.enabled)
+                for sample, valid in samples))
+
   def _expire_axis_source(self, CS, now_ns):
     if REPLAY or not self.aol_replay or not self.axis_transport_required:
       return
@@ -1977,7 +2003,8 @@ class SelfdriveD:
           for sample, valid in getattr(self, 'car_state_samples', ())))
       user_disable = any(event.userDisable and event.name != EventName.pedalPressed and not
         (stock_already_off and event.name == EventName.pcmDisable) for event in self.events.to_msg())
-    if user_disable and fresh_successor and self.standing_lateral_only_users(CS, decision, self.enabled):
+    if user_disable and fresh_successor and (self.standing_lateral_only_users(CS, decision, self.enabled) or
+                                             self.late_lateral_only_users(CS, proof, now_ns)):
       # Our own late step let the lease lapse; the fresh source below still has to prove native LAT.
       user_disable = False
     if fresh_successor and not user_disable:
@@ -2013,7 +2040,8 @@ class SelfdriveD:
       return True
     # Issue 140: one late SelfdriveD step during a driver cancel or pedal press, with a fresh carState waiting.
     # Only when long/ACC was engaged at the start of this step: lateral-only AOL keeps the upstream rule that a
-    # fresh pedal edge after lease expiry is critical (test_held_override_renewal new_edge).
+    # fresh pedal edge after lease expiry is critical (test_held_override_renewal new_edge), except on Honda, where
+    # lateral stays on the fresh source (late_lateral_only_users above).
     # The lease is never renewed; only its lapse stops escalating. fresh_successor already excludes
     # IMMEDIATE_DISABLE (so cruiseDisabled never reaches here). A user disable is required, SOFT_DISABLE blocks it,
     # and every disable-type event present must be a whitelisted user disable.

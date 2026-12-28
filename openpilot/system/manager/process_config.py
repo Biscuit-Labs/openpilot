@@ -70,6 +70,25 @@ def qcomgps(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and not ublox_available()
 
 
+EPS_FLASH_LOCK = "/dev/shm/eps_flash/lock"  # eps_tools/flash_ipc.py
+
+
+def eps_flash_active() -> bool:
+  """True while eps_tools/flash_worker.py (Galaxy EPS flasher) owns the panda: its pid in the lock is alive."""
+  try:
+    with open(EPS_FLASH_LOCK) as f:
+      pid = int(f.read().strip())
+    with open(f"/proc/{pid}/cmdline", "rb") as f:
+      return b"flash_worker" in f.read()
+  except Exception:
+    return False
+
+
+def pandad_run(started: bool, params: Params, CP: car.CarParams) -> bool:
+  """pandad runs unless the XCP one-shot holds it off or an EPS flash owns the panda."""
+  return pandad_allowed(started, params, CP) and not eps_flash_active()
+
+
 def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
   return True
 
@@ -269,7 +288,7 @@ procs = [
   PythonProcess("deleter", "openpilot.system.loggerd.deleter", always_run),
   PythonProcess("dmonitoringd", "openpilot.selfdrive.monitoring.dmonitoringd", driverview, enabled=(WEBCAM or not PC)),
   PythonProcess("qcomgpsd", "openpilot.system.qcomgpsd.qcomgpsd", qcomgps, enabled=COMMA_HARDWARE),
-  PythonProcess("pandad", "openpilot.selfdrive.pandad.pandad", pandad_allowed),
+  PythonProcess("pandad", "openpilot.selfdrive.pandad.pandad", pandad_run),
   PythonProcess("paramsd", "openpilot.selfdrive.locationd.paramsd", only_onroad),
   PythonProcess("lagd", "openpilot.selfdrive.locationd.lagd", only_onroad),
   PythonProcess("ubloxd", "openpilot.system.ubloxd.ubloxd", ublox, enabled=COMMA_HARDWARE),

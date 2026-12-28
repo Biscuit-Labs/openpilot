@@ -8,6 +8,15 @@ from opendbc.car.honda.values import CAR, CarControllerParams, HondaFlags, MODIF
 
 Ecu = structs.CarParams.Ecu
 SOURCE_BASELINES = {
+  CAR.HONDA_ODYSSEY: {
+    (Ecu.gateway, 0x18daeff1, None): b'38897-THR-A010\x00\x00',
+    (Ecu.eps, 0x18da30f1, None): b'39990-THR-A020\x00\x00',
+    (Ecu.srs, 0x18da53f1, None): b'77959-THR-A010\x00\x00',
+    (Ecu.fwdRadar, 0x18dab0f1, None): b'36161-THR-A020\x00\x00',
+    (Ecu.transmission, 0x18da1ef1, None): b'28101-5NZ-A110\x00\x00',
+    (Ecu.vsa, 0x18da28f1, None): b'57114-THR-A040\x00\x00',
+    (Ecu.shiftByWire, 0x18da0bf1, None): b'54008-THR-A020\x00\x00',
+  },
   CAR.HONDA_CLARITY: {
     (Ecu.shiftByWire, 0x18da0bf1, None): [
       b'54008-TRW-A910\x00\x00',
@@ -202,6 +211,18 @@ def test_stock_lookup_and_tunes_do_not_acquire_modified_marker(candidate):
   assert not cp.flags & HondaFlags.EPS_MODIFIED
   lookup = CarControllerParams(cp)
   assert lookup.STEER_LOOKUP_V == lookup.STEER_LOOKUP
+
+
+@pytest.mark.parametrize("version", (b'39990-THR-A020\x00\x00', b'39990-THR-A030\x00\x00'))
+def test_odyssey_stock_eps_keeps_stock_profile(version):
+  assert params(CAR.HONDA_ODYSSEY, [eps(version)]).to_dict() == params(CAR.HONDA_ODYSSEY, []).to_dict()
+
+
+@pytest.mark.parametrize("candidate", (CAR.HONDA_ODYSSEY_TWN, CAR.HONDA_ODYSSEY_5G_MMR))
+def test_odyssey_modified_id_rejected_on_other_odysseys(candidate):
+  cp = params(candidate, [eps(b'39990-THR,A020\x00\x00')])
+  assert cp.dashcamOnly
+  assert not cp.flags & HondaFlags.EPS_MODIFIED
 
 
 def test_recognized_modified_eps_inventory_is_exact_original_subset():

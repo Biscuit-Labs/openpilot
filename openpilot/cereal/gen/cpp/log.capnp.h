@@ -6480,6 +6480,8 @@ public:
 
   inline bool getHardfaultReset() const;
 
+  inline bool getHondaInsightGasOffsetSupported() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -6626,6 +6628,9 @@ public:
 
   inline bool getHardfaultReset();
   inline void setHardfaultReset(bool value);
+
+  inline bool getHondaInsightGasOffsetSupported();
+  inline void setHondaInsightGasOffsetSupported(bool value);
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -30268,6 +30273,20 @@ inline bool PandaState::Builder::getHardfaultReset() {
 inline void PandaState::Builder::setHardfaultReset(bool value) {
   _builder.setDataField<bool>(
       ::capnp::bounded<484>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool PandaState::Reader::getHondaInsightGasOffsetSupported() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<485>() * ::capnp::ELEMENTS);
+}
+
+inline bool PandaState::Builder::getHondaInsightGasOffsetSupported() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<485>() * ::capnp::ELEMENTS);
+}
+inline void PandaState::Builder::setHondaInsightGasOffsetSupported(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<485>() * ::capnp::ELEMENTS, value);
 }
 
 inline bool PandaState::PandaCanState::Reader::getBusOff() const {

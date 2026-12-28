@@ -9,13 +9,21 @@ import unittest
 
 from openpilot.cereal import log
 import openpilot.cereal.messaging as messaging
-from openpilot.starpilot.lateral.adjacent_lane_evidence import adjacent_lane_available, adjacent_lane_check
-from openpilot.starpilot.lateral.auto_lane_change import ClockEpochGuard, auto_evidence, auto_evidence_status, session_policy, steering_capable
+from openpilot.starpilot.lateral.adjacent_lane_evidence import LaneEvidence, adjacent_lane_evidence
+from openpilot.starpilot.lateral.auto_lane_change import ClockEpochGuard, auto_evidence as classify_auto_evidence, session_policy, steering_capable
 from openpilot.starpilot.lateral.lane_change_preferences import LaneChangePolicy, decode as decode_policy
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.starpilot.lateral.lane_change_status_wire import (
   Direction, LaneChangeStatus, Phase, alert_wording, decode, encode, encode_optional, fresh_for_model,
 )
+
+
+def auto_evidence(*args, **kwargs):
+  return classify_auto_evidence(*args, **kwargs) == LaneEvidence.AVAILABLE
+
+
+def adjacent_lane_available(*args):
+  return adjacent_lane_evidence(*args) == LaneEvidence.AVAILABLE
 
 
 def line(y):
@@ -182,30 +190,18 @@ class TestAutoLaneChange(unittest.TestCase):
                                   now_boot_ns=frame.timestampEof + 50_000_000, model_valid=True, vehicle_capable=True))
     self.assertFalse(adjacent_lane_available(frame, -1, 3.5))
 
-  def test_width_only_failure_is_reported_apart_from_edge_and_other_gates(self):
-    now, boot = 1_000_000_000, 10_050_000_000
-    kw = {"now_mono_ns": now, "now_boot_ns": boot, "model_valid": True, "vehicle_capable": True}
-    frame = model()  # 3.7 m adjacent lane on both sides
-    for direction in (-1, 1):
-      self.assertEqual(adjacent_lane_check(frame, direction, 3.0), (True, False))
-      self.assertEqual(adjacent_lane_check(frame, direction, 4.0), (False, True))
-    self.assertEqual(auto_evidence_status(submaster(now), frame, -1, 3.0, **kw), (True, False))
-    self.assertEqual(auto_evidence_status(submaster(now), frame, -1, 4.0, **kw), (False, True))
-    self.assertFalse(auto_evidence(submaster(now), frame, -1, 4.0, **kw))
-    edge = model()
-    edge.roadEdges[0] = line(-3.0)
-    self.assertEqual(adjacent_lane_check(edge, -1, 3.0), (False, False))
-    self.assertEqual(adjacent_lane_check(edge, -1, 0.0), (True, False))
-    for bad in ((0, 3.0), (-1, float("nan")), (-1, 4.573)):
-      self.assertEqual(adjacent_lane_check(frame, *bad), (False, False))
+  def test_width_dip_requires_fresh_valid_geometry_and_clear_road_edge(self):
+    now = 1_000_000_000
     sm = submaster(now)
-    sm.values["carControl"].latActive = False
-    self.assertEqual(auto_evidence_status(sm, frame, -1, 4.0, **kw), (False, False))
-    self.assertEqual(auto_evidence_status(submaster(now), frame, -1, 4.0, now_mono_ns=now, now_boot_ns=boot, model_valid=False,
-                                          vehicle_capable=True), (False, False))
-    stale = submaster(now)
-    stale.logMonoTime["carState"] = now - 800_000_000
-    self.assertEqual(auto_evidence_status(stale, frame, -1, 4.0, **kw), (False, False))
+    frame = model()
+    frame.laneLines[0] = line(-4.5)
+    kwargs = {"now_mono_ns": now, "now_boot_ns": 10_050_000_000, "model_valid": True, "vehicle_capable": True}
+    self.assertEqual(classify_auto_evidence(sm, frame, -1, 2.7432, **kwargs), LaneEvidence.WIDTH_DIP)
+    self.assertEqual(classify_auto_evidence(sm, frame, -1, 2.7432, now_mono_ns=now, now_boot_ns=10_050_000_000,
+                                                  model_valid=False, vehicle_capable=True),
+                     LaneEvidence.UNAVAILABLE)
+    frame.roadEdges[0] = line(-4.4)
+    self.assertEqual(classify_auto_evidence(sm, frame, -1, 2.7432, **kwargs), LaneEvidence.UNAVAILABLE)
 
   def test_nearer_road_edge_and_zero_width_configuration(self):
     frame = model()

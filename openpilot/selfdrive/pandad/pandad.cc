@@ -299,7 +299,7 @@ void fill_panda_can_state(cereal::PandaState::PandaCanState::Builder &cs, const 
   cs.setCanCoreResetCnt(can_health.can_core_reset_cnt);
 }
 
-std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> &pandas, bool is_onroad, bool spoofing_started,
+std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> &pandas, PandaSafety &safety, bool is_onroad, bool spoofing_started,
                                       AolPandaStateSnapshot *snapshot = nullptr) {
   if (snapshot) *snapshot = {};
   bool ignition_local = false;
@@ -366,7 +366,9 @@ std::optional<bool> send_panda_states(PubMaster *pm, const std::vector<Panda *> 
     }
 
     auto ps = pss[i];
+    if (pandas.size() == 1) safety.observeHealth(health);
     fill_panda_state(ps, panda->hw_type, health);
+    ps.setHondaInsightGasOffsetSupported(panda->insight_gas_offset_supported);
 
     auto cs = std::array{ps.initCanState0(), ps.initCanState1(), ps.initCanState2()};
     for (uint32_t j = 0; j < PANDA_CAN_CNT; j++) {
@@ -418,7 +420,7 @@ void send_peripheral_state(Panda *panda, PubMaster *pm) {
   pm->send("peripheralState", msg);
 }
 
-void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, bool engaged, bool is_onroad,
+void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, PandaSafety &safety, bool engaged, bool is_onroad,
                          bool spoofing_started, AolPandaStateSnapshot *snapshot = nullptr) {
   if (snapshot) *snapshot = {};
   std::vector<std::string> connected_serials;
@@ -427,7 +429,7 @@ void process_panda_state(std::vector<Panda *> &pandas, PubMaster *pm, bool engag
   }
 
   {
-    auto ignition_opt = send_panda_states(pm, pandas, is_onroad, spoofing_started, snapshot);
+    auto ignition_opt = send_panda_states(pm, pandas, safety, is_onroad, spoofing_started, snapshot);
     if (!ignition_opt) {
       LOGE("Failed to get ignition_opt");
       return;
@@ -571,10 +573,23 @@ void pandad_run(std::vector<Panda *> &pandas) {
   const AolProfileRegistry aol_registry{aol_profiles, std::size(aol_profiles)};
   AolAxisNegotiator aol_negotiator(aol_registry);
   VolkswagenManualAolStartupPoll vw_startup_poll;
+  bool retry_lightning_axis = false;
+  double last_can_publish_ms = 0.;
+  double last_debug_ms = 0.;
+  double last_gap_logged_ms = 0.;
   // Main loop: receive CAN first, then process lower priority panda and peripheral state.
   while (!do_exit) {
     if (!check_all_connected(pandas)) { break; }
+    const double can_started_ms = millis_since_boot();
     { can_recv(pandas, &pm); }
+    const double can_published_ms = millis_since_boot();
+    const double gap_ms = can_published_ms - last_can_publish_ms;
+    if (last_can_publish_ms > 0. && gap_ms >= 20. && can_published_ms - last_gap_logged_ms >= 1000.) {
+      LOGW("pandad CAN gap %.2f ms (receive %.2f ms, previous debug %.2f ms)",
+           gap_ms, can_published_ms - can_started_ms, last_debug_ms);
+      last_gap_logged_ms = can_published_ms;
+    }
+    last_can_publish_ms = can_published_ms;
 
     // Process peripheral state at 20 Hz
     if (rk.frame() % 5 == 0) {
@@ -582,7 +597,8 @@ void pandad_run(std::vector<Panda *> &pandas) {
     }
 
     // Process Panda state at 10 Hz, with one midpoint confirmation for pending manual MQB startup.
-    if (rk.frame() % 10 == 0 || vw_startup_poll.due(rk.frame())) {
+    if (rk.frame() % 10 == 0 || vw_startup_poll.due(rk.frame()) || retry_lightning_axis) {
+      const bool retrying_lightning_axis = std::exchange(retry_lightning_axis, false);
       sm.update(0);
       const bool ordinary_engaged = sm.allAliveAndValid({"selfdriveState"}) && sm["selfdriveState"].getSelfdriveState().getEnabled();
       engaged = ordinary_engaged;
@@ -628,7 +644,7 @@ void pandad_run(std::vector<Panda *> &pandas) {
         engaged = engaged || (plan.request_mask & 0x3U) != 0U || plan.retain_lateral_arm;
       }
       AolPandaStateSnapshot inventory;
-      { process_panda_state(pandas, &pm, engaged, is_onroad, spoofing_started, &inventory); }
+      { process_panda_state(pandas, &pm, panda_safety, engaged, is_onroad, spoofing_started, &inventory); }
       std::optional<aol_safety_health_t> aol_after;
       { aol_after = (aol_write_ok && panda_safety.aolOwner() == panda) ? panda->get_aol_safety_state() : std::nullopt; }
       if (aol_after && !panda_safety.aolStatusMatches(panda, *aol_after)) aol_after.reset();
@@ -638,6 +654,10 @@ void pandad_run(std::vector<Panda *> &pandas) {
           return !slot.safety_rx_checks_invalid && !slot.heartbeat_lost && slot.faults == 0U;
         });
       vw_startup_poll.observe(is_onroad, ordinary_engaged, healthy_inventory, plan, outcome);
+      // Keep the expired request withdrawn. Sample once on the next CAN tick
+      // so an already-arrived successor can negotiate without the 10 Hz wait.
+      retry_lightning_axis = !retrying_lightning_axis && is_onroad && ordinary_engaged && healthy_inventory &&
+          panda_safety.lightningCombinedAol() && ford_retry_combined_after_expiry(aol_status, axis_input, plan, outcome, now_ns);
       if (aol_runtime) {
         MessageBuilder axis_status_msg;
         auto axis_status_event = axis_status_msg.initEvent();
@@ -673,10 +693,12 @@ void pandad_run(std::vector<Panda *> &pandas) {
       { send_peripheral_state(peripheral_panda, &pm); }
     }
 
-    // Forward logs from panda to cloudlog if available
+    // Debug reads share the CAN transport. Poll only in the remaining time before the next CAN tick.
+    const double debug_started_ms = millis_since_boot();
+    const double debug_deadline_ms = std::min(debug_started_ms + 2., rk.nextFrameTime() * 1000.);
     for (auto *panda : pandas) {
-      std::string log;
-      { log = panda->serial_read(); }
+      if (millis_since_boot() >= debug_deadline_ms) break;
+      const std::string log = panda->serial_read(debug_deadline_ms);
       if (!log.empty()) {
         if (log.find("Register 0x") != std::string::npos) {
           // Log register divergent faults as errors
@@ -686,6 +708,7 @@ void pandad_run(std::vector<Panda *> &pandas) {
         }
       }
     }
+    last_debug_ms = millis_since_boot() - debug_started_ms;
     { rk.keepTime(); }
   }
 

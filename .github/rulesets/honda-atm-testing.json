@@ -6,7 +6,7 @@
   "conditions": {
     "ref_name": {
       "include": [
-        "refs/heads/Honda-ATM-Angle-Testing"
+        "refs/heads/Honda-ATM-Testing"
       ],
       "exclude": []
     }

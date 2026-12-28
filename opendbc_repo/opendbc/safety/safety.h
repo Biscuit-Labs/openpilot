@@ -318,6 +318,12 @@ bool safety_tx_hook(CANPacket_t *msg) {
 
   bool safety_allowed = false;
   if (whitelisted) {
+    // Only the mutable ingress owns the packet. Run the complete read-only
+    // safety check on the exact bytes which will be queued for transmission.
+    if ((current_hooks == &honda_bosch_hooks) && honda_insight_gas_offset && !relay_malfunction &&
+        msg_matches(msg, 0x1DFU, 1U, 8U)) {
+      honda_insight_clamp_coast(msg);
+    }
     safety_allowed = current_hooks->tx(msg);
   }
 
@@ -367,15 +373,21 @@ int safety_fwd_packet_hook(const CANPacket_t *msg) {
   return destination_bus;
 }
 
-#if !defined(STM32F4) && (defined(ALLOW_DEBUG) || !defined(STM32H7))
+#if defined(ALLOW_DEBUG) || (!defined(STM32H7) && !defined(STM32F4))
 bool safety_uses_forward_transform(const CANPacket_t *msg) {
+  bool transform = false;
 #ifdef ALLOW_DEBUG
-  return (current_safety_mode == SAFETY_HYUNDAI_CANFD) && hyundai_kona_ccnc_feedback &&
-         ((msg->addr == 0xEAU) || (msg->addr == 0x1CFU)) && (msg->bus == 0U);
+  transform = (current_safety_mode == SAFETY_VOLKSWAGEN_MQB) && vw_mqb_isolate_engagement &&
+              volkswagen_longitudinal && (msg->bus == 0U) && (msg->addr == MSG_GRA_ACC_01);
+#ifndef STM32F4
+  transform = transform || ((current_safety_mode == SAFETY_HYUNDAI_CANFD) && (msg->bus == 0U) &&
+              ((hyundai_kona_ccnc_feedback && ((msg->addr == 0xEAU) || (msg->addr == 0x1CFU))) ||
+               (hyundai_sportage_standby_feedback && (msg->addr == 0xEAU))));
+#endif
 #else
   (void)msg;
-  return false;
 #endif
+  return transform;
 }
 
 int safety_fwd_output_hook(const CANPacket_t *msg, CANPacket_t *output, bool *replaced) {

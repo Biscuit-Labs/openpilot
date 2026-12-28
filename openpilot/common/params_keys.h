@@ -55,8 +55,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"AlphaHondaXcpRadarAssist", {PERSISTENT, BOOL, "1"}},  // Honda Bosch-A XCP radar assist + lead policy; default on, inert until XCP unlock
     {"AlphaHondaXcpDaemon", {PERSISTENT, BOOL, "0"}},  // Honda Bosch-A XCP Array B radar logger daemon (xcpd)
     {"HondaXcpLeadPolicy", {PERSISTENT, BOOL, "0"}},  // DEPRECATED 2026-12-18: merged into AlphaHondaXcpRadarAssist; kept so old params files load, nothing reads it
+    {"HondaXcpAnchorOnly", {PERSISTENT, BOOL, "1"}},
     {"HondaCivicCluster", {PERSISTENT, BOOL, "0"}},
     {"HondaGasFactorParams", {PERSISTENT, FLOAT, "1.0"}},
+    {"HondaInsightGasOffsetLearners", {PERSISTENT, JSON}},
     {"HondaWindFactorParams", {PERSISTENT, FLOAT, "1.0"}},
     {"FordHandsFreeCluster", {PERSISTENT, BOOL, "0"}},
     {"disable_BP_lat_UI", {PERSISTENT, BOOL, "0"}},
@@ -276,6 +278,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ExperimentalSpeedNudge", {PERSISTENT, BOOL, "0"}},
     {"ConvergeToSetSpeed", {PERSISTENT, BOOL, "1"}},
     {"SetSpeedAssist", {PERSISTENT, BOOL, "0"}},
+    {"StockFollowMpcWins", {PERSISTENT, BOOL, "0"}},
     {"ExperimentalEngageAtSetSpeed", {PERSISTENT, BOOL, "0"}},
     {"TestingDrivingDefaultsApplied", {PERSISTENT | DONT_LOG, BOOL}},
     {"AggressivePersonalityBoost", {PERSISTENT, FLOAT, "100"}},
@@ -383,11 +386,14 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ShowDebugInfo", {PERSISTENT, BOOL}},
     {"DeveloperSidebar", {PERSISTENT, BOOL, "0"}},
     {"ShowBrakeStatus", {PERSISTENT, BOOL, "0"}},
+    {"BrakeLightVehicles", {PERSISTENT, BYTES}},
+    {"WheelBrakeLights", {PERSISTENT, BOOL, "0"}},
     {"HideDMIcon", {PERSISTENT, BOOL, "0"}},
     {"HidePersonalityAlerts", {PERSISTENT, BOOL, "0"}},
     {"ShowSpeedLimits", {PERSISTENT, BOOL, "1"}},
     {"SLCOnEngage", {PERSISTENT, BOOL, "0"}},
     {"SLCConfirmation", {PERSISTENT, INT, "0"}},
+    {"SLCVisionMinimumMPH", {PERSISTENT, INT, "0"}},
     {"SLCAdvanceHigherSeconds", {PERSISTENT, INT, "0"}},
     {"SLCAdvanceLowerSeconds", {PERSISTENT, INT, "0"}},
     {"SLCOverrideMode", {PERSISTENT, INT, "1"}},
@@ -474,6 +480,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaAngleLookaheadMs", {PERSISTENT, INT, "0"}},  // Steering Prediction Time (nrdr 25f309ef): Honda angle mode, absolute lateral horizon 5-400 ms step 5 for a timed action head; 0 = previous timing; read at modeld start (offroad). Was NrdrClarityAngleLookaheadMs (migrated once, honda_eps_settings)
     {"DisableSeatbeltCheck", {PERSISTENT, BOOL, "0"}},  // Night Star: card clears seatbeltUnlatched
     {"HondaEpsOverrideFollow", {PERSISTENT, BOOL, "1"}},  // angle mode: the steering target follows the wheel while the driver presses, capped hand-back after the release
+    {"HondaEpsQuickUnwind", {PERSISTENT, BOOL, "0"}},  // angle mode: quicker unwind out of a sharp turn after an override
     {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},  // mph; angle mode sends no steering below this
     // B-CAN turn signals in the car controller (opendbc/car/honda/bcan_blinker.py)
     {"HondaBcanTurnSignals", {PERSISTENT, BOOL, "0"}},

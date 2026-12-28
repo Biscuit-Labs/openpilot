@@ -69,6 +69,8 @@ def _compiled_native_pair(root, temporary):
       '-I',
       str(root),
       '-I',
+      str(root / 'opendbc_repo'),
+      '-I',
       str(root / 'openpilot'),
       '-I',
       str(root / 'openpilot/cereal/gen/cpp'),

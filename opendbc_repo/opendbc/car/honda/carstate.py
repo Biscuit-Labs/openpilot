@@ -11,6 +11,7 @@ from opendbc.car.honda import pcm_acc
 from opendbc.car.honda.bcan_blinker import TapHold
 from opendbc.car.honda.meps.cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
+from opendbc.car.honda.meps.tva_angle import map_for_fw
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.meps.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, SteeringPressedHysteresis, \
   angle_mode_threshold, modified_eps, steering_pressed_threshold
@@ -37,13 +38,15 @@ class CarState(CarStateBase):
     self.long_active = False
     self.plan_accel = 0.0
     self.v_ego_prev = 0.0
+    self.lowspeed_source = 0.0
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
     self.eps_cal_status = EpsCalStatus(CP)
     # angle mode: rack-linear from the start (0x6A2); a gateway car (meps/stock_status.py) has no 0x6A2: its linear angle
     # is the firmware map inverted from 0x14A
     self.linear_angle = LinearAngle(self.eps_cal_status.angle,
                                     from_14a=self.eps_cal_status.stock and not self.eps_cal_status.carry,
-                                    from_carry=self.eps_cal_status.carry)
+                                    from_carry=self.eps_cal_status.carry,
+                                    tva_map=map_for_fw([bytes(fw.fwVersion) for fw in CP.carFw if fw.ecu == "eps"]))
     self.published_angle_deg = 0.0
 
     if CP.transmissionType != TransmissionType.manual:
@@ -148,6 +151,9 @@ class CarState(CarStateBase):
     v_wheel = sum([cp.vl["WHEEL_SPEEDS"][f"WHEEL_SPEED_{s}"] for s in ("FL", "FR", "RL", "RR")]) / 4.0 * CV.KPH_TO_MS
     v_weight = float(np.interp(v_wheel, v_weight_bp, v_weight_v))
     lowspeed_source = cp.vl["CAR_SPEED"]["CAR_SPEED"] if self.CP.carFingerprint == CAR.ACURA_INTEGRA else cp.vl["ENGINE_DATA"]["XMISSION_SPEED"]
+    if self.CP.carFingerprint == CAR.HONDA_INSIGHT:
+      # Signed gas needs measured motion even when the standstill workaround below still predicts rolling.
+      self.lowspeed_source = lowspeed_source
     ret.vEgoRaw = (1. - v_weight) * lowspeed_source * CV.KPH_TO_MS * self.CP.wheelSpeedFactor + v_weight * v_wheel
 
     # workaround Honda snap to zero-speed, by presuming it follows plan accel
@@ -276,6 +282,9 @@ class CarState(CarStateBase):
       ret.gasPressed = sensor["STATE"] != 0 or (sensor["INTERCEPTOR_GAS"] + sensor["INTERCEPTOR_GAS2"]) / 2.0 > 492
     else:
       ret.gasPressed = cp.vl["POWERTRAIN_DATA"]["PEDAL_GAS"] > 1e-5
+
+    # selfdrived waits for the engine before the Bosch radar is silenced
+    ret.deprecated.engineRpm = cp.vl["POWERTRAIN_DATA"]["ENGINE_RPM"]
 
     ret.steeringTorque = cp.vl["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
     if self.modified_eps and self.CP.flags & HondaFlags.MEPS_ANGLE_MODE:

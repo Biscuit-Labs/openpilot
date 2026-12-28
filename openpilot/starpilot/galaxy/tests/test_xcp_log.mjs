@@ -145,7 +145,7 @@ for (const [status, tone] of [["ok", "ok"], ["warning", "warning"], ["failed", "
 
 { // CSS: long lines wrap inside the box, and the warning tone has a color
   const { readFileSync } = await import("node:fs")
-  const css = readFileSync(new URL("../web/css/settings.css", import.meta.url), "utf8")
+  const css = readFileSync(new URL("../web/css/galaxy.css", import.meta.url), "utf8")
   const terminal = css.match(/\.gx-terminal \{[^}]*\}/s)[0]
   assert.match(terminal, /white-space: pre-wrap/)
   assert.match(terminal, /overflow-wrap: anywhere/)

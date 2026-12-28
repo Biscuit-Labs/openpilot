@@ -14,7 +14,7 @@ def in_branch(*members):
 class TestBranchGuard(unittest.TestCase):
   def test_release_channels(self):
     self.assertEqual((TESTING, STAGE, STABLE, CLEAN),
-                     ('Honda-ATM-Angle-Testing', 'Honda-ATM-Staging', 'Honda-ATM-Stable', 'Honda-ATM-Clean'))
+                     ('Honda-ATM-Testing', 'Honda-ATM-Staging', 'Honda-ATM-Stable', 'Honda-ATM-Clean'))
     for suffix in ('Testing', 'Stage', 'Stable', 'Clean', 'Testing-starport-sync'):
       legacy = 'Honda-PTM-' + suffix
       for target in (TESTING, STAGE, STABLE, CLEAN):

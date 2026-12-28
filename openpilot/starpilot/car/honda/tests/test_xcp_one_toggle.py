@@ -71,5 +71,5 @@ def test_one_row_locked_without_unlock(tmp_path, monkeypatch):
   feature = HondaXcpRadarFeature(owner, galaxy=lambda: True)
   feature.directory = tmp_path / "no_state"
   rows = feature.toggle_rows()
-  assert [r.key for r in rows] == [assist.KEY]
-  assert rows[0].value == files.LOCKED_VALUE and rows[0].reason == files.LOCKED_MESSAGE and not rows[0].choices
+  assert [r.key for r in rows] == [assist.KEY, assist.ANCHOR_ONLY_KEY]
+  assert all(r.value == files.LOCKED_VALUE and r.reason == files.LOCKED_MESSAGE and not r.choices for r in rows)

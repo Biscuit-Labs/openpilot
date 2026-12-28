@@ -12,7 +12,7 @@ Verify saved and default updater targets on both tracks and compare PTM remote h
 ## Branches
 
 ```
-Honda-ATM-Stable   <-  Honda-ATM-Staging   <-  Honda-ATM-Angle-Testing   <-  feature / fix branches
+Honda-ATM-Stable   <-  Honda-ATM-Staging   <-  Honda-ATM-Testing   <-  feature / fix branches
   (release)            (release candidate)    (integration)            (one per change)
 ```
 
@@ -21,13 +21,13 @@ Honda-ATM-Stable   <-  Honda-ATM-Staging   <-  Honda-ATM-Angle-Testing   <-  fea
 | `Honda-ATM-Stable` | ATM release channel. | Promote Staging. |
 | `Honda-ATM-Clean` | Stable with the approved Clean changes. | Validated Clean pull requests. |
 | `Honda-ATM-Staging` | The release candidate. It holds what is about to become Stable, while it gets driven. | Only by promoting Testing. |
-| `Honda-ATM-Angle-Testing` | The integration branch. Finished feature and fix branches merge here first. | Pull requests from feature and fix branches. |
+| `Honda-ATM-Testing` | The integration branch. Finished feature and fix branches merge here first. | Pull requests from feature and fix branches. |
 | feature / fix branches | One change each, branched off Testing. | Anyone. |
 
 ## Making a change
 
-1. Branch off the latest `Honda-ATM-Angle-Testing`.
-2. Commit, push, and open a pull request **into `Honda-ATM-Angle-Testing`**.
+1. Branch off the latest `Honda-ATM-Testing`.
+2. Commit, push, and open a pull request **into `Honda-ATM-Testing`**.
 3. Merge after review and once CI is green.
 
 Never open a pull request straight into Stage or Stable.
@@ -39,7 +39,7 @@ Changes move in one direction only: Testing → Stage → Stable.
 - **Testing → Stage:** when Testing has a set of changes worth driving, check that Testing's device build receipt matches (see [Device build receipt](#device-build-receipt)), then run `tools/ci/promote.py testing`. It pushes a snapshot branch `promote-testing-<commit>` at the tip of Testing and opens its pull request into `Honda-ATM-Staging`, listing the pull requests it carries.
 - **Stage → Stable:** once Stage has been driven and nothing new is wrong, run `tools/ci/promote.py stage`. It does the same from Stage into `Honda-ATM-Stable`.
 
-Promote from a snapshot, not from the long-lived branch itself. A pull request from `Honda-ATM-Angle-Testing` follows the branch, so every later merge into Testing joins the promotion and reruns its full CI. A snapshot never moves: its checks and approval stay on exactly the commit that was tested, and Testing keeps taking merges while the promotion waits for review or driving. Pass a commit (`tools/ci/promote.py testing <commit>`) to promote an earlier point of Testing. After the promotion merges, `tools/ci/promote.py cleanup` deletes the snapshot branches whose pull requests are closed. A pull request straight from `Honda-ATM-Angle-Testing` or `Honda-ATM-Staging` is still accepted.
+Promote from a snapshot, not from the long-lived branch itself. A pull request from `Honda-ATM-Testing` follows the branch, so every later merge into Testing joins the promotion and reruns its full CI. A snapshot never moves: its checks and approval stay on exactly the commit that was tested, and Testing keeps taking merges while the promotion waits for review or driving. Pass a commit (`tools/ci/promote.py testing <commit>`) to promote an earlier point of Testing. After the promotion merges, `tools/ci/promote.py cleanup` deletes the snapshot branches whose pull requests are closed. A pull request straight from `Honda-ATM-Testing` or `Honda-ATM-Staging` is still accepted.
 
 A fix found on Stage goes through the same path: branch off Testing, merge into Testing, then promote it again.
 
@@ -90,8 +90,8 @@ GitHub enforces most of this workflow, so a mistake fails a check instead of rea
 | Into | Only from |
 | --- | --- |
 | `Honda-ATM-Stable` | `Honda-ATM-Staging`, or a `promote-stage-<commit>` snapshot, in this repo |
-| `Honda-ATM-Staging` | `Honda-ATM-Angle-Testing`, or a `promote-testing-<commit>` snapshot, in this repo |
-| `Honda-ATM-Angle-Testing` | a feature or fix branch: not Stage, Stable or Clean, and no tool prefix |
+| `Honda-ATM-Staging` | `Honda-ATM-Testing`, or a `promote-testing-<commit>` snapshot, in this repo |
+| `Honda-ATM-Testing` | a feature or fix branch: not Stage, Stable or Clean, and no tool prefix |
 | `Honda-ATM-Clean` | anything that leaves Clean equal to Stable plus exactly the clean changes (`tools/night_star_port/check_clean_branch.py`) |
 
 A snapshot branch must be named after its tip (10 to 40 lowercase hex digits), must not have moved since it was cut, and its commit must already be in the source branch.

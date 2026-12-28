@@ -474,7 +474,7 @@ def test_toggles_visible_but_locked_until_unlocked(tmp_path, monkeypatch):
   from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
   feature, mod = _feature(tmp_path, monkeypatch)
   rows = feature.toggle_rows()
-  assert [r.key for r in rows] == ["AlphaHondaXcpRadarAssist"]  # one combined toggle
+  assert [r.key for r in rows] == ["AlphaHondaXcpRadarAssist", "HondaXcpAnchorOnly"]  # combined toggle, then Anchor-Only
   assert all(r.value == files.LOCKED_VALUE and not r.choices and r.reason == files.LOCKED_MESSAGE for r in rows)
   assert [r.key for r in feature.rows()][:1] == [files.KEY]  # Vehicle page: setup row first, then the toggles
   assert not any(r.key == files.LOCK_KEY for r in feature.rows())
@@ -484,7 +484,7 @@ def test_toggles_visible_but_locked_until_unlocked(tmp_path, monkeypatch):
 
   files.write_state(tmp_path, fw=MAPPED_FW, unlocked=True, survey="not_needed")
   rows = feature.toggle_rows()
-  assert all(r.value == "On" and r.default_value == "On" and r.choices == ("Off", "On") for r in rows)  # default on once unlocked
+  assert all(r.value == "On" and r.default_value == "On" and r.choices == ("Off", "On") for r in rows)  # both default on once unlocked
   assert files.LOCK_KEY in [r.key for r in feature.rows()]
 
 
@@ -992,6 +992,25 @@ def test_timeout_headline_says_where_it_stopped(tmp_path):
     assert expect in res["headline"]
 
 
+def test_every_refused_or_timed_out_try_is_logged(tmp_path, monkeypatch):
+  """The result file keeps only the last try, so each one must reach the system log, ignition off included."""
+  import openpilot.common.swaglog as swaglog
+  logged = []
+  monkeypatch.setattr(swaglog.cloudlog, "warning", lambda msg, *a, **k: logged.append(msg))
+  tries = [
+    ((False, lambda: False, False), "refused: ignition is off. Turn the ignition fully ON or start the engine"),
+    ((True, lambda: False, True), "refused: onroad."),
+    ((False, lambda: True, True), "refused: pandad did not stop in time"),
+    ((False, lambda: False, True), "timeout after 0.02 s"),
+  ]
+  for args, text in tries:
+    logged.clear()
+    files.write_request(tmp_path)
+    o, _ = _oneshot(tmp_path, lambda cmd, **k: _FakeProc(cmd, hang=True), timeout=0.02, pandad_wait=1.0)
+    o.step(*args)
+    assert len([m for m in logged if text in m]) == 1, (text, logged)
+
+
 def test_refusal_wording_and_internal_errors(tmp_path):
   files.write_request(tmp_path)
   o, _ = _oneshot(tmp_path, _done(), pandad_wait=1.0)
@@ -1026,7 +1045,7 @@ def test_refusal_wording_and_internal_errors(tmp_path):
 
 LOCKOUT = "The radar is locked out after a failed key; turn the car fully off, wait 10 s, turn ignition on and try again."
 SESSION = "The radar does not accept this request in its current session; turn the car fully off and on, then try again."
-NO_ANSWER = "The radar did not answer. Check the car is in accessory mode or engine on, then try again."
+NO_ANSWER = "The radar did not answer. Check the ignition is fully ON or the engine is running, then try again."
 CONDITIONS = "The radar refused (conditions not correct): make sure the car is parked with ignition on."
 
 
@@ -1120,7 +1139,7 @@ def test_rows_read_the_result_file_once(tmp_path, monkeypatch):
   reads = []
   real = files.read_result
   monkeypatch.setattr(files, "read_result", lambda directory=files.DIR: reads.append(directory) or real(directory))
-  assert len(feature.rows()) == 3
+  assert len(feature.rows()) == 4  # setup, lock, XCP Radar Assist, Anchor-Only
   assert len(reads) == 1
 
 

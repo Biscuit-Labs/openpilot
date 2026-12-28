@@ -78,6 +78,12 @@ def native_profile_supported(model: int, param: int) -> bool:
   return any(port.native_profile_supported(model, param) for port in _PORTS.values())
 
 
+def monitoring_profile_supported(model: int, param: int) -> bool:
+  # Driver monitoring has no CP. Recognizing a wire here only keeps monitoring
+  # active. Axis admission still needs the exact Insight profile in native_matches_cp.
+  return honda.insight_signed_word(model, param) or native_profile_supported(model, param)
+
+
 def native_matches_cp(CP, model: int, param: int) -> bool:
   try:
     if CP.brand == 'hyundai':

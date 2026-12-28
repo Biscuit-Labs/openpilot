@@ -90,9 +90,10 @@ def test_bridge_needs_vision_agreement_and_a_vision_lead():
     assert out.get('radar', False) is False  # XCP never creates a lead without vision corroboration
 
 
-@pytest.mark.parametrize('kw', [{'ghost': True}, {'kin_age_ms': 250.0}, {'age': 3}, {'stage': 'stale'}, {'yRel_m': 1.9}, {'flags': 0x1000}])
+@pytest.mark.parametrize('kw', [{'ghost': True}, {'kin_age_ms': 250.0}, {'age': 3}, {'stage': 'stale'}, {'yRel_m': 1.9}, {'flags': 0x0020}, {'flags': 0x1020}])
 def test_bridge_gates_reject(kw):
   assert xcp_bridge_target_ok(target(44.0), 0.2)
+  assert xcp_bridge_target_ok(target(44.0, flags=0xF040), 0.2)
   assert not xcp_bridge_target_ok(target(44.0, **kw), 0.9 if kw.get('yRel_m') == 1.9 else 0.2)
 
 
@@ -164,6 +165,7 @@ def test_skip_flag_off_nearer_handoff_blends_as_before():
 class _ModelLead:
   def __init__(self, d, v_abs=0.0, prob=0.9):
     self.x, self.v, self.prob = [d + radar_mod.RADAR_TO_CAMERA], [v_abs + 0.0], prob  # model_v_ego = V_EGO below, so lead.v is the absolute speed
+    self.y = [-0.1]  # lead()'s yRel
 
 
 def _xcp_lead(d, *, v_abs=0.0):
@@ -193,7 +195,8 @@ def test_guard_xcp_nearer_stopped_lead_publishes_xcp_d():
   assert all(d == pytest.approx(4.0) for d in out) and xr.guard[0]
 
 
-def test_guard_moving_lead_leaves_xcp_d_unchanged():
+def test_guard_moving_lead_leaves_xcp_d_unchanged(monkeypatch):
+  monkeypatch.setattr(radar_mod, 'XCP_FAR_BOUND', False)  # this guard alone; XCP_FAR_BOUND also bounds a moving lead (test_xcp_far_bound.py)
   xr = XcpRangeAuthority()
   out = _guard_run(xr, 10.2, _ModelLead(5.0, v_abs=radar_mod.XCP_LOWSPEED_VLEAD + 0.5), v_abs=radar_mod.XCP_LOWSPEED_VLEAD + 0.5, n=3)
   assert all(d == pytest.approx(10.2) for d in out) and not xr.guard[0]
@@ -223,7 +226,8 @@ def test_guard_not_active_for_camera_or_vision_lead():
   assert out[0]['dRel'] == pytest.approx(10.2) and not xr.guard[0]
 
 
-def test_guard_release_goes_through_the_blend_not_a_step():
+def test_guard_release_goes_through_the_blend_not_a_step(monkeypatch):
+  monkeypatch.setattr(radar_mod, 'XCP_FAR_BOUND', False)  # this guard alone; XCP_FAR_BOUND also bounds a moving lead (test_xcp_far_bound.py)
   xr = XcpRangeAuthority()
   tracks = _xcp_tracks()
   _guard_run(xr, 10.2, _ModelLead(5.0), tracks=tracks, n=2 * XCP_RANGE_BLEND_FRAMES)  # settled on vision d = 5.0
@@ -235,7 +239,8 @@ def test_guard_release_goes_through_the_blend_not_a_step():
   assert max(abs(b - a) for a, b in zip(rel, rel[1:], strict=False)) <= 5.2 / XCP_RANGE_BLEND_FRAMES + 1e-9
 
 
-def test_guard_never_publishes_farther_than_authority_alone():
+def test_guard_never_publishes_farther_than_authority_alone(monkeypatch):
+  monkeypatch.setattr(radar_mod, 'XCP_FAR_BOUND', False)  # this guard alone; XCP_FAR_BOUND also bounds a moving lead (test_xcp_far_bound.py)
   import random
   rnd = random.Random(3)
   g, ref = XcpRangeAuthority(), XcpRangeAuthority()
@@ -408,6 +413,12 @@ def test_link_keep_in_path_vision_nearer_than_tol_is_dropped(monkeypatch):
 def test_link_keep_in_path_without_vision_is_kept(monkeypatch):
   step = _lk_lock(monkeypatch, 0.2)
   assert step(10.20, [_lk_t(38.0, op=None)], py=0.2).xcp_active
+
+
+def test_link_keep_allows_0x1000_and_rejects_ghost_flag_bit(monkeypatch):
+  step = _lk_lock(monkeypatch, 0.2)
+  assert step(10.20, [_lk_t(38.0, op=None, flags=0xF040)], py=0.2).xcp_active
+  assert not step(10.30, [_lk_t(38.0, op=None, flags=0xF060)], py=0.2).xcp_active
 
 
 def test_published_drel_is_never_negative_but_the_lead_stays():

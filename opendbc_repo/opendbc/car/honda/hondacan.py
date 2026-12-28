@@ -1,6 +1,6 @@
 from opendbc.car import CanBusBase
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.honda.values import CAR, HondaFlags, CarControllerParams
+from opendbc.car.honda.values import CAR, HondaFlags, CarControllerParams, insight_gas_offset_enabled
 
 # CAN bus layout with relay
 # 0 = ACC-CAN - radar side
@@ -74,9 +74,11 @@ def create_brake_command(packer, CAN, apply_brake, pump_on, pcm_override, pcm_ca
   return packer.make_can_msg("BRAKE_COMMAND", CAN.pt, values)
 
 
-def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_counter, CP, gas_force=None, braking=None, coast_hold=False, gas_bridge=False):
+def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_counter, CP,
+                        gas_force=None, braking=None, coast_hold=False, gas_bridge=False, *, insight_gas_offset=False):
   commands = []
-  min_gas_accel = CarControllerParams.BOSCH_GAS_LOOKUP_BP[0]
+  insight = gas_force is not None and insight_gas_offset_enabled(CP)
+  min_gas_accel = 0.0 if insight else CarControllerParams.BOSCH_GAS_LOOKUP_BP[0]
 
   control_on = 5 if enabled else 0
   if gas_force is None:
@@ -88,6 +90,21 @@ def create_acc_commands(packer, CAN, enabled, active, accel, gas, stopping_count
   accel_command = accel if active else 0
   standstill = 1 if active and stopping_counter > 0 else 0
   standstill_release = 1 if active and stopping_counter == 0 else 0
+
+  # Retain the destination's gas-off behavior on a stop request even when
+  # learned bias and grade make the Insight pedal force positive.
+  if insight and standstill:
+    gas_command = -30000
+
+  # GAS_COMMAND is already a signed 16-bit signal. Translate only active propulsion,
+  # before normal packing and checksumming. Never shift the inactive -30000 sentinel.
+  if (insight and enabled and standstill_release and CAN.pt == 1
+      and gas_force > 0.0 and 0 <= gas_command <= 1600):
+    gas_command -= 128
+    # A zero-based map always includes the offset. Only the signed part
+    # requires motion and PID control. Never fall back to a 128-count boost.
+    if not insight_gas_offset:
+      gas_command = max(0., gas_command)
 
   # common ACC_CONTROL values
   acc_control_values = {

@@ -1,7 +1,7 @@
 from opendbc.car import structs
 from opendbc.car.honda.cluster_profile import ALT_BRAKE_CLUSTER_WORD, CLUSTER_WORD, cluster_supported, cluster_word
 from opendbc.car.honda.meps.angle_profiles import angle_param_mask, angle_profile, safety_param_bits
-from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags
+from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, insight_gas_offset_enabled
 
 CLASSIC_BOSCH = frozenset((CAR.HONDA_NBOX_2G, CAR.HONDA_ACCORD, CAR.HONDA_CIVIC_BOSCH,
   CAR.HONDA_CIVIC_BOSCH_DIESEL, CAR.HONDA_CRV_5G, CAR.HONDA_CRV_HYBRID, CAR.ACURA_RDX_3G,
@@ -32,8 +32,9 @@ CANFD_STOCK = frozenset((CAR.HONDA_CRV_6G, CAR.HONDA_PILOT_4G,
   CAR.HONDA_PASSPORT_4G, CAR.ACURA_MDX_4G_MMR, CAR.ACURA_TLX_2G_MMR))
 ALT_RADAR_STOCK = frozenset((CAR.ACURA_RDX_3G_MMR, CAR.HONDA_ODYSSEY_5G_MMR,
   CAR.ACURA_TLX_2G, CAR.ACURA_MDX_4G))
-BOSCH_WORDS = frozenset((CLUSTER_WORD, ALT_BRAKE_CLUSTER_WORD, 0, 1, 8, 9, 10, 11, 16, 17, 80, 81, 512, 513, 1058, 1059, 1062, 1063, 1570, 1571, 2082, 2083, 2211))
-NIDEC_WORDS = frozenset((0, 4, 260, 544, 548, 804))
+BOSCH_WORDS = frozenset((CLUSTER_WORD, ALT_BRAKE_CLUSTER_WORD, 0, 1, 8, 9, 10, 11, 16, 17, 80, 81, 512, 513,
+                         1058, 1059, 1062, 1063, 1570, 1571, 2082, 2083, 2211))
+NIDEC_WORDS = frozenset((0, 4, 260, 544, 548, 804, 1028))
 NIDEC_ANGLE_BIT = int(HondaSafetyFlags.ANGLE)
 # Bosch angle mode is always a profile (angle_profiles.py): the angle bit plus the profile (bits 15:13, and bit 8 with the
 # angle bit: angle_param_mask). Panda (honda.h) compares the Bosch word with them masked out, so AOL qualifies as it would
@@ -57,11 +58,16 @@ _DETECTED |= int(HondaFlags.HYBRID_ALT_BRAKEHOLD | HondaFlags.EPS_ANGLE_LOOP_FW 
 _DETECTED |= int(HondaFlags.MEPS_ANGLE_MODE)
 _ALLOWED_FLAGS = {str(car): int(car.config.flags) | _DETECTED
                   for car in CLASSIC_BOSCH | NIDEC | RADARLESS | CANFD_STOCK | ALT_RADAR_STOCK | {CAR.HONDA_ACCORD_11G}}
+_ALLOWED_FLAGS[str(CAR.HONDA_INSIGHT)] |= int(HondaFlags.INSIGHT_GAS_OFFSET)
 _BOSCH, _BOSCH_RADARLESS, _BOSCH_ALT_BRAKE = int(HondaFlags.BOSCH), int(HondaFlags.BOSCH_RADARLESS), int(HondaFlags.BOSCH_ALT_BRAKE)
 _NIDEC, _NIDEC_ALT_SCM_MESSAGES = int(HondaFlags.NIDEC), int(HondaFlags.NIDEC_ALT_SCM_MESSAGES)
 _UNSUPPORTED = int(HondaFlags.BOSCH_ALT_RADAR)
 _FIXED = structs.CarParams.FingerprintSource.fixed
 _TRANSMISSIONS = (structs.CarParams.TransmissionType.automatic, structs.CarParams.TransmissionType.cvt)
+# Manual cars with AOL. They send no gearbox message, so panda gets its own word (HondaSafetyFlags.NIDEC_MANUAL) and reads
+# reverse from 0x1A6 REVERSE_LIGHT, as carState does. Every other manual Honda stays without AOL.
+MANUAL_AOL = frozenset((CAR.HONDA_FIT,))
+_MANUAL = structs.CarParams.TransmissionType.manual
 _HONDA_NIDEC, _HONDA_BOSCH = structs.CarParams.SafetyModel.hondaNidec, structs.CarParams.SafetyModel.hondaBosch
 
 
@@ -80,11 +86,16 @@ def _bosch_param(cp, flags, param, expected) -> bool:
   return (param & ~angle_param_mask(param)) == expected and (param & angle_param_mask(param)) == angle_bits
 
 
+def manual_aol(cp) -> bool:
+  return cp.transmissionType == _MANUAL and cp.carFingerprint in MANUAL_AOL and not int(cp.flags) & int(HondaFlags.GAS_INTERCEPTOR)
+
+
 def qualified(cp, *, marked_only=False):
   if (cp.brand != 'honda' or cp.passive or cp.notCar or cp.dashcamOnly or len(cp.safetyConfigs) not in (1, 2) or
       (len(cp.safetyConfigs) == 2 and not (cp.carFingerprint in CANFD_STOCK and
        cp.safetyConfigs[0].safetyModel == structs.CarParams.SafetyModel.noOutput and cp.safetyConfigs[0].safetyParam == 0)) or
-      (cp.fingerprintSource == _FIXED and cp.carFingerprint not in MANUAL_SELECTION_PORTS) or cp.transmissionType not in _TRANSMISSIONS or
+      (cp.fingerprintSource == _FIXED and cp.carFingerprint not in MANUAL_SELECTION_PORTS) or
+      (cp.transmissionType not in _TRANSMISSIONS and not manual_aol(cp)) or
       cp.alternativeExperience not in ((32,) if marked_only else (0, 32))):
     return False
   safety = cp.safetyConfigs[-1]
@@ -131,6 +142,8 @@ def qualified(cp, *, marked_only=False):
         expected |= int(HondaSafetyFlags.NIDEC_PEDAL_AOL)
     if fingerprint == CAR.HONDA_ODYSSEY_TWN and cp.alternativeExperience == 32:
       expected |= 256
+    if cp.transmissionType == _MANUAL and cp.alternativeExperience == 32:
+      expected |= int(HondaSafetyFlags.NIDEC_MANUAL)
     angle_bits = 0
     if flags & int(HondaFlags.MEPS_ANGLE_MODE):
       # the angle bit plus the car's profile, which panda masks out of the Nidec word as it does on Bosch (honda.h)
@@ -145,6 +158,10 @@ def qualified(cp, *, marked_only=False):
             (safety.safetyParam & angle_param_mask(safety.safetyParam)) == angle_bits)
   if fingerprint in CLASSIC_BOSCH and flags & _BOSCH and not flags & _BOSCH_RADARLESS:
     expected = int(bool(flags & _BOSCH_ALT_BRAKE))
+    if flags & int(HondaFlags.INSIGHT_GAS_OFFSET):
+      if not insight_gas_offset_enabled(cp):
+        return False
+      expected |= int(HondaSafetyFlags.INSIGHT_GAS_OFFSET)
     if cp.openpilotLongitudinalControl:
       expected |= int(HondaSafetyFlags.BOSCH_LONG)
       if fingerprint == CAR.ACURA_RDX_3G:

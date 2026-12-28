@@ -1,9 +1,9 @@
 """Enforce the Honda-ATM branch flow on pull requests (docs/BRANCH_WORKFLOW.md).
 
 Rulesets can protect a branch, but they cannot say which branch a pull request comes from. This check does:
-  - Honda-ATM-Staging takes pull requests only from Honda-ATM-Angle-Testing or a Testing snapshot,
+  - Honda-ATM-Staging takes pull requests only from Honda-ATM-Testing or a Testing snapshot,
   - Honda-ATM-Stable takes pull requests only from Honda-ATM-Staging or a Stage snapshot,
-  - Honda-ATM-Angle-Testing takes no pull request from Stage, Stable or Clean (changes move one way), and
+  - Honda-ATM-Testing takes no pull request from Stage, Stable or Clean (changes move one way), and
     no branch named with a tool or agent prefix such as `claude/`,
   - Honda-ATM-Clean is checked by tools/night_star_port/check_clean_branch.py against Honda-ATM-Stable.
 
@@ -19,7 +19,7 @@ import re
 import subprocess
 import sys
 
-STABLE, STAGE, TESTING, CLEAN = 'Honda-ATM-Stable', 'Honda-ATM-Staging', 'Honda-ATM-Angle-Testing', 'Honda-ATM-Clean'
+STABLE, STAGE, TESTING, CLEAN = 'Honda-ATM-Stable', 'Honda-ATM-Staging', 'Honda-ATM-Testing', 'Honda-ATM-Clean'
 LONG_LIVED = (STABLE, STAGE, TESTING, CLEAN)
 PROMOTES_FROM = {STAGE: TESTING, STABLE: STAGE}
 SNAPSHOT_PREFIX = {TESTING: 'promote-testing-', STAGE: 'promote-stage-'}

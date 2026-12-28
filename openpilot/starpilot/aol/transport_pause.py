@@ -12,6 +12,7 @@ from openpilot.starpilot.aol.transport_pause_honda import HondaTransportPause
 from openpilot.starpilot.aol.transport_lag import temporary_lag_intent_current
 from openpilot.starpilot.aol.transport_pause_native import bolt_brake_health_precedes_grant, configured_transport_native, newer_combined_intent_native
 from openpilot.starpilot.aol.panda_faults import blocking_fault_list
+from openpilot.starpilot.aol.late_source_hold import is_held
 from openpilot.starpilot.aol.stale_grace_hold import (grace_refuses_occurrence, in_stale_grace, silent_pause,
   stale_grace_hold_current, stock_lateral_prior)
 from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, SAFETY_MAX_AGE_NS, current_native, native_inventory_matches_cp
@@ -1153,6 +1154,9 @@ class TransportPauseFeedback(HondaTransportPause):
       continuity = bool(not self.session or session == self.session and
         (sequence > self.sequence or sequence == self.sequence and signature == self.signature))
       brand = cp.brand
+      if (brand == 'honda' and current and continuity and latched and not self.failed and not cancel_source_ns and
+          not brake_source_ns and is_held(cp, axis)):
+        return False
       if brand == 'tesla':
         from openpilot.starpilot.car.tesla.aol import brake_availability_pause
         if current and continuity and brake_availability_pause(

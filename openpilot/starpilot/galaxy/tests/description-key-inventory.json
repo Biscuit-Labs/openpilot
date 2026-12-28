@@ -207,6 +207,7 @@
   "lane_change:close_gap_seconds",
   "lane_change:delay",
   "lane_change:enabled",
+  "lane_change:finish_stalled",
   "lane_change:one",
   "lane_change:pace",
   "lane_change:require_cruise",

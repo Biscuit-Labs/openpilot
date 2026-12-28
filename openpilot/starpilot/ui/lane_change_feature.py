@@ -8,6 +8,7 @@ import os
 import stat
 
 from openpilot.common.constants import CV
+from openpilot.starpilot.aol.late_source_hold import supported as accord_angle_mode
 from openpilot.starpilot.lateral.auto_lane_change import steering_capable
 from openpilot.starpilot.lateral.lane_change_preferences import (
   KEY, MAX_BYTES, MAX_SPEED_MPS, MINIMUM_SPEED_MPS, TURN_DESIRE_MAX_SPEED_MPS, TURN_DESIRE_MIN_SPEED_MPS, effective,
@@ -23,6 +24,7 @@ ENABLED = "lane_change:enabled"
 SPEED = "lane_change:speed"
 ONE = "lane_change:one"
 ABORT = "lane_change:abort_blindspot"
+FINISH = "lane_change:finish_stalled"
 AUTO = "lane_change:auto"
 REQUIRE_CRUISE = "lane_change:require_cruise"
 DELAY = "lane_change:delay"
@@ -45,7 +47,8 @@ def confirm_question(request: FeatureSettingsRequest) -> str:
     return "Turn off automatic lane changes? New automatic triggers stop after the preference refresh."
   label = {GUIDANCE: "automatic turn initiation", ENABLED: "lane-change assistance", AUTO: "automatic lane changes",
            REQUIRE_CRUISE: "cruise requirement for automatic lane changes", SPEED: "minimum lane-change speed",
-           ONE: "one lane change per signal", ABORT: "blindspot lane-change abort", PACE: "steering pace", DELAY: "signal delay",
+           ONE: "one lane change per signal", ABORT: "blindspot lane-change abort", FINISH: "help for stalled lane changes",
+           PACE: "steering pace", DELAY: "signal delay",
            WIDTH: "minimum adjacent lane width", CLOSE: "Close lane-change gap", GAP: "lane-change following time",
            TURN: "Force turn desires", TURN_SPEED: "turn desire speed"}[request.key]
   unit = request.display_unit
@@ -57,7 +60,7 @@ def confirm_question(request: FeatureSettingsRequest) -> str:
             "Changes apply after the current signal and maneuver end.")
   checks = ' Lane and blindspot checks remain required.' if request.key == AUTO and request.value == 'On' else ''
   return f"Set {label} to {value}? {timing}{checks}"
-KEYS = frozenset((GUIDANCE, ENABLED, SPEED, ONE, ABORT, AUTO, REQUIRE_CRUISE, DELAY, WIDTH, CLOSE, GAP, PACE, TURN, TURN_SPEED, RESET))
+KEYS = frozenset((GUIDANCE, ENABLED, SPEED, ONE, ABORT, FINISH, AUTO, REQUIRE_CRUISE, DELAY, WIDTH, CLOSE, GAP, PACE, TURN, TURN_SPEED, RESET))
 
 
 def _unit_source(params) -> tuple[bytes | None, bool]:
@@ -125,6 +128,10 @@ class LaneChangeFeature:
       bsm_available = bsm_params is not None and bool(bsm_params.deprecated.enableBsm)
     except (AttributeError, TypeError):
       bsm_available = False
+    try:
+      finish_available = bsm_params is not None and accord_angle_mode(bsm_params)
+    except (AttributeError, TypeError, ValueError):
+      finish_available = False
     rows = [replace(common, key=PACE, label="Lane Change Speed", value=str(round(1.0 + (8.0 - policy.duration_s) * 9.0 / 5.0, 2)),
                     step=1.0, minimum=1.0, maximum=10.0, unit="", available=allowed,
                     reason="Sets how quickly steering moves into the adjacent lane. Higher values change lanes " +
@@ -180,10 +187,17 @@ class LaneChangeFeature:
                                "alerts the driver to take control. The car may still finish the lane change, so be ready to steer " +
                                "back; signal again to retry.")
       rows.insert(next(index for index, row in enumerate(rows) if row.key == ONE) + 1, bsm_row)
+    if finish_available:
+      finish_row = replace(common, key=FINISH, label="Finish Stalled Lane Changes",
+                           value="On" if policy.finish_stalled else "Off", choices=("Off", "On"), available=allowed,
+                           reason="Above 60 mph, steers slightly more toward the new lane when a lane change you started with a " +
+                                  "nudge slows down before the line. Stops when you steer or the blind spot lights. " +
+                                  "Not used with Automatic Lane Changes.")
+      rows.insert(next(index for index, row in enumerate(rows) if row.key == AUTO), finish_row)
 
     defaults = LaneChangePolicy()
     targets = {ENABLED: "On" if defaults.enabled else "Off", ONE: "On" if defaults.one_per_signal else "Off",
-               ABORT: "On" if defaults.abort_on_blindspot else "Off",
+               ABORT: "On" if defaults.abort_on_blindspot else "Off", FINISH: "On" if defaults.finish_stalled else "Off",
                AUTO: "On" if defaults.auto_lane_change else "Off", REQUIRE_CRUISE: "On" if defaults.auto_requires_cruise else "Off",
                CLOSE: "On" if defaults.close_gap else "Off",
                SPEED: str(round(defaults.minimum_speed_mps * multiplier, 3)), DELAY: str(defaults.auto_delay_s),
@@ -221,8 +235,8 @@ class LaneChangeFeature:
       return LaneChangePolicy() if not saved.valid and request.value == "confirm" else None
     if not saved.valid:
       return None
-    if request.key in (ENABLED, ONE, ABORT, AUTO, REQUIRE_CRUISE, CLOSE, TURN) and request.value in ("On", "Off"):
-      field = {ENABLED: "enabled", ONE: "one_per_signal", ABORT: "abort_on_blindspot", AUTO: "auto_lane_change",
+    if request.key in (ENABLED, ONE, ABORT, FINISH, AUTO, REQUIRE_CRUISE, CLOSE, TURN) and request.value in ("On", "Off"):
+      field = {ENABLED: "enabled", ONE: "one_per_signal", ABORT: "abort_on_blindspot", FINISH: "finish_stalled", AUTO: "auto_lane_change",
                REQUIRE_CRUISE: "auto_requires_cruise", CLOSE: "close_gap", TURN: "turn_desires"}[request.key]
       return replace(saved.policy, **{field: request.value == "On"})
     if request.key == PACE:

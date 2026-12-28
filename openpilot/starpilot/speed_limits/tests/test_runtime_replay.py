@@ -62,6 +62,30 @@ class ReplaySM:
     pass
 
 
+def honda_camera_sign(fingerprint, raw, units, frames=12):
+  """Pack the camera's 10 Hz sign frame and the car's unit frame, and decode them with the parsers and carstate.
+
+  units holds each cycle's CAR_SPEED.IMPERIAL_UNIT, None for no unit frame; its last entry repeats.
+  """
+  cp = CarInterface.get_non_essential_params(fingerprint)
+  state = HondaCarState(cp)
+  parsers = state.get_can_parsers(cp)
+  camera, = (parser for parser in parsers.values() if 'CAMERA_MESSAGES' in parser.vl)
+  packer = CANPacker(parsers[Bus.pt].dbc.name)
+  observations = []
+  for i in range(frames):
+    # carstate subscribes to CAR_SPEED on its first update, so a unit frame counts from the second cycle on
+    can = [packer.make_can_msg('CAMERA_MESSAGES', camera.bus, {'SPEED_LIMIT_SIGN': raw})]
+    unit = units[min(i, len(units) - 1)]
+    if unit is not None:
+      can.append(packer.make_can_msg('CAR_SPEED', parsers[Bus.pt].bus, {'IMPERIAL_UNIT': unit}))
+    for parser in parsers.values():
+      parser.update([1_000_000_000 + i * 100_000_000, can])
+    state.update(parsers)
+    observations.append(state.dashboard_limit.observation)
+  return observations
+
+
 class NativeSourceTests(unittest.TestCase):
   def test_brand_carstate_trackers_receive_real_packets(self):
     cases = (
@@ -129,6 +153,40 @@ class NativeSourceTests(unittest.TestCase):
         kind, value = decode()
         self.assertIs(kind, Status.VALID)
         self.assertAlmostEqual(value, expected_mps)
+
+  def test_honda_sign_accepts_only_known_codes(self):
+    for is_metric, accepted in ((False, {*range(97, 114), *range(193, 210)}), (True, {*range(97, 114)})):
+      with self.subTest(is_metric=is_metric):
+        decoded = {raw: honda_sign(raw, is_metric) for raw in range(256)}
+        self.assertEqual({raw for raw, (status, _) in decoded.items() if status is Status.VALID}, accepted)
+        self.assertEqual({raw for raw, (status, _) in decoded.items() if status is Status.ABSENT}, {125})
+        for raw, (_, speed) in decoded.items():
+          self.assertAlmostEqual(speed, (raw - (192 if raw > 192 else 96)) * 5 * 0.44704 if raw in accepted else 0.0)
+    self.assertEqual(honda_sign(200), (Status.UNKNOWN, 0.0))  # units not given
+
+  def test_honda_second_code_range_needs_a_car_that_says_mph(self):
+    unknown, valid = (Status.UNKNOWN, 0.0), (Status.VALID, 17.8816)
+    # The Accord reads the camera frame on its powertrain bus, the radarless Civic on its camera bus
+    for fingerprint, raw, units, expected in (
+      (CAR.HONDA_ACCORD, 200, (1,), valid),
+      (CAR.HONDA_CIVIC_2022, 200, (1,), valid),
+      (CAR.HONDA_ACCORD, 200, (0,), unknown),
+      (CAR.HONDA_CIVIC_2022, 200, (0,), unknown),
+      (CAR.HONDA_ACCORD, 200, (None,), unknown),
+      (CAR.HONDA_ODYSSEY_TWN, 200, (1,), unknown),   # always km/h
+      (CAR.HONDA_ACCORD, 200, (None,) * 11 + (1,), valid),
+      (CAR.HONDA_ACCORD, 200, (1,) * 11 + (0,), unknown),
+      (CAR.HONDA_ACCORD, 220, (1,), unknown),
+      (CAR.HONDA_ACCORD, 1, (1,), unknown),
+      # The first range does not depend on the units
+      (CAR.HONDA_ACCORD, 104, (1,), valid),
+      (CAR.HONDA_ACCORD, 104, (0,), valid),
+      (CAR.HONDA_ACCORD, 104, (None,), valid),
+    ):
+      with self.subTest(fingerprint=fingerprint, raw=raw, units=units):
+        observation = honda_camera_sign(fingerprint, raw, units)[-1]
+        self.assertIs(observation.status, expected[0])
+        self.assertAlmostEqual(observation.speed_mps, expected[1])
 
   def test_invalid_sign_does_not_preserve_previous_limit_and_reconnects(self):
     tracker = Tracker()
@@ -818,6 +876,33 @@ class RuntimeReplayTests(unittest.TestCase):
     assert restarted.result.selection.observation.candidate is not None
     second_identity = restarted.result.selection.observation.candidate.observation_identity.value
     self.assertNotEqual(first_identity, second_identity)
+
+  def test_accord_camera_sign_outranks_vision(self):
+    from openpilot.cereal import messaging
+    from openpilot.starpilot.speed_limits.vision.observation import MODEL_ID
+    mph = 0.44704
+    for unit, expected_source, expected_mph in ((1, 'dashboard', 35), (0, 'vision', 45), (None, 'vision', 45)):
+      with self.subTest(unit=unit):
+        self.setUp()
+        sign = honda_camera_sign(CAR.HONDA_ACCORD, 199, (unit,))[-1]
+        now = sign.observed_ns + 10_000_000
+        dashboard = self.sm['slcDashboardObservation']
+        dashboard.status, dashboard.speedMps, dashboard.episode = sign.status.value, sign.speed_mps, sign.episode
+        dashboard.observedMonoTime, dashboard.validUntilMonoTime = sign.observed_ns, sign.valid_until_ns
+        vision_event = messaging.new_message('slcVisionObservation')
+        vision = vision_event.slcVisionObservation.init('vision')
+        vision.producerSessionId, vision.status, vision.stream, vision.modelId = 'camera', 'valid', 'road', MODEL_ID
+        vision.speedMps, vision.confidence, vision.supportCount, vision.episode, vision.frameId = 45 * mph, 0.9, 2, 1, 1
+        vision.observedMonoTime, vision.validUntilMonoTime, vision.cameraFrameEofBootTime = now, now + 250_000_000, now
+        self.sm.data['slcVisionObservation'] = vision_event.slcVisionObservation
+        for metadata in (self.sm.valid, self.sm.alive, self.sm.updated):
+          metadata['slcVisionObservation'] = True
+        self.sm.advance(now)
+        settings = parse({'SpeedLimitController': True, 'SLCPriority1': 'Dashboard', 'SLCPriority2': 'Vision'})
+        runtime = Runtime(settings, session_id='accord-drive', vision_enabled=True, vision_control_qualified=True)
+        state = runtime.step(self.sm, self.cp, now_ns=now, now_boot_ns=now).message.slcState
+        self.assertEqual(str(state.source), expected_source)
+        self.assertAlmostEqual(state.speedLimit, expected_mph * mph, places=4)
 
   def test_lateral_authority_uses_car_control_axis(self):
     runtime = self.accepted_runtime(parse({'SpeedLimitController': True, 'SLCPriority1': 'Dashboard'}), session_id='axis-drive')

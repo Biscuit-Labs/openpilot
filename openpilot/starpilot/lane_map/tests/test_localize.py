@@ -230,3 +230,29 @@ def test_the_correction_turns_with_the_road():
   assert loc.terms < 0.01 * terms
   loc.place.P[:2, :2] = np.eye(2) * 9.0                                       # not known well enough to go by
   assert loc._turn(math.pi / 2) is None
+
+
+def test_heading_refined_from_edges_on_a_street_without_paint():
+  # nothing painted, and the car's yaw rate is off as if in a bend: the edges have to hold the heading
+  index = straight_index(lines=[0.0], edges=[-3.7, 3.7])
+  err = math.radians(2.0)
+  seen = model_seeing(0.5, lines=[], edges=[-3.7, 3.7], heading_err=err)
+  res = drive(Localizer(), index, seen, gps_east_error=0.0, v=12.0)
+  assert res.status == 'matched'
+  assert res.heading_error == pytest.approx(err, abs=math.radians(0.3))
+  at = np.searchsorted(X_IDXS, 20.0)
+  assert np.all(np.abs(res.edges[:, at] - seen.edges[:, at]) < 0.2)
+
+
+@pytest.mark.parametrize('spoil', ['unsure', 'bent', 'apart'])
+def test_edges_that_do_not_agree_do_not_turn_the_heading(spoil):
+  res = Localizer()._ahead(straight_index().roads[0], 0, np.zeros(2), math.pi / 2, model_seeing(0.0))
+  seen = model_seeing(0.0, heading_err=0.03)
+  assert Localizer._edge_slope(res, seen) == pytest.approx(0.03, abs=0.002)
+  if spoil == 'unsure':
+    seen.edge_stds[:] = 1.0
+  elif spoil == 'bent':                    # both turn off into a side street
+    seen.edges += np.maximum(X_IDXS - 12.0, 0.0) * 0.4
+  else:
+    seen.edges[0] -= 0.1 * X_IDXS
+  assert Localizer._edge_slope(res, seen) is None

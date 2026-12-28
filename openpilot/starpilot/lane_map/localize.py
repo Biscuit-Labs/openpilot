@@ -23,7 +23,7 @@ decided is kept through ambiguous stretches for HOLD_DIST, its confidence fading
 moved a lane over.
 
 Once decided, the heading is refined from the slope between the model's confident lines and the map's over the near
-field, which matters most far ahead (1 degree is 3 m at 190 m).
+field, which matters most far ahead (1 degree is 3 m at 190 m). On a street without paint the road edges do it.
 """
 import json
 import math
@@ -100,6 +100,14 @@ REFINE_NEAR = 12.0         # m ahead within which lines are paired: farther out 
 REFINE_TOL = 0.5           # m: a model line this close to a map line there is the same line
 REFINE_TAU = 1.0           # s
 MAX_HEADING_FIX = math.radians(5)
+# ... and from the road edges where no painted line is sure: they are seen less exactly, so nearer, slower, and only where
+# they are straight against each other
+EDGE_REFINE_X = (4.0, 25.0)    # m ahead
+EDGE_REFINE_STD = 0.6          # m
+EDGE_REFINE_NEAR = 0.8         # m
+EDGE_REFINE_MISFIT = 0.25      # m rms about the slope: past it one of them turns off (a driveway, a corner)
+EDGE_REFINE_AGREE = 0.05       # rad between what the two edges say
+EDGE_REFINE_TAU = 2.0          # s
 # output
 TRACK_STEP = 0.6           # m a map line may move sideways from one road point to the next
 MIN_COVERAGE = 40.0        # m of map ahead for the result to be valid
@@ -765,9 +773,29 @@ class Localizer:
       if ok.sum() >= 3 and len(near) and abs(np.median(near)) < REFINE_TOL:
         xs.append(X_IDXS[win][ok])
         rs.append(r[ok])
-    if not xs:
-      return
-    x, r = np.concatenate(xs), np.concatenate(rs)
-    slope = float(np.polyfit(x, r, 1)[0])
-    self.heading_fix = float(np.clip(self.heading_fix + slope * min(1.0, dt / REFINE_TAU), -MAX_HEADING_FIX, MAX_HEADING_FIX))
+    if xs:
+      slope, tau = float(np.polyfit(np.concatenate(xs), np.concatenate(rs), 1)[0]), REFINE_TAU
+    else:
+      edge = self._edge_slope(res, model)
+      if edge is None:
+        return
+      slope, tau = edge, EDGE_REFINE_TAU
+    self.heading_fix = float(np.clip(self.heading_fix + slope * min(1.0, dt / tau), -MAX_HEADING_FIX, MAX_HEADING_FIX))
     self.refined_t = self.t
+
+  @staticmethod
+  def _edge_slope(res: Result, model: ModelLines) -> float | None:
+    """How the model's road edges turn off the map's (rad), for a street without paint. Without it only GPS's bearing holds
+    the heading there, which lags in a bend: on a curved street it was 3-4 degrees off, a metre at 20 m."""
+    win = (X_IDXS >= EDGE_REFINE_X[0]) & (X_IDXS <= EDGE_REFINE_X[1])
+    x, slopes = X_IDXS[win], []
+    for i in range(2):
+      r = model.edges[i, win] - res.edges[i, win]
+      if not model.edge_stds[i] < EDGE_REFINE_STD or not np.isfinite(r).all():
+        continue
+      slope, start = np.polyfit(x, r, 1)
+      if abs(start) < EDGE_REFINE_NEAR and math.sqrt(np.mean((r - start - slope * x) ** 2)) < EDGE_REFINE_MISFIT:
+        slopes.append(float(slope))
+    if not slopes or max(slopes) - min(slopes) > EDGE_REFINE_AGREE:
+      return None
+    return sum(slopes) / len(slopes)

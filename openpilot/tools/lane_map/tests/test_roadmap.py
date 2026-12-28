@@ -111,3 +111,13 @@ def test_a_drive_off_the_map_gets_no_measurements(roads):
   D.prof['xy'][:, 1] += 500.0
   m, _ = mapmatch.match(D, roads)
   assert not m.value and np.allclose(D.dxy, 0.0)
+
+
+def test_an_edge_only_one_of_many_drives_saw_is_not_the_roads():
+  ds = [drive(f'd{i}', -1.8) for i in range(6)]
+  one = ds[0]
+  k = np.flatnonzero((one.s > 300.0) & (one.s < 500.0))
+  one.d['mv_edges'][k, 0] -= 8.0                                     # a far verge taken for the left edge
+  r = east_road([roadmap.build(f) for f in merge.fuse(ds)])
+  mid = slice(len(r.st) // 4, 3 * len(r.st) // 4)
+  assert np.allclose(r.xy[mid, 1] - r.edge_y[mid, 0], EDGES['east'][0], atol=0.4)

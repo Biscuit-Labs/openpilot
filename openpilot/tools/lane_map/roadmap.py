@@ -33,6 +33,7 @@ BEND_SIGMA = 1.0       # bins (4 m), the same in a bend: 20 m flattened bends of
 BEND = (1 / 400, 1 / 150)  # 1/m, curvature over which the one gives way to the other
 GRADE_SIGMA = 3.0      # bins (12 m)
 LANES_FILTER = 9       # bins (36 m), median filter on the lane count
+EDGE_SHARE = 0.34      # of the drives behind the best-seen edge there: one that fewer saw is not the road's edge
 ROAD_STEP = 2          # bins between points of a 'road' feature (8 m); every bin (4 m) in a bend
 # per-point keys of a 'road' feature (export.split_by_tile cuts them with the points)
 PER_POINT = ('h', 'c', 'g', 'nl', 'w', 'y', 'e')
@@ -155,12 +156,17 @@ def build(fused) -> Road:
 
   edge_y = np.full((nb, 2), np.nan)
   n = np.zeros(nb, dtype=int)
+  seen_by = np.zeros((nb, 2))
+  for bins, _, support, index in edges:
+    sel = (bins >= 0) & (bins < nb)
+    np.maximum.at(seen_by[:, 0 if index == 0 else 1], bins[sel], support[sel])
   for bins, y, support, index in edges:
     sel = (bins >= 0) & (bins < nb)
+    sel[sel] = support[sel] >= EDGE_SHARE * seen_by[bins[sel], 0 if index == 0 else 1]
     b, yy = bins[sel], y[sel] - c[bins[sel]]
     side = 0 if index == 0 else 1
     cur = edge_y[b, side]
-    # the outermost edge where several overlap (a gore)
+    # the outermost edge where several overlap (a gore), of those enough drives saw
     better = np.isnan(cur) | ((yy < cur) if side == 0 else (yy > cur))
     edge_y[b[better], side] = yy[better]
     n[b] = np.maximum(n[b], support[sel])

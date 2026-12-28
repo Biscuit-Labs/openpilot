@@ -452,3 +452,19 @@ and loggerd (services.h) for `starpilotLaneMapState` to be logged.
 3. Planner: the live match and its validity are in place (above) and feed Blendful. Next: Shadow drives on more roads,
    the disagreement tail (lane splits and merges, where the map's line tracking can pick the other branch), and
    showing the shadow statistics in Galaxy.
+
+## Unpainted streets and turn exits (2026-12-28)
+
+Routes 81 and 82, in a development without lane lines.
+
+- The live heading was refined from painted lines only, so on unpainted bends GPS's bearing, which lags, held it: 3-4 degrees
+  off, a metre at 20 m. `Localizer._edge_slope` now takes it from the road edges there.
+- The builder took the outermost edge where several overlap, even one a single drive saw. It now needs `EDGE_SHARE` of the
+  drives behind the best-seen one.
+- Map from 19 older drives, edge gap to the camera at 15 m on unpainted streets, p50/p90: route 81 0.35/0.93 -> 0.17/0.42 m,
+  route 82 0.31/3.48 -> 0.14/0.37 m. On six older held-out drives the p90 heading error in unpainted bends fell on all six, the
+  median on five.
+- Turning on after a turn: in the tightest exits the request falls at 200-300 deg/s, but the angle sent is held to about
+  145 deg/s (`TARGET_RATE_DEG_S`, 0.9 of the EPS's own 170), so the wheel is still 100-150 degrees in when the request is over.
+  Turn Assist adds to it by turning in harder. Limiting it to what the wheel can take back in time was simulated and dropped:
+  the tightest turn ended 0.6-0.9 m wider.

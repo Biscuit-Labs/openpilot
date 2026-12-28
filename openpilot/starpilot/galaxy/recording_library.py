@@ -109,6 +109,7 @@ class RecordingLibrary:
             info.mtime = item.identity[3] // 1_000_000_000
             with os.fdopen(os.dup(item.source_fd), 'rb') as opened:
               archive.addfile(info, CheckedLogReader(opened, item, permitted, deadline))
+        output.flush()  # MediaLease reads the size from the descriptor, which misses bytes still in Python's buffer
         if not permitted() or not source.current():
           raise RecordingMediaChanged
         return MediaLease(source, os.dup(output.fileno()))

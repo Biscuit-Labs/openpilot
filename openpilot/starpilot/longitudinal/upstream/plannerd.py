@@ -21,6 +21,13 @@ from openpilot.starpilot.speed_limits.planner_host import (
 import openpilot.cereal.messaging as messaging
 
 
+def saved_on(params, key: str) -> bool:
+  try:
+    return bool(params.get_bool(key))
+  except Exception:  # unregistered key (stale params library) or unreadable: off, never stop the planner starting
+    return False
+
+
 def main():
   config_realtime_process(5, Priority.CTRL_LOW)
 
@@ -39,8 +46,11 @@ def main():
   from openpilot.starpilot.longitudinal.developer_tuning import read_tuning
   # Faster Lead Takeoff for the upstream planner (StarPilot plannerd's TakeoffPreferences, selfdrive/controls/plannerd.py:370)
   takeoff_preferences = TakeoffPreferences(params) if CP.openpilotLongitudinalControl else None
+  # COAST RULES: Coast to Set Speed and Coast Behind Far Cars, read once at start as in the StarPilot plannerd
   longitudinal_planner = LongitudinalPlanner(CP, developer_tuning=read_tuning(params, CP),
-                                             lead_takeoff=OpLeadTakeoff(takeoff_preferences) if takeoff_preferences is not None else None)
+                                             lead_takeoff=OpLeadTakeoff(takeoff_preferences) if takeoff_preferences is not None else None,
+                                             coast_to_set_speed=saved_on(params, 'HondaCoastToSetSpeed'),
+                                             lead_coast=saved_on(params, 'HondaLeadCoast'))
   replay = 'REPLAY' in os.environ
   slc = SavedSlcLifecycle(params, CP, os.environ) if slc_transport_capable(CP, os.environ) else None
   # FORCE STOP PORT (alpha): None, and the planner stock, unless the Force Stop setting is on at start.

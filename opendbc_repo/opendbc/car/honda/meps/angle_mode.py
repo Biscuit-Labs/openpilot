@@ -44,6 +44,8 @@ Limits (all inside the EPS's own, so its jump-reject fault and its clamps never 
     off: nothing changes during a press, the target stays the plan and the EPS lets go of the wheel by itself
   - Quicker Unwind (QUICK_UNWIND_PARAM, Accord only, default off): below FOLLOW_MAX_SPEED the hand-back toward centre closes
     at up to UNWIND_RATE_DEG_S from a large angle; small angles keep the gentle cap
+  - Turn exit (Accord): hands off, the trajectory stays within TURN_EXIT_LEAD_DEG past a wheel that cannot follow, and comes back
+    to it faster, so the wheel starts out of a tight turn when the plan does
   - not active: the target is the measured angle (the Tesla pattern), so the first target the EPS sees equals its own
     angle.
 """
@@ -97,6 +99,15 @@ OVERRIDE_FOLLOW_PARAM = "HondaEpsOverrideFollow"   # BOOL, default "1" (params_k
 QUICK_UNWIND_PARAM = "HondaEpsQuickUnwind"   # BOOL, default "0" (params_keys.h)
 UNWIND_RATE_DEG_S = 150.0             # hand-back toward centre below FOLLOW_MAX_SPEED: up to this closing rate instead of the cap above
 UNWIND_ANGLE_BP = [30.0, 90.0]        # |trajectory| deg: the cap above up to 30, UNWIND_RATE_DEG_S from 90 (ordinary hand-backs stay gentle)
+# Turn exit (2026-12-25, Accord emulator runs with this sender in the loop): near full lock at parking speed
+# the motor cannot push the tires as far as the plan asks. The wheel stands, the trajectory runs on up to 80 deg past it, and all of
+# that had to come back before the wheel could turn out of the corner (0.6 s late). The trajectory now waits for the wheel, and turns
+# round faster while it is still past it. Never during a press or a hand-back: there the quick reversal kicked the wheel, the kick
+# read as a hand, and the target followed the wheel back into the turn.
+TURN_EXIT_LEAD_DEG = 35.0             # the trajectory is at most this far past the wheel (the EPS pushes with all it has from about here)
+TURN_EXIT_LEAD_S = 0.2                # plus this long at the wheel's own speed: a wheel that turns is not held back
+TURN_EXIT_ACCEL = 2.0                 # x the acceleration limit while the trajectory comes back to the wheel
+TURN_EXIT_MARGIN_DEG = 5.0
 RAW_MAX = 32767
 
 
@@ -248,7 +259,7 @@ class AngleModeSender:
              angle_ready: bool, measured_rate_deg_s: float = 0.0, engage_s: float = ENGAGE_S,
              rate_limit_deg_s: float = 0.0, effort_fade: bool = True, driver_pressed: bool = False,
              override_follow: bool = False, quick_unwind: bool = False, driver_torque: float | None = None,
-             transmission_speed: float = 0.0) -> tuple[int, bool]:
+             transmission_speed: float = 0.0, turn_exit: bool = False) -> tuple[int, bool]:
     driver_holds = self._driver_holds(bool(driver_pressed), driver_torque)
     active = bool(lat_active and angle_ready)
     v_lim = max(float(v_ego), float(transmission_speed) - LIMIT_MARGIN_MS)   # the speed of every limit panda checks
@@ -319,6 +330,11 @@ class AngleModeSender:
       rate_cap = min(rate_cap, closing + abs(self.target_rate))
     rate_max = fade * rate_cap
     accel_max = fade * float(np.interp(v_ego, _VT, TARGET_ACCEL_DEG_S2))
+    turn_exit = turn_exit and not driver_pressed and not self.handback
+    past_plan = abs(self.apply_angle) > abs(float(desired_deg)) + TURN_EXIT_MARGIN_DEG
+    past_wheel = self.apply_angle * float(measured_deg) > 0.0 and abs(self.apply_angle) >= abs(float(measured_deg)) - TURN_EXIT_MARGIN_DEG
+    if turn_exit and past_plan and past_wheel:
+      accel_max *= TURN_EXIT_ACCEL
     err = target - self.apply_angle
     # exact discrete braking curve: the fastest rate from which the trajectory can still stop at the target with
     # accel_max per frame (the continuous sqrt(2*A*e) overshoots by a frame)
@@ -338,6 +354,14 @@ class AngleModeSender:
       wheel = float(measured_deg)
       if (target - self.apply_angle) * (wheel - self.apply_angle) > 0.0:
         self.apply_angle = wheel if abs(wheel - self.apply_angle) < abs(target - self.apply_angle) else target
+    lead = self.apply_angle - float(measured_deg)
+    if turn_exit and lead * float(measured_deg) > 0.0:
+      side = float(np.sign(lead))
+      wheel_rate = max(0.0, side * float(measured_rate_deg_s))   # deg/s toward the trajectory
+      lead_max = TURN_EXIT_LEAD_DEG + TURN_EXIT_LEAD_S * wheel_rate
+      if abs(lead) > lead_max:
+        self.apply_angle = float(measured_deg) + side * lead_max
+        self.apply_rate = side * min(abs(self.apply_rate), wheel_rate)   # it keeps no more speed than the wheel has
     # effort fade: the EPS loop pushes in proportion to (target - wheel), so sending wheel + w * (trajectory - wheel)
     # scales its effort by w. w eases 0 -> 1 (smoothstep) over engage_s after the request rises, so the loop takes the
     # wheel over gently instead of pulling it onto the trajectory at full stiffness. The sent angle still moves at most

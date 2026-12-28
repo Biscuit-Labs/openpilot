@@ -285,7 +285,7 @@ def test_openpilots_plannerd_reads_the_downhill_settings_live(tmp_path):
   class SM(Frame):
     updated, frame = {'modelV2': True}, 0
 
-    def update(self):
+    def update(self, *a, **k):
       if planners and planners[0].updates:
         seen.append(planners[0].downhill_surplus_mps)
       try:

@@ -186,7 +186,7 @@ class TestCarGate:
   def test_flag_off_is_inert(self):
     p = make_planner(coast=False)
     assert not p.coast_to_set
-    assert p.coast_to_set_learner is None
+    assert p.coast_to_set_learner is not None  # Coast Downhills reads the coast decel, whatever this setting says
 
   def test_honda_bosch_with_op_longitudinal_is_active(self):
     p = make_planner(coast=True)

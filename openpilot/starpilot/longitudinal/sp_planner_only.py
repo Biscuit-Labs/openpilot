@@ -27,7 +27,6 @@ SP_ONLY_KEYS = frozenset((
   *(key for name in NAMES for key in SCALARS[name]),
   "LeadApproachBuffer",
   "CurveSpeedController", "CurveSpeedControllerNoLead", "CurveComfortFloor",
-  "CoastDownhills", "DownhillSpeedSurplus",
   "GreenLightAlert", "LeadDepartingAlert",
 ))
 SP_PARTIAL_KEYS = frozenset({"FasterLeadTakeoff"})

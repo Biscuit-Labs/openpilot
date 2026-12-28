@@ -228,6 +228,10 @@ _ARRAY_B_LAYOUT_BY_FW: dict[str, _ArrayBLayout] = {
   "36802-TGG-G060": _ArrayBLayout(
     0x40034C48, 0x40034C50, 18, 24,
   ),
+  # Static only; not yet read live on a drive.
+  "36802-TJB-A040": _ArrayBLayout(
+    0x40035074, 0x4003507C, 18, 24,
+  ),
   "36802-TJB-A050": _ArrayBLayout(
     0x400350B4, 0x400350BC, 18, 24,
   ),

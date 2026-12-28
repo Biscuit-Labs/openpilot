@@ -163,7 +163,6 @@ def test_switched_on_during_a_change_waits_for_the_next(side):
 
 
 BLOCKED = {
-  "time before start": {"until_s": 1.0},
   "blind spot": {"car": lambda s: {"leftBlindspot" if s < 0 else "rightBlindspot": True}},
   "blinker off": {"car": lambda s: {"leftBlinker": False, "rightBlinker": False}},
   "hazard lights": {"car": lambda s: {"leftBlinker": True, "rightBlinker": True}},
@@ -187,9 +186,13 @@ BLOCKED = {
 @pytest.mark.parametrize("side", SIDES)
 @pytest.mark.parametrize("name", BLOCKED)
 def test_each_guard_keeps_it_off(name, side):
-  spec = dict(BLOCKED[name])
-  until = spec.pop("until_s", None)
-  rows, _ = drive(side, 5e-4, seconds=until or 6.0, at=lambda t: {k: f(side) for k, f in spec.items()})
+  rows, _ = drive(side, 5e-4, seconds=6.0, at=lambda t: {k: f(side) for k, f in BLOCKED[name].items()})
+  assert not rows[:, 1].any()
+
+
+@pytest.mark.parametrize("side", SIDES)
+def test_finish_stays_off_before_start(side):
+  rows, _ = drive(side, 5e-4, seconds=1.0)
   assert not rows[:, 1].any()
 
 
@@ -268,7 +271,7 @@ def test_document_field_only_when_on_and_old_documents_read():
   v6 = {**document, "version": 6}
   assert decode(json.dumps(v6).encode()) is None
   with pytest.raises(ValueError):
-    to_value(replace(LaneChangePolicy(), finish_stalled=1))  # ty: ignore[invalid-argument-type]
+    to_value(replace(LaneChangePolicy(), finish_stalled=1))
 
 
 def test_switching_off_is_immediate_and_on_waits_for_the_next_change():

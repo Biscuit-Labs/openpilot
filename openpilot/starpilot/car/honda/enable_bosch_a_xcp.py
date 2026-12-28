@@ -963,8 +963,8 @@ Honda Bosch-A XCP setup tool. What this does:
 def _auto_derive_layout(survey_res: dict, *, radar_fw: str, xcp, backup_dir: Path, auto_info: dict) -> None:
   """Survey status "ok": store the derived layout as a candidate and prove it parked (read-only RAM reads).
 
-  Pass: the candidate stays and the toggles go ON so xcpd runs in shadow; assist and lead policy remain gated off until the drive
-  check verifies the layout. Fail: status rejected_parked, toggles untouched. Any other survey status stores nothing.
+  Pass or no_live_slot: the candidate stays and the toggles go ON so xcpd runs in shadow; assist and lead policy remain gated off
+  until the drive check verifies the layout. Any other fail: status rejected_parked, toggles untouched. Any other survey status stores nothing.
   """
   from openpilot.starpilot.car.honda import xcp_derived_layout as dl
 
@@ -985,21 +985,22 @@ def _auto_derive_layout(survey_res: dict, *, radar_fw: str, xcp, backup_dir: Pat
   check = dl.parked_check(xcp.read_ram, doc["layout"])
   auto_info["parked_check"] = check
   try:
-    dl.record_parked_result(radar_fw, check, Path(backup_dir))
+    doc = dl.record_parked_result(radar_fw, check, Path(backup_dir))
   except OSError as exc:
     print(f"WARNING: could not record the parked check ({exc}); nothing was enabled.", file=sys.stderr)
     return
-  if not check.get("ok"):
+  if doc is None or doc["status"] != dl.CANDIDATE:
     print(f"Derived layout REJECTED by the parked check ({check.get('reason')}). Toggles stay locked; send the survey to the devs.")
     return
+  outcome = "Derived layout passed the parked check" if check.get("ok") else "The radar saw nothing while parked (not a failure)"
   params = _make_params()
   capable, why = _car_capable(params)
   if not capable:
-    print(f"Derived layout passed the parked check, but the toggles were NOT turned on: {why}.")
+    print(f"{outcome}, but the toggles were NOT turned on: {why}.")
     return
   _auto_enable_toggles(params)
   auto_info["toggles"] = list(AUTO_TOGGLE_KEYS)
-  print("Derived layout passed the parked check. It now runs read-only on your drives; XCP Radar Assist will "
+  print(f"{outcome}. The layout now runs read-only on your drives; XCP Radar Assist will "
         + "unlock after it is verified (about 10 minutes of lead tracking over 2 drives). Restart openpilot / reboot.")
 
 
@@ -1038,7 +1039,7 @@ def _auto_finish(result: dict, *, radar_fw: str, xcp, backup_dir: Path, args) ->
   _auto_derive_layout(survey_res, radar_fw=radar_fw, xcp=xcp, backup_dir=backup_dir, auto_info=result["auto"])
   print(
     f"\nNEXT STEP: send this file to the Biscuit Labs devs so FW {radar_fw} can be added:\n  {survey_out}\n"
-    + "After they add it and you update, run --auto --parked again."
+    + "After they add it and you update, XCP Radar Assist unlocks by itself if its toggle is on. No need to run this again."
   )
 
 

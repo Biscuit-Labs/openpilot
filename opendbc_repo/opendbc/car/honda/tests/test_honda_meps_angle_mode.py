@@ -1079,3 +1079,60 @@ def test_a_steady_push_is_a_hand_whatever_the_wheel_speed_says():
   s = cam.AngleModeSender(PROFILE)
   held = [s._driver_holds(True, s._hand_torque(3000.0, 800.0 * (k % 3)), 3000.0) for k in range(40)]   # a wheel speed that jumps about
   assert any(held) and held.index(True) <= round(cam.FOLLOW_HOLD_RAW_S / cam.DT_CTRL)
+
+
+def turn(v=2.0, stall=300.0, **kw):
+  """A plan to 440 deg and back at 300 deg/s with a wheel that stalls at `stall`. Returns sent angles, wheel, plan, sender per frame."""
+  s = cam.AngleModeSender(PROFILE); wheel, out = 250.0, []
+  s.update(False, 0.0, wheel, v, True)
+  plan = [440.0] * 350 + [max(0.0, 440.0 - 3.0 * k) for k in range(300)]
+  for p in plan:
+    new = float(np.clip(s.out_angle, wheel - 2.5, min(wheel + 2.5, stall))); rate = (new - wheel) / cam.DT_CTRL; wheel = new
+    s.update(True, p, wheel, v, True, rate, cam.ENGAGE_FADE_S, override_follow=True, **kw)
+    out.append((s.out_angle, wheel, p, s.apply_angle))
+  return np.array(out)
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_turn_exit_waits_for_a_stalled_wheel(sign):
+  off, on = turn(), turn(turn_exit=True)
+  assert off[:350, 3].max() - 300.0 > 100.0                                   # the trajectory runs away from a wheel that cannot follow
+  assert on[:350, 3].max() - 300.0 <= cam.TURN_EXIT_LEAD_DEG + 5.0
+  leaves = lambda r: int(np.argmax(r[350:, 1] < 295.0))                       # noqa: E731
+  assert leaves(on) * cam.DT_CTRL < leaves(off) * cam.DT_CTRL - 0.2           # and the wheel starts out of the turn sooner
+  assert np.abs(np.diff(on[:, 0])).max() <= max(cam.ANGLE_STEP_DEG) + 1e-9    # the step panda and the EPS allow still holds
+  a, b = cam.AngleModeSender(PROFILE), cam.AngleModeSender(PROFILE)           # left and right are the same
+  for s, g in ((a, 1.0), (b, sign)):
+    s.update(False, 0.0, 250.0 * g, 2.0, True)
+    for p in [440.0] * 200 + [200.0] * 100:
+      s.update(True, p * g, 250.0 * g, 2.0, True, 0.0, cam.ENGAGE_FADE_S, turn_exit=True)
+  assert a.out_angle == pytest.approx(b.out_angle * sign, abs=1e-9)
+
+
+def test_turn_exit_leaves_a_wheel_that_follows_alone():
+  # the wheel keeps up, winding into the turn and holding: no difference to the setting off
+  off, on = turn(stall=500.0), turn(stall=500.0, turn_exit=True)
+  assert np.abs(off[:350] - on[:350]).max() < 1e-9
+
+
+def test_turn_exit_is_off_during_a_press_and_the_hand_back():
+  # 12-25 emulator (jar1971): the quick reversal right after a release kicked the wheel, and the kick read as a hand
+  def go(**kw):
+    s = cam.AngleModeSender(PROFILE); s.update(False, 0.0, 230.0, 4.0, True); out = []
+    for k in range(260):
+      pressed = k < 120
+      s.update(True, 235.0 - (0.0 if k < 90 else 1.5 * (k - 90)), 230.0, 4.0, True, 0.0, cam.ENGAGE_FADE_S,
+               driver_pressed=pressed, override_follow=True, driver_torque=2000.0 if pressed else 0.0, **kw)
+      out.append((s.out_angle, s.handback))
+    return out
+  off, on = go(), go(turn_exit=True)
+  n = next((k for k in range(120, 260) if not off[k][1]), 260)
+  assert n > 130 and off[:n] == on[:n]
+
+
+def test_turn_exit_is_for_the_accord_only(angle_file, monkeypatch):
+  seen = []
+  update = cam.AngleModeSender.update
+  monkeypatch.setattr(cam.AngleModeSender, "update", lambda self, *a, **k: (seen.append(k["turn_exit"]), update(self, *a, **k))[1])
+  ci = clarity(); ready(ci); e4(ci, True, 5.0, 0.0)
+  assert seen and not any(seen)

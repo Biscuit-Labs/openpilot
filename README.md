@@ -69,7 +69,7 @@ What happens while it runs (takes up to 3 minutes; openpilot pauses its car conn
 3. **Single-byte unlock + readback verification:** Sets only `byte[7]` (`48` B payloads) or `byte[6]` (`47` B `TLA`/`TGG` payloads) to `0x01`, verifies `22 FD 07` readback, and confirms live XCP `CONNECT` + `SEED/KEY` + 64-byte flash banner read.
 4. **Firmware handling:**
    - **Pre-mapped firmware (in table below):** Unlocks **XCP Radar Assist (Bosch-A)** immediately and sets it **On**. The setup row changes to **Done** (greyed out), and **Lock XCP (back to stock)** appears below it.
-   - **Unmapped `36802-*` firmware:** Runs a targeted flash survey, derives a candidate `Array B` layout, and runs a read-only parked sanity check. On your next drives, `xcpd` runs read-only while `DriveVerifier` compares XCP against camera-derived `radarState.leadOne` (assist and lead policy stay off until verified). Once it reaches **2+ drives** and **600 s** of matched lead time with **≥ 95% agreement** inside 40 m, the layout promotes to **verified** and **XCP Radar Assist** unlocks automatically.
+   - **Unmapped `36802-*` firmware:** Runs a targeted flash survey, derives a candidate `Array B` layout, and runs a read-only parked sanity check (if the radar sees nothing while parked, the drive check decides). On your next drives, `xcpd` runs read-only while `DriveVerifier` compares XCP against camera-derived `radarState.leadOne` (assist and lead policy stay off until verified). Once it reaches **2+ drives** and **600 s** of matched lead time with **≥ 95% agreement** inside 40 m, the layout promotes to **verified** and **XCP Radar Assist** unlocks automatically.
 
 ---
 

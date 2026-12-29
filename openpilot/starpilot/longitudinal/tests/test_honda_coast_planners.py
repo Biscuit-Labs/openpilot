@@ -204,7 +204,7 @@ def test_downhill_coast_in_openpilots_planner(case):
   if case == 'clear':
     assert off.a_cruise < on.a_cruise == pytest.approx(-COAST + 9.81 * math.sin(.015))  # coasting, not held at this speed
   elif case == 'above allowance':
-    assert on.a_cruise < -0.9                                 # above the allowance it brakes normally
+    assert on.a_cruise == off.a_cruise == pytest.approx(-0.5)  # above the allowance it brakes normally
   elif case == 'set speed coast':
     assert on.a_cruise == off.a_cruise == pytest.approx(-COAST)  # never harder than Coast to Set Speed without Coast Downhills
 

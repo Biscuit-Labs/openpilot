@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace as NS
+from typing import Any
 import unittest
 from unittest.mock import Mock, patch
 
@@ -64,8 +65,9 @@ class TestExperimentalPersistence(unittest.TestCase):
 
   def test_lateral_maneuver_toggle_keeps_the_saved_mode(self):
     self.params.put_bool("ExperimentalMode", True, block=True)
+    layout: Any = NS(_params=self.params, _joystick_toggle=Mock(), _long_maneuver_toggle=Mock())
     for state in (True, False):
-      DeveloperLayout._on_lat_maneuver_mode(NS(_params=self.params, _joystick_toggle=Mock(), _long_maneuver_toggle=Mock()), state)
+      DeveloperLayout._on_lat_maneuver_mode(layout, state)
       self.assertEqual(self.params.get_bool("LateralManeuverMode"), state)
       self.assertEqual(self.saved_raw(), b"1")
 

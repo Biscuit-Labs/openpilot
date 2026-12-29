@@ -26,16 +26,16 @@ class TestPlannerSelection(unittest.TestCase):
     self.params = Params(temporary.name)
     self.path = Path(self.params.get_param_path(KEY))
 
-  def test_default_on_exact_off_and_invalid_sources(self):
-    self.assertEqual((read_selection(self.params).starpilot, read_selection(self.params).valid), (True, True))
-    for raw, starpilot, valid in ((b'0', False, True), (b'1', True, True), (b'0\n', True, False),
-                                 (b'', True, False), (b'garbage', True, False), (b'0' * 9, True, False)):
+  def test_default_off_exact_on_and_invalid_sources(self):
+    self.assertEqual((read_selection(self.params).starpilot, read_selection(self.params).valid), (False, True))
+    for raw, starpilot, valid in ((b'0', False, True), (b'1', True, True), (b'1\n', False, False),
+                                 (b'', False, False), (b'garbage', False, False), (b'1' * 9, False, False)):
       self.path.write_bytes(raw)
       value = read_selection(self.params)
       self.assertEqual((value.starpilot, value.valid), (starpilot, valid))
     self.path.unlink()
     self.path.symlink_to(self.params.root / 'missing')
-    self.assertTrue(read_selection(self.params).starpilot)
+    self.assertFalse(read_selection(self.params).starpilot)
     self.assertFalse(read_selection(self.params).valid)
 
   def test_off_calls_only_separate_upstream_entrypoint(self):
@@ -48,8 +48,9 @@ class TestPlannerSelection(unittest.TestCase):
     self.assertEqual(calls, ['openpilot.starpilot.longitudinal.upstream.plannerd', 'upstream_loop'])
 
   def test_on_never_imports_upstream_and_latches_during_loop(self):
+    self.path.write_bytes(b'1')
     def starpilot():
-      self.assertTrue(save_selection(self.params, 'Off', None, authorized=lambda: True))
+      self.assertTrue(save_selection(self.params, 'Off', b'1', authorized=lambda: True))
       # Existing selected process is not swapped by a preference write.
       return 'same_starpilot_session'
     self.assertEqual(run_selected(self.params, starpilot, importer=lambda _: self.fail('Upstream imported while On')),

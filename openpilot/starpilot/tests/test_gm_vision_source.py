@@ -205,7 +205,7 @@ class TestGmVisionSource(unittest.TestCase):
               patch.object(plannerd.messaging, 'SubMaster', return_value=sm),
               patch.object(plannerd.messaging, 'PubMaster')):
           with self.assertRaises(EndLoop):
-            plannerd.main()
+            plannerd.starpilot_main()
           self.assertTrue(runtime.call_args.kwargs['vision_enabled'])
           self.assertTrue(runtime.call_args.kwargs['vision_display_qualified'])
           self.assertFalse(runtime.call_args.kwargs['vision_control_qualified'])

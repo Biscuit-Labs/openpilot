@@ -229,7 +229,7 @@ class TestGmFeatureRuntime(unittest.TestCase):
               patch.object(plannerd.messaging, 'PubMaster'),
               patch.dict('os.environ', {}, clear=True)):
           with self.assertRaises(EndLoop):
-            plannerd.main()
+            plannerd.starpilot_main()
           self.assertEqual(curve.call_count, int(not disabled))
           self.assertEqual(profile.call_count, int(not disabled))
           slc.assert_called_once()

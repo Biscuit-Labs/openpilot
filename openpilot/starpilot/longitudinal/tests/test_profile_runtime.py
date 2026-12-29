@@ -537,7 +537,7 @@ class ProfileRuntimeTests(unittest.TestCase):
                               side_effect=lambda source=sm: (source.logMonoTime['modelV2'], source.logMonoTime['modelV2'], 0)),
             mock.patch.dict('os.environ', environment, clear=True)):
         with self.assertRaises(EndLoop):
-          plannerd.main()
+          plannerd.starpilot_main()
       self.assertEqual(len(publisher.plans), 32)
       results.append(publisher.plans[-1])
     self.assertNotEqual(results[0], results[1])

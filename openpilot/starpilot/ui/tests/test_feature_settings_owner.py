@@ -35,6 +35,7 @@ class FeatureSettingsOwnerFixture(unittest.TestCase):
     self.temp = tempfile.TemporaryDirectory()
     self.addCleanup(self.temp.cleanup)
     self.params = Params(self.temp.name)
+    self.params.put_bool("UseStarPilotLongitudinalPlanner", True, block=True)
     self.allowed = True
     self.groups = []
     self.fingerprint = "TOYOTA COROLLA TSS2"

@@ -82,7 +82,7 @@ def test_toyota_actual_default_plannerd_constructs_requested_hosts(tmp_path):
         patch.object(plannerd, 'CurveHost', wraps=CurveHost),
         patch.dict('os.environ', {}, clear=True)):
     with pytest.raises(EndLoop):
-      plannerd.main()
+      plannerd.starpilot_main()
     profiles.assert_called_once()
     assert 'slcState' in publisher.call_args.args[0]
     assert 'starpilotLongitudinalPlan' in publisher.call_args.args[0]

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
 
+from openpilot.starpilot.feature_capabilities import longitudinal_supported
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.speed_limits import acceptance as acc
 from openpilot.starpilot.speed_limits import offset_document as od
@@ -21,6 +22,10 @@ ADVANCE_KEYS = ('SLCAdvanceHigherSeconds', 'SLCAdvanceLowerSeconds')
 ADVANCE_SECONDS = range(11)
 ADVANCE_BYTES = tuple(str(seconds).encode() for seconds in ADVANCE_SECONDS)
 
+SET_SPEED_KEY = 'SLCSetSpeedMode'
+SET_SPEED_CHOICES = ('Limit Only', 'Adjust Down Only', 'Adjust Up & Down')
+SET_SPEED_BYTES = tuple(str(i).encode() for i in range(len(SET_SPEED_CHOICES)))
+
 PEDAL_OVERRIDE_KEY = 'SLCOverrideMode'
 PEDAL_OVERRIDE_CHOICES = ('Resume the adjusted limit', 'Hold the speed you reached', 'Use your SET speed')
 PEDAL_OVERRIDE_BYTES = (b'0', b'1', b'2')
@@ -28,6 +33,16 @@ WHEEL_OVERRIDE_KEY = 'SLCWheelOverride'
 VISION_MINIMUM_KEY = 'SLCVisionMinimumMPH'
 VISION_MINIMUM_MPH = (0, *range(5, 31))
 VISION_MINIMUM_BYTES = tuple(str(mph).encode() for mph in VISION_MINIMUM_MPH)
+
+
+class SetSpeedMode(IntEnum):
+  LIMIT_ONLY = 0
+  DOWN_ONLY = 1
+  UP_AND_DOWN = 2
+
+
+def software_set_supported(cp) -> bool:
+  return longitudinal_supported(cp) and getattr(cp, 'pcmCruise', None) is False
 
 
 class PedalOverride(IntEnum):
@@ -50,10 +65,10 @@ class Settings:
   advance_lower_seconds: int = 0
   pedal_override: PedalOverride = PedalOverride.OFF
   wheel_override: bool = False
-  # Tesla set-speed rule: SLC writes SET on this car (Comma can set speed on Tesla dashboard is on). The planner host
-  # reads the switch; nothing saved under SLC's own keys sets it.
+  # The host qualifies the saved mode or the independent Tesla dashboard switch.
   set_speed_rule: bool = False
   vision_minimum_mps: float = 0.0
+  set_speed_mode: SetSpeedMode = SetSpeedMode.LIMIT_ONLY
 
 
 def _bool(values: Mapping[str, object], key: str, default: bool = False) -> bool:
@@ -102,6 +117,9 @@ def parse(values: Mapping[str, object]) -> Settings:
     pedal_override = values.get(PEDAL_OVERRIDE_KEY, PedalOverride.SPEED_REACHED.value)
     if type(pedal_override) is not int or pedal_override not in (0, 1, 2):
       pedal_override = PedalOverride.OFF.value
+    set_speed = values.get(SET_SPEED_KEY)
+    if type(set_speed) is not int or set_speed not in range(len(SET_SPEED_CHOICES)):
+      set_speed = 0
     vision_minimum = values.get(VISION_MINIMUM_KEY, 0)
     if type(vision_minimum) is not int or vision_minimum not in VISION_MINIMUM_MPH:
       vision_minimum = 0
@@ -109,7 +127,7 @@ def parse(values: Mapping[str, object]) -> Settings:
     return Settings(control, display, sel.SelectionPolicy(mode, slots, True), policy, offsets,
                     requested=control, advance_higher_seconds=higher, advance_lower_seconds=lower,
                     pedal_override=PedalOverride(pedal_override), wheel_override=values.get(WHEEL_OVERRIDE_KEY) is True,
-                    vision_minimum_mps=vision_minimum * od.MPH_TO_MPS)
+                    vision_minimum_mps=vision_minimum * od.MPH_TO_MPS, set_speed_mode=SetSpeedMode(set_speed))
   except (ValueError, OverflowError) as error:
     return _disabled(str(error))
 
@@ -120,6 +138,9 @@ SAVED_KEYS = ("SpeedLimitController", "ShowSpeedLimits", "IsMetric", *SOURCE_PRI
 
 def read_params(params) -> Settings:
   values = {WHEEL_OVERRIDE_KEY: read_saved(params, WHEEL_OVERRIDE_KEY, 1) == (b'1', True)}
+  raw_mode, readable_mode = read_saved(params, SET_SPEED_KEY, 1)
+  if readable_mode and raw_mode in SET_SPEED_BYTES:
+    values[SET_SPEED_KEY] = int(raw_mode)
   raw_minimum, readable_minimum = read_saved(params, VISION_MINIMUM_KEY, 2)
   if readable_minimum and raw_minimum in VISION_MINIMUM_BYTES:
     values[VISION_MINIMUM_KEY] = int(raw_minimum)

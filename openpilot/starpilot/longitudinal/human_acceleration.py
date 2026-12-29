@@ -12,6 +12,14 @@ from openpilot.cereal import log
 
 CITY_SPEED_LIMIT = 25.  # m/s, FrogPilot CITY_SPEED_LIMIT
 
+# comma's former cruise max-accel curve; the HumanAcceleration cap outside End to End still builds on it.
+A_CRUISE_MAX_VALS = [1.6, 1.2, 0.8, 0.6]
+A_CRUISE_MAX_BP = [0., 10.0, 25., 40.]
+
+
+def get_max_accel(v_ego: float) -> float:
+  return float(np.interp(v_ego, A_CRUISE_MAX_BP, A_CRUISE_MAX_VALS))
+
 
 def applies(personality) -> bool:
   """Relaxed and standard only (owner, 2026-11-10): aggressive keeps the planner's own max accel. AccelBoost is

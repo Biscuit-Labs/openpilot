@@ -68,7 +68,7 @@ def state_current(sm, observation, producer_session: str, now_ns: int):
 
 def command_applicable(command, state, observation, producer_session: str, now_ns: int, selected_mps: float, *,
                        long_active: bool, button_event: bool) -> bool:
-  """Tesla set-speed rule: whether card may write this SLC command's target into software SET now."""
+  """Whether card may write this SLC command's target into software SET now."""
   if state is None or button_event or not long_active or not state.hasAccepted:
     return False
   # Adopt limits early: the accepted limit is the upcoming Maps boundary's, not the road's current one, so the command

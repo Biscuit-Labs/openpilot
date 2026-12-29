@@ -10,6 +10,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.ldw import LaneDepartureWarning
 from openpilot.starpilot.conditional_mode.projection import paired_clocks_ns
 from openpilot.starpilot.feature_runtime import slc_transport_capable
+from openpilot.starpilot.longitudinal.downhill_coast import read_surplus
 from openpilot.starpilot.longitudinal.lead_takeoff_op import OpLeadTakeoff
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import TakeoffPreferences
 from openpilot.starpilot.longitudinal.upstream import force_stop_port, lane_change_gap_port, wheel_coast_port
@@ -19,6 +20,13 @@ from openpilot.starpilot.speed_limits.planner_host import (
   SLC_ACTIONS, SLC_CRUISE_EVENTS, SavedSlcLifecycle, action_from_message, cruise_event_from_message, receive_slc_events,
 )
 import openpilot.cereal.messaging as messaging
+
+
+def saved_on(params, key: str) -> bool:
+  try:
+    return bool(params.get_bool(key))
+  except Exception:  # unregistered key (stale params library) or unreadable: off, never stop the planner starting
+    return False
 
 
 def main():
@@ -39,8 +47,11 @@ def main():
   from openpilot.starpilot.longitudinal.developer_tuning import read_tuning
   # Faster Lead Takeoff for the upstream planner (StarPilot plannerd's TakeoffPreferences, selfdrive/controls/plannerd.py:370)
   takeoff_preferences = TakeoffPreferences(params) if CP.openpilotLongitudinalControl else None
+  # COAST RULES: Coast to Set Speed and Coast Behind Far Cars, read once at start as in the StarPilot plannerd
   longitudinal_planner = LongitudinalPlanner(CP, developer_tuning=read_tuning(params, CP),
-                                             lead_takeoff=OpLeadTakeoff(takeoff_preferences) if takeoff_preferences is not None else None)
+                                             lead_takeoff=OpLeadTakeoff(takeoff_preferences) if takeoff_preferences is not None else None,
+                                             coast_to_set_speed=saved_on(params, 'HondaCoastToSetSpeed'),
+                                             lead_coast=saved_on(params, 'HondaLeadCoast'))
   replay = 'REPLAY' in os.environ
   slc = SavedSlcLifecycle(params, CP, os.environ) if slc_transport_capable(CP, os.environ) else None
   # FORCE STOP PORT (alpha): None, and the planner stock, unless the Force Stop setting is on at start.
@@ -68,7 +79,10 @@ def main():
   # the takeoff port keys its state on the drive id, so it needs deviceState even with SLC and Force Stop off
   device_only = (['deviceState'] if (takeoff_preferences is not None or wheel is not None) and 'deviceState' not in optional + stop_inputs
                  else [])
-  unchecked = optional + stop_inputs + device_only
+  # DOWNHILL PORT: Coast Downhills needs a fresh pitch (and the drive id, subscribed above for the takeoff port)
+  downhill = CP.openpilotLongitudinalControl and not icbm_planner
+  motion = ['deviceMotion'] if downhill and 'deviceMotion' not in optional + stop_inputs else []
+  unchecked = optional + stop_inputs + device_only + motion
   sm = messaging.SubMaster(native_inputs + unchecked, poll='modelV2',
                            ignore_alive=unchecked, ignore_valid=unchecked, ignore_avg_freq=unchecked)
   if icbm_planner:
@@ -78,6 +92,7 @@ def main():
   action_sock = messaging.sub_sock('slcAction', conflate=False) if optional else None
   pending_actions, pending_cruise = deque(maxlen=64), deque(maxlen=64)
   drive_start_ns = 0
+  downhill_read_ns = -1_000_000_000
 
   while True:
     if slc is not None and not replay:
@@ -104,6 +119,10 @@ def main():
             kind = str(event.slcAction.kind)
             if slc is not None and kind in SLC_ACTIONS:
               pending_actions.append(action_from_message(event))
+
+      if downhill and not 0 <= now_ns - downhill_read_ns < 1_000_000_000:
+        downhill_read_ns = now_ns
+        longitudinal_planner.downhill_surplus_mps = read_surplus(params)
 
       output = slc.step(sm, now_ns, pending_actions, pending_cruise, drive_changed=drive_changed) if slc is not None else None
       ceiling = output.result.ceiling if output is not None else None

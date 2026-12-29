@@ -61,7 +61,7 @@ from openpilot.starpilot.speed_limits.offset_document import MPH_TO_MPS
 from openpilot.starpilot.speed_limits.runtime_settings import (
   ADVANCE_BYTES, ADVANCE_KEYS, CONFIRMATION_CHOICES,
   PEDAL_OVERRIDE_BYTES, PEDAL_OVERRIDE_CHOICES, PEDAL_OVERRIDE_KEY, SOURCE_PRIORITY_KEYS, WHEEL_OVERRIDE_KEY, PedalOverride,
-  VISION_MINIMUM_KEY, VISION_MINIMUM_MPH,
+  SET_SPEED_BYTES, SET_SPEED_CHOICES, SET_SPEED_KEY, SetSpeedMode, software_set_supported, VISION_MINIMUM_KEY, VISION_MINIMUM_MPH,
 )
 from opendbc.car.honda.cluster_profile import CLUSTER_KEY, cluster_supported
 from openpilot.starpilot.aol.vehicle import policy_for as aol_policy_for
@@ -75,7 +75,7 @@ from openpilot.starpilot.lateral.torque_settings import DOCUMENT_KEY, LEGACY_KEY
 from openpilot.starpilot.ui.torque_feature import TorqueFeature
 from openpilot.starpilot.ui.controller_feature import ControllerFeature, SETUP_ACTION
 from openpilot.starpilot.ui.slc_offset_feature import SlcOffsetOwner
-from openpilot.starpilot.ui.slc_policy_feature import SLC_ADVANCE_CHOICES, VISION_MINIMUM_CHOICES, policy_rows, vision_minimum_row
+from openpilot.starpilot.ui.slc_policy_feature import SLC_ADVANCE_CHOICES, VISION_MINIMUM_CHOICES, policy_rows, set_speed_row, vision_minimum_row
 from openpilot.starpilot.longitudinal.profile_preferences import read_document_value, read_profile_health
 from openpilot.starpilot.ui.long_profile_feature import (
   LongProfileFeature,
@@ -697,6 +697,36 @@ class FeatureSettingsOwner:
     return commit_exact(self.params, key="HondaBoschCoast", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
                         expected=request.expected, authorized=authorized, temp_prefix=".honda-bosch-coast-").verified
 
+  def _honda_bosch_coast_to_set_speed_capability(self):
+    """Same car gate as Coast Before Braking: the Honda Bosch-A cars with openpilot longitudinal the planner rule runs on."""
+    return self._honda_bosch_coast_capability()
+
+  def _apply_honda_bosch_coast_to_set_speed(self, request):
+    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
+      return False
+    def authorized():
+      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
+              request.capability is not None and
+              request.capability == self._honda_bosch_coast_to_set_speed_capability() and
+              self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
+    return commit_exact(self.params, key="HondaCoastToSetSpeed", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
+                        expected=request.expected, authorized=authorized, temp_prefix=".honda-coast-to-set-speed-").verified
+
+  def _honda_lead_coast_capability(self):
+    """Same car gate as Coast Before Braking: the Honda Bosch-A cars with openpilot longitudinal the planner rule runs on."""
+    return self._honda_bosch_coast_capability()
+
+  def _apply_honda_lead_coast(self, request):
+    if not request.confirmation or request.value not in ("Off", "On") or request.dependencies:
+      return False
+    def authorized():
+      return (bool(request.vehicle_fingerprint) and self.vehicle_fingerprint() == request.vehicle_fingerprint and
+              request.capability is not None and
+              request.capability == self._honda_lead_coast_capability() and
+              self.authority("parked_preferences") and request.expected in (None, b"0", b"1"))
+    return commit_exact(self.params, key="HondaLeadCoast", max_bytes=8, raw=b"1" if request.value == "On" else b"0",
+                        expected=request.expected, authorized=authorized, temp_prefix=".honda-lead-coast-").verified
+
   def _toyota_sng_capability(self):
     from opendbc.car.toyota.sng import eligible
     cp = self.vehicle_params()
@@ -1194,6 +1224,7 @@ class FeatureSettingsOwner:
           self._honda_angle_understeer_capability() is not None or
           self._honda_bosch_launch_tune_capability() is not None or
           self._honda_bosch_coast_capability() is not None or
+          self._honda_bosch_coast_to_set_speed_capability() is not None or
           preap_radar_capability(self.vehicle_params()) is not None):
         rows.append(FeatureRow("", "Vehicle Settings", "Configure features supported by your vehicle", page=FeaturePage.VEHICLE, available=True))
       rows.append(FeatureRow("", "Driving Personalities", "Adjust Aggressive, Standard, Relaxed and Traffic profiles",
@@ -1371,6 +1402,9 @@ class FeatureSettingsOwner:
       allowed = configurable and system_long
       offsets_ready, offset_rows = self.slc_offsets.rows(allowed, repair_allowed=parked and allowed)
       control, _, _ = self._value("SpeedLimitController")
+      mode = set_speed_row(self._value, allowed=allowed and control == "1") if software_set_supported(cp) else None
+      follows_set = mode is not None and mode.value in SET_SPEED_CHOICES[1:]
+      down_only = mode is not None and mode.value == SET_SPEED_CHOICES[SetSpeedMode.DOWN_ONLY]
       if self.vehicle_params() is None:
         control_reason = "Select or connect a vehicle to configure speed control"
       elif not slc_available:
@@ -1382,18 +1416,22 @@ class FeatureSettingsOwner:
       elif not offsets_ready:
         control_reason = "Repair invalid saved speed-limit offsets or units before enabling control"
       else:
-        control_reason = "Follow accepted limits plus offsets, up to your SET speed"
+        control_reason = ("Accepted limits can lower SET. Use the buttons to raise it" if down_only else
+                          "Each new limit moves SET to the limit plus your offset. A SET you choose stays until the next new limit"
+                          if follows_set else "Follow accepted limits plus offsets, up to your SET speed")
       control_row = self._bool_row("SpeedLimitController", "Speed Limit Controller",
                                    allowed and (offsets_ready or control == "1"), reason=control_reason)
       rows.append(replace(control_row, reason=control_reason) if control_row.choices else control_row)
-      if cp is not None and (not cp.pcmCruise or button_cruise or icbm_planner_active(cp, self.params)):
+      if mode is not None:
+        rows.append(mode)
+      if not down_only and cp is not None and (not cp.pcmCruise or button_cruise or icbm_planner_active(cp, self.params)):
         rows.append(self._bool_row("SLCOnEngage", "Match Speed Limit on Engage", allowed and control == "1",
                                    reason="Start SET at the speed limit plus offset on a new Redneck Cruise SET"
                                    if button_cruise else "Start SET at the SLC limit plus offset. RES restores your previous SET"))
       rows.append(self._bool_row("ShowSpeedLimits", "Show speed limit signs", self.authority("preferences"),
                                  reason="Display signs independently of Speed Limit Controller; does not change cruise speed"))
-      rows.extend(policy_rows(self._value, self._readable, allowed=allowed))
-      if cp is not None and not cp.pcmCruise:
+      rows.extend(policy_rows(self._value, self._readable, allowed=allowed, accelerator_override=not follows_set))
+      if cp is not None and not cp.pcmCruise and not follows_set:
         rows.append(self._bool_row(WHEEL_OVERRIDE_KEY, "Override speed limit with +", allowed and control == "1",
                                    reason="Press + to raise SET past the adjusted limit and use your new SET speed."))
       source_capability = self._source_capability()
@@ -1483,7 +1521,7 @@ class FeatureSettingsOwner:
       rows.append(engage_at_set_speed)
       if engage_at_set_speed.value == "On":
         rows.append(self._engage_speed_row(self.authority("preferences")))
-      downhill_allowed = allowed and self.authority("long_plan") and self._value(PLANNER_SELECTION_KEY)[0] == "1"
+      downhill_allowed = allowed and self.authority("long_plan")
       downhill = self._bool_row(DOWNHILL_KEY, "Coast Downhills", downhill_allowed,
                                 "Lets gravity carry the car above set speed without targeting a higher speed. Changes apply while driving.")
       rows.append(downhill)
@@ -1813,6 +1851,10 @@ class FeatureSettingsOwner:
       return self._apply_honda_bosch_launch_tune(request)
     if key == "HondaBoschCoast":
       return self._apply_honda_bosch_coast(request)
+    if key == "HondaCoastToSetSpeed":
+      return self._apply_honda_bosch_coast_to_set_speed(request)
+    if key == "HondaLeadCoast":
+      return self._apply_honda_lead_coast(request)
     if key == PLANNER_SELECTION_KEY:
       if request.value not in ("Off", "On") or not self.authority("preferences"):
         return False
@@ -1873,7 +1915,8 @@ class FeatureSettingsOwner:
     elif key.startswith(LONG_PREFIX):
       source_key = PERSONALITY_PROFILES_PARAM
       group = "long"
-    elif key in BOOL_DEFAULTS or key in FLOAT_SPECS or key in (*SOURCE_PRIORITY_KEYS, *ADVANCE_KEYS, 'SLCConfirmation', PEDAL_OVERRIDE_KEY, VISION_MINIMUM_KEY):
+    elif key in BOOL_DEFAULTS or key in FLOAT_SPECS or key in (
+        *SOURCE_PRIORITY_KEYS, *ADVANCE_KEYS, 'SLCConfirmation', SET_SPEED_KEY, PEDAL_OVERRIDE_KEY, VISION_MINIMUM_KEY):
       source_key = key
       long_key = (key in ("CustomPersonalities", "ForceStops", "ForceStopDistanceOffset", DOWNHILL_KEY, SURPLUS_KEY, *DRIVE_MODE_KEYS) or
                   "Personality" in key or key.endswith(("Follow", "FollowHigh")) or "Jerk" in key)
@@ -1927,8 +1970,7 @@ class FeatureSettingsOwner:
         return False
       if key in (*BOOST_STRENGTH_KEYS.values(), BOOST_KEYS["traffic"]) and self._value(PLANNER_SELECTION_KEY)[0] != "1":
         return False
-      if key in (DOWNHILL_KEY, SURPLUS_KEY) and (self._value(PLANNER_SELECTION_KEY)[0] != "1" or
-          key == SURPLUS_KEY and self._value(DOWNHILL_KEY)[0] != "1"):
+      if key == SURPLUS_KEY and self._value(DOWNHILL_KEY)[0] != "1":
         return False
       if key == "reset_profiles":
         if not request.confirmation or self._document()[2]:
@@ -2014,6 +2056,12 @@ class FeatureSettingsOwner:
         encoded = self._edit_document(key, request.value, seed_capability=request.capability if named_acceleration_seed else None)
         if encoded is None:
           return False
+      elif key == SET_SPEED_KEY:
+        if (request.value not in SET_SPEED_CHOICES or not software_set_supported(self.vehicle_params()) or
+            request.value != SET_SPEED_CHOICES[0] and request.expected not in (None, *SET_SPEED_BYTES) or
+            not self.longitudinal_available() or self._raw("SpeedLimitController") != b"1"):
+          return False
+        encoded = SET_SPEED_CHOICES.index(request.value)
       elif key == 'SLCConfirmation':
         if request.value not in CONFIRMATION_CHOICES.values():
           return False
@@ -2136,7 +2184,7 @@ class FeatureSettingsOwner:
         return result.committed and result.verified
       if source_key in BOOL_DEFAULTS:
         self.params.put_bool(source_key, encoded == "1", block=True)
-      elif source_key in (*ADVANCE_KEYS, 'SLCConfirmation', PEDAL_OVERRIDE_KEY, VISION_MINIMUM_KEY):
+      elif source_key in (*ADVANCE_KEYS, 'SLCConfirmation', SET_SPEED_KEY, PEDAL_OVERRIDE_KEY, VISION_MINIMUM_KEY):
         self.params.put(source_key, int(encoded), block=True)
       elif source_key == AOL_THRESHOLD:
         self.params.put(source_key, encoded, block=True)

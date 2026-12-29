@@ -12,12 +12,13 @@ from openpilot.cereal.services import SERVICE_LIST
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled, slc_runtime_settings, vision_control_enabled
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.speed_limits import history
+from openpilot.starpilot.speed_limits.runtime_settings import SetSpeedMode, software_set_supported
 from openpilot.starpilot.speed_limits.runtime import Action, CruiseEvent, Runtime as SlcRuntime
 from openpilot.starpilot.speed_limits.runtime_settings import read_params as read_slc_settings
 
 ACTION_MAX_AGE_NS = int(2e9 / SERVICE_LIST['modelV2'].frequency)
 SLC_ACTIONS = ('accept', 'reject', 'adopt')
-# commandApplied/commandRejected: card's answers to the Tesla set-speed rule's commands; no other car sends them.
+# commandApplied/commandRejected are card's answers to SET commands.
 SLC_CRUISE_EVENTS = ('driverChange', 'confirmationAccept', 'confirmationReject', 'engagementAdopt',
                      'commandApplied', 'commandRejected')
 
@@ -30,8 +31,9 @@ class SavedSlcLifecycle:
     self.runtime = None
     self.configuration = None
     self.last_refresh_ns = None
-    # Tesla set-speed rule: SLC's set-speed commands for card, from whichever planner hosts this lifecycle.
-    self.command_sock = messaging.pub_sock('slcCruiseCommand') if tesla_set_speed_selected(cp) else None
+    # SLC's set-speed commands for card, from whichever planner hosts this lifecycle.
+    self.tesla, self.software_set = tesla_set_speed_selected(cp), software_set_supported(cp)
+    self.command_sock = messaging.pub_sock('slcCruiseCommand') if self.tesla or self.software_set else None
 
   def source_services(self):
     services = ['slcDashboardObservation', 'slcVisionObservation', 'mapdOut']
@@ -48,7 +50,9 @@ class SavedSlcLifecycle:
     saved_slc = read_slc_settings(self.params)
     admitted = feature_enabled(self.params, self.cp, 'slc', self.environment, saved_slc=saved_slc)
     settings = slc_runtime_settings(self.params, self.cp, self.environment, saved_slc=saved_slc)
-    if self.command_sock is not None and tesla_set_speed.active(self.params, self.cp):
+    if self.software_set and settings.enabled and settings.set_speed_mode != SetSpeedMode.LIMIT_ONLY:
+      settings = replace(settings, set_speed_rule=True)
+    elif self.tesla and tesla_set_speed.active(self.params, self.cp):
       # Tesla set-speed rule: SLC writes SET through card. Early adoption writes SET early (runtime._command), and the
       # accelerator-override choice is applied by card, which owns SET (tesla_set_speed_card.pedal_hold).
       settings = replace(settings, set_speed_rule=True)
@@ -60,9 +64,10 @@ class SavedSlcLifecycle:
     if configuration == self.configuration:
       return self.runtime, False
     previous_runtime = self.runtime
-    # Who owns SET changed (the Tesla switch): start a new session rather than carry cap or command state across.
+    # SET policy changed: start a new session rather than carry cap or command state across.
     continuing_control = bool(self.runtime is not None and self.runtime.settings.enabled and settings.enabled and configuration[0] and
-                              self.runtime.settings.set_speed_rule == settings.set_speed_rule)
+                              self.runtime.settings.set_speed_rule == settings.set_speed_rule and
+                              self.runtime.settings.set_speed_mode == settings.set_speed_mode)
     timing_only = False
     preserve_runtime = continuing_control
     if self.runtime is not None and self.configuration is not None:

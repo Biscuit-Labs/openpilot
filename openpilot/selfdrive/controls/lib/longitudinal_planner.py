@@ -40,7 +40,6 @@ from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling, Curve
 from openpilot.starpilot.longitudinal.profile_runtime import (AppliedProfile, ProfileSmoother, ProfileTuning, SelectedProfileTuning,
                                                              TRAFFIC_CRUISE_BRAKE_MAGNITUDE)
 from openpilot.starpilot.longitudinal.slc_coast import braking_lead_relevant
-from openpilot.starpilot.longitudinal.downhill_coast import speed_error as downhill_speed_error
 from openpilot.starpilot.conditional_mode.ui_action import current_authority, fresh_service
 from openpilot.starpilot.longitudinal.throttle_gate import ModelThrottleGate
 from openpilot.starpilot.longitudinal.ioniq6_start import eligible as ioniq6_long_eligible
@@ -57,6 +56,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import STOP_
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproach, LeadApproachKey, project as project_approach
 from openpilot.starpilot.longitudinal import human_acceleration, human_following
 from openpilot.starpilot.longitudinal.honda_bosch_a_long import HondaBoschALongEnhancement
+from openpilot.starpilot.longitudinal.honda_coast import HondaCoastRules
 from openpilot.starpilot.longitudinal.bosch_a_release import BoschARelease
 from openpilot.starpilot.longitudinal.bosch_a_turnoff import raw_track_y
 from openpilot.starpilot.longitudinal.honda_bosch_a_long import _model_lead0
@@ -82,6 +82,7 @@ NATIVE_ALLOW_THROTTLE_PROBABILITY = 0.4
 NATIVE_PLAN_INPUTS = ('carControl', 'carState', 'controlsState', 'vehicleParameters',
                       'radarState', 'modelV2', 'selfdriveState')
 
+
 # Lookup table for turns
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import (A_TOTAL_MAX_BP as _A_TOTAL_MAX_BP, A_TOTAL_MAX_V as _A_TOTAL_MAX_V,
                                                                       TAKEOFF_TOTAL_BP as _TAKEOFF_TOTAL_BP,
@@ -99,7 +100,7 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
                      base_brake_floor: float = A_CRUISE_MIN, selected_acceleration_max: float | None = None, faster_takeoffs: bool = False,
                      *, a_target_prev: float | None = None, ease_slc_braking: bool = False,
                      speed_step: bool = False, downhill_error: float | None = None, gentle_settle: bool = False,
-                     predicted_speed: float | None = None, jerk_limit: bool = True):
+                     predicted_speed: float | None = None, jerk_limit: bool = True, coast_floor: float | None = None):
   ceiling = TAKEOFF_ACCEL_MAX if faster_takeoffs else ACCEL_MAX
   max_accel = ceiling if e2e else get_max_accel(v_ego, faster_takeoffs)
   if selected_acceleration_max is not None and not e2e:
@@ -121,11 +122,14 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
       max_accel = min(max_accel, coast_limit)
 
   cruise_min = max(ACCEL_MIN, -profile.cruise_brake_magnitude) if profile is not None else max(ACCEL_MIN, base_brake_floor)
+  if coast_floor is not None:
+    # Coast to Set Speed: while the plan's limit is the set speed, the cruise plan coasts instead of braking
+    cruise_min = max(cruise_min, -coast_floor)
   if not jerk_limit:  # Bosch-A Stock Brake Feel engage init only
     return float(np.clip(v_cruise - v_ego, cruise_min, max_accel))
   speed_error = v_cruise - (v_ego if predicted_speed is None else predicted_speed)
   if downhill_error is not None:
-    speed_error = downhill_error
+    speed_error = max(speed_error, downhill_error)  # never more brake than without Coast Downhills
     max_accel = min(max_accel, 0.)
   if not e2e and not faster_takeoffs and v_ego >= MIN_ALLOW_THROTTLE_SPEED and speed_error > 0.:
     speed_error /= CRUISE_ACCEL_RESPONSE_TIME
@@ -151,14 +155,16 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
   return float(min(target_accel, max_accel)) if speed_step or downhill_error is not None else target_accel
 
 
-class LongitudinalPlanner:
+class LongitudinalPlanner(HondaCoastRules):
   def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL, clock_ns: Callable[[], int] = time.monotonic_ns, *,
                developer_tuning=None, navigation_slowdown_percent: int = DEFAULT_SLOWDOWN_PERCENT, downhill_surplus_mps: float = 0.,
-               bosch_a=None):  # `bosch_a` is ignored: the Bosch-A parts have no toggles (kept so replay harnesses still call it)
+               bosch_a=None, coast_to_set_speed: bool = False, lead_coast: bool = False):
+    # `bosch_a` is ignored: the Bosch-A parts have no toggles (kept so replay harnesses still call it)
     self.CP = CP
     self.last_gap_setting = None
     self.next_gap_log_ns = 0
     self.ev6_stopped_gap = CP.carFingerprint == HYUNDAI.KIA_EV6
+    self.init_coast(CP, dt, coast_to_set_speed, lead_coast)  # Coast to Set Speed, Coast Behind Far Cars (honda_coast.py)
     # Tesla: hold the true speed at which the car's own dash shows the set speed, learned per car (dash_speed.py)
     self.dash_speed = (tesla_dash_speed.DashSpeed(tesla_dash_speed.car_key(CP), now_s=clock_ns() * 1e-9)
                        if tesla_dash_speed.enabled(CP) else None)
@@ -420,6 +426,7 @@ class LongitudinalPlanner:
     # D-080/implausible-drop (a2 seg 50): the MPC and the enhancement's stock-feel law read the same bounded leads.
     planner_radar_state = self.bosch_a_long.planner_radar_state(sm['radarState'], float(sm['carState'].aEgo),
                                                                  model_v2=sm['modelV2'])
+    plan_source = self.mpc.source  # chosen last cycle; mpc.update() overwrites it with lead0 / lead1
     self.mpc.update(planner_radar_state, personality=personality,
                     follow_seconds=follow if follow is not None else profile_follow,
                     acceleration_max=acceleration_cap, faster_takeoffs=faster_takeoffs,
@@ -487,6 +494,11 @@ class LongitudinalPlanner:
       self.fcw = self.fcw and should_trigger_planner_fcw(leads[0], float(v_ego))
     if self.fcw:
       cloudlog.info("FCW triggered")
+
+    # Coast to Set Speed: cap the cruise plan's decel at the coast value while the plan's limit is the set speed.
+    # Evaluated with the last cycle's plan source (the current one is the result of the candidate minimum below).
+    coast_to_set_floor = self._coast_to_set_step(v_ego, v_cruise, selected_mps, float(sm['carState'].aEgo),
+                                                 planner_radar_state, reset_state, source=plan_source) if self.coast_to_set else None
 
     # Save starting point for next iteration
     a_prev = self.output_a_target
@@ -573,7 +585,7 @@ class LongitudinalPlanner:
           current_authority(sm, self.CP, drive_id, sample_now_ns) and
           all(fresh_service(sm, name, drive_id, sample_now_ns) for name in ('radarState', 'modelV2', 'controlsState', 'deviceMotion'))):
         limit = min(v_cruise + self.downhill_surplus_mps, V_CRUISE_MAX * CV.KPH_TO_MS)
-        downhill_error = downhill_speed_error(v_cruise, v_ego, cs.aEgo, orientation[1], limit=limit, delay=action_t)
+        downhill_error = self._downhill_error(v_cruise, v_ego, cs.aEgo, orientation[1], limit=limit, delay=action_t)
         if downhill_error is not None and navigation_ceiling(
             sm, self.CP, sample_now_ns, limit + .25, slowdown_percent=self.navigation_slowdown_percent) is not None:
           downhill_error = None
@@ -633,7 +645,8 @@ class LongitudinalPlanner:
                                      base_brake_floor=global_floor, selected_acceleration_max=selected_acceleration, faster_takeoffs=faster_takeoffs,
                                      a_target_prev=self.output_a_target,
                                      ease_slc_braking=v_cruise == ceiling.effective_mps and not relevant_lead, speed_step=speed_step,
-                                     downhill_error=downhill_error, gentle_settle=gentle_settle, predicted_speed=predicted_speed)
+                                     downhill_error=downhill_error, gentle_settle=gentle_settle, predicted_speed=predicted_speed,
+                                     coast_floor=coast_to_set_floor)
     if self.button_cruise is not None:
       button_target = self.button_cruise.sample(
         sm, now_ns=sample_now_ns, drive_id=drive_id, target_speed=v_cruise,
@@ -700,6 +713,16 @@ class LongitudinalPlanner:
       v_ego=v_ego, stopping=bool(output_should_stop_mpc or self.force_stop_plan.forcing),
       standstill=bool(sm['carState'].standstill), reset_state=bool(reset_state), fcw=bool(self.fcw),
       driver_override=bool(sm['carState'].gasPressed or sm['carState'].brakePressed))
+    # Coast Behind Far Cars: while a far lead limits the plan and coasting alone keeps a safe gap, the lead
+    # candidate coasts at the learned decel instead of braking. The cap raises the lead candidate only (max), so
+    # cruise / e2e / stop / curve / FCW braking is never let off by a calm far lead. Where the Bosch-A lead shaping above
+    # deepened the braking (TTC floor), that wins.
+    lead_coast_floor = (self._lead_coast_step(v_ego, planner_radar_state, bool(reset_state),
+                                              standstill=bool(sm['carState'].standstill),
+                                              stopping=bool(output_should_stop_mpc), follow_s=base_follow)
+                        if self.lead_coast else None)
+    if lead_coast_floor is not None and lead_a >= float(output_a_target_mpc):
+      lead_a = max(lead_a, -lead_coast_floor)
     extra_boost_model = encouraged_model
     personality_model = output_a_target_e2e
     if boost_blocked or relaxed or traffic_mode is True or self.personality_boost_scale == 0.0:
@@ -814,7 +837,8 @@ class LongitudinalPlanner:
                                        self.a_cruise, steer_angle_without_offset, self.CP, self.dt,
                                        accel_coast, self.allow_throttle, cruise_profile,
                                        base_brake_floor=global_floor, selected_acceleration_max=selected_acceleration,
-                                       faster_takeoffs=faster_takeoffs, a_target_prev=self.output_a_target, jerk_limit=False)
+                                       faster_takeoffs=faster_takeoffs, a_target_prev=self.output_a_target, jerk_limit=False,
+                                       coast_floor=self._coast_to_set_seed(v_ego, v_cruise, selected_mps, planner_radar_state))
       self.a_cruise = min(self.a_cruise, engage_target)
     output_a_target = self.bosch_a_long.step(
       lead_one=planner_radar_state.leadOne, lead_two=planner_radar_state.leadTwo, prev=float(a_prev),

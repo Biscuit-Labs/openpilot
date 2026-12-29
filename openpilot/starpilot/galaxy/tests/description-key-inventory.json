@@ -67,8 +67,11 @@
   "HondaBoschCoast",
   "HondaBoschLaunchTune",
   "HondaClearDashFaults",
+  "HondaCoastToSetSpeed",
   "HondaEpsAngleRateLimit",
   "HondaEpsOverrideFollow",
+  "HondaEpsQuickUnwind",
+  "HondaLeadCoast",
   "HondaMepsAngleMode",
   "HondaMinSteerSpeed",
   "ICBM",
@@ -206,6 +209,7 @@
   "lane_change:close_gap_seconds",
   "lane_change:delay",
   "lane_change:enabled",
+  "lane_change:finish_stalled",
   "lane_change:one",
   "lane_change:pace",
   "lane_change:require_cruise",
@@ -467,8 +471,10 @@
   "wheel:VeryLongStarButtonControl",
   "xcp_auto_lock",
   "xcp_auto_setup",
+  "SLCSetSpeedMode",
   "SLCVisionMinimumMPH",
   "TurnByTurnAutoHide:compact",
   "TurnByTurnAutoHide:large",
-  "WheelBrakeLights"
+  "WheelBrakeLights",
+  "SpeedSignChime"
 ]

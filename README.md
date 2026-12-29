@@ -23,7 +23,7 @@ A stock Honda Bosch-A radar (`36802-*`) has **two separate XCP gates**:
 
 - **Vehicle:** Honda or Acura with a Bosch-A millimeter-wave radar (`36802-*` — not Bosch radarless, not CAN-FD).
 - **Device:** Comma 3X or Comma 4 with **Galaxy** connected.
-- **Parked Only:** Unlocking or locking `DID 0xFD07` requires the car to be **stationary in Park (`P`)** with **ignition ON** (Accessory/ON or engine idling in Park) and **Drive Mode set to Offroad**. Never run `--enable`, `--disable`, or `--restore` while moving.
+- **Parked Only:** Unlocking or locking `DID 0xFD07` requires the car to be **stationary in Park (`P`)** with **ignition fully ON** (or engine running in Park) and **Drive Mode set to Offroad**. Never run `--enable`, `--disable`, or `--restore` while moving.
 
 ---
 
@@ -57,7 +57,7 @@ Start the car once on this branch so the device saves `CarParamsPersistent` and 
 
 ### 3. Run **Set up XCP automatically** in Galaxy
 
-1. Shift into **Park (`P`)** with **ignition ON** (Accessory/ON or engine idling).
+1. Shift into **Park (`P`)** with **ignition fully ON** (or engine running).
 2. In **Galaxy**, set **Drive Mode** to **Offroad**.
 3. Open **Galaxy → Vehicle Settings → Set up XCP automatically** and confirm the prompt.
    *(If you searched "radar" in Galaxy and landed on **XCP Radar Assist (Bosch-A)** showing **Locked**, this row under **Vehicle Settings** is what unlocks it.)*
@@ -69,7 +69,7 @@ What happens while it runs (takes up to 3 minutes; openpilot pauses its car conn
 3. **Single-byte unlock + readback verification:** Sets only `byte[7]` (`48` B payloads) or `byte[6]` (`47` B `TLA`/`TGG` payloads) to `0x01`, verifies `22 FD 07` readback, and confirms live XCP `CONNECT` + `SEED/KEY` + 64-byte flash banner read.
 4. **Firmware handling:**
    - **Pre-mapped firmware (in table below):** Unlocks **XCP Radar Assist (Bosch-A)** immediately and sets it **On**. The setup row changes to **Done** (greyed out), and **Lock XCP (back to stock)** appears below it.
-   - **Unmapped `36802-*` firmware:** Runs a targeted flash survey, derives a candidate `Array B` layout, and runs a read-only parked sanity check. On your next drives, `xcpd` runs read-only while `DriveVerifier` compares XCP against camera-derived `radarState.leadOne` (assist and lead policy stay off until verified). Once it reaches **2+ drives** and **600 s** of matched lead time with **≥ 95% agreement** inside 40 m, the layout promotes to **verified** and **XCP Radar Assist** unlocks automatically.
+   - **Unmapped `36802-*` firmware:** Runs a targeted flash survey, derives a candidate `Array B` layout, and runs a read-only parked sanity check (if the radar sees nothing while parked, the drive check decides). On your next drives, `xcpd` runs read-only while `DriveVerifier` compares XCP against camera-derived `radarState.leadOne` (assist and lead policy stay off until verified). Once it reaches **2+ drives** and **600 s** of matched lead time with **≥ 95% agreement** inside 40 m, the layout promotes to **verified** and **XCP Radar Assist** unlocks automatically.
 
 ---
 
@@ -110,6 +110,7 @@ To return your radar to factory stock from **Galaxy** (no SSH needed):
 | `36802-TBA-A160` | 16 B header | 48 B (`byte[7]`) | `0x400371C4` | `0x400371D4` | `+16` / `+22` | Active on drive |
 | `36802-TGH-A140` | 16 B header | 48 B (`byte[7]`) | `0x4003695C` | `0x4003696C` | `+16` / `+22` | Active on drive |
 | `36802-TLA-A050` | 8 B header | auto-detected | `0x40034478` | `0x40034480` | `+18` / `+24` | Active on drive (CR-V 5G MY17; layout from parked flash survey only; not yet checked on a drive) |
+| `36802-TLA-A060` | 8 B header | auto-detected | `0x40034C68` | `0x40034C70` | `+18` / `+24` | Active on drive (CR-V 5G MY17; layout from parked flash survey only; not yet checked on a drive) |
 | `36802-TLA-A070` | 8 B header | 47 B (`byte[6]`) | `0x40034CA8` | `0x40034CB0` | `+18` / `+24` | Active on drive |
 | `36802-TLA-A080` | 8 B header | 47 B (`byte[6]`) | `0x400333E8` | `0x400333F0` | `+18` / `+24` | Active on drive (layout from parked flash survey; read live on a drive and verified) |
 | `36802-TVA-A160` | 8 B header | auto-detected | `0x40034F94` | `0x40034F9C` | `+18` / `+24` | Active on drive (layout from flash survey; read live on a drive and verified) |
@@ -120,6 +121,7 @@ To return your radar to factory stock from **Galaxy** (no SSH needed):
 | `36802-TWA-A330` | 16 B header | auto-detected | `0x400363AC` | `0x400363BC` | `+16` / `+22` | Active on drive (layout from complete flash survey; read live on a drive and verified) |
 | `36802-TGG-A070` | 8 B header | 47 B (`byte[6]`) | `0x40033968` | `0x40033970` | `+18` / `+24` | Active on drive |
 | `36802-TGG-G060` | 8 B header | 47 B (`byte[6]`) | `0x40034C48` | `0x40034C50` | `+18` / `+24` | Active on drive |
+| `36802-TJB-A040` | 8 B header | 48 B (`byte[7]`) | `0x40035074` | `0x4003507C` | `+18` / `+24` | Active on drive (Acura RDX 3G; layout from parked flash survey only; not yet checked on a drive) |
 | `36802-TJB-A050` | 8 B header | 48 B (`byte[7]`) | `0x400350B4` | `0x400350BC` | `+18` / `+24` | Active on drive |
 | `36802-TXM-A080` | 8 B header | 48 B (`byte[7]`) | `0x40036094` | `0x4003609C` | `+18` / `+24` | Active on drive |
 | `36802-TGV-A060` | 16 B header | 48 B (`byte[7]`) | `0x400381AC` | `0x400381BC` | `+16` / `+22` | Active on drive (Acura TLX 2G; layout from flash survey; read live on a drive and verified) |
@@ -171,7 +173,7 @@ tmux kill-server && sleep 2
 
 - **`XCP Radar Assist (Bosch-A)` shows `Locked`:** Open **Galaxy → Vehicle Settings → Set up XCP automatically** while parked with ignition ON and **Drive Mode** set to **Offroad**.
 - **`pandad is still running` (SSH only):** Run `tmux kill-server && sleep 2` and retry.
-- **`Ignition appears OFF`:** Turn the car to Accessory/ON mode or idle in Park (bench setups without an ignition line can pass `--allow-ignition-off`).
+- **`Ignition appears OFF`:** Turn the ignition fully ON (accessory mode is not enough) or start the engine, and stay in Park (bench setups without an ignition line can pass `--allow-ignition-off`).
 - **`Vehicle moving (... km/h)`:** Stop completely and shift into Park (`P`) before retrying.
 - **`XCP CONNECT still failed` right after `FD07` write:** Cycle ignition OFF for 5 seconds then back ON so the radar re-reads NVM at startup, then retry or run `--survey-only`.
 - **Survey pages time out (`WARN: survey page 0x... unreadable`) on unmapped firmware:**

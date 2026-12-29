@@ -16,7 +16,7 @@ from opendbc.car.hyundai.ev6_aol import qualified as ev6_aol_qualified
 from opendbc.car.hyundai.non_scc_aol import early_kona_ev_label_profile
 from opendbc.car.hyundai.values import HyundaiFlags
 from opendbc.car.honda.stock_aol import qualified as honda_aol_qualified, temporary_restriction as honda_temporary_restriction
-from opendbc.car.honda.values import HondaFlags
+from opendbc.car.honda.values import CAR as HONDA, HondaFlags
 from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcClient
 
@@ -54,6 +54,7 @@ from opendbc.car.subaru.values import CAR as SUBARU_CAR, FROGGER_ANGLE_SIBLINGS
 from opendbc.car.gm.values import (GMFlags, NO_ACC_BOLT_CAR, bolt_pedal_in_drive_requires_low, is_bolt_euv_longitudinal,
                                   is_bolt_pedal_profile, is_ordinary_ascm_profile,
                                   is_ordinary_camera_profile, is_ordinary_sdgm_profile, is_volt_ascm_longitudinal, malibu_hybrid_profile)
+from openpilot.starpilot.aol import late_source_hold
 from openpilot.starpilot.aol.intent import read_settings, vehicle_settings
 from openpilot.starpilot.aol.intent_companion import IntentCompanion
 from openpilot.starpilot.aol.latch_notice import LatchNotice, latch_state
@@ -111,8 +112,25 @@ def suppress_steer_saturated_alert(CP) -> bool:
   # an angle-mode Honda reaches full authority routinely, so "steer saturated" is noise there. Stock torque mode keeps the alert.
   return CP.brand == "honda" and bool(CP.flags & HondaFlags.MEPS_ANGLE_MODE)
 
+# Honda Bosch radar: silenced (UDS 28 83 03) with the engine off, its XCP target list was all zeros in the first minute of 13 of 13
+# Civic drives, and still zeros after a later engine start in the 6 checked. All 44 drives with the engine already on had targets;
+# the shortest engine-on time before silencing was 11.05 s, so 11 s is what was seen to work, not a known minimum.
+HONDA_ENGINE_ON_RPM = 400.
+HONDA_ENGINE_ON_FRAMES = int(11. / DT_CTRL)
+
+
+def honda_radar_needs_engine(CP) -> bool:
+  # same cars as the radar disable in honda/interface.py init(). A hybrid can be ready to drive with the engine off, the Honda e has none.
+  return CP.brand == "honda" and not CP.passive and CP.openpilotLongitudinalControl and \
+    bool(CP.flags & HondaFlags.BOSCH) and not CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.HYBRID) and \
+    CP.carFingerprint not in (HONDA.HONDA_E, HONDA.HONDA_E_ADVANCE)
+
 
 class SelfdriveD:
+  # Card silences the radar and takes over ACC only once selfdrived is initialized, so holding that back holds both back
+  engine_hold_required = False
+  engine_hold_until_frame = 0
+
   def __init__(self, CP=None):
     self.params = Params()
 
@@ -278,6 +296,9 @@ class SelfdriveD:
       }
 
     self.initialized = False
+    # ControlsReady already set: selfdrived restarted mid-drive, the radar is already silenced
+    self.engine_hold_required = honda_radar_needs_engine(self.CP) and not (REPLAY or SIMULATION) and \
+      not self.params.get_bool("ControlsReady")
     self.enabled = False
     self.active = False
     self.mismatch_counter = 0
@@ -611,7 +632,8 @@ class SelfdriveD:
         safety_mismatch = pandaState.safetyModel not in IGNORED_SAFETY_MODES
 
       # safety mismatch allows some time for pandad to set the safety mode and publish it back from panda
-      if ((safety_mismatch and self.sm.frame*DT_CTRL > 10.) or pandaState.safetyRxChecksInvalid or self.mismatch_counter >= 200 or
+      if ((safety_mismatch and (self.sm.frame - self.engine_hold_until_frame)*DT_CTRL > 10.) or
+          pandaState.safetyRxChecksInvalid or self.mismatch_counter >= 200 or
           (pandaState.faults and blocking_fault_list(pandaState.faults, self.CP))):
         self.events.add(EventName.controlsMismatch)
 
@@ -956,7 +978,11 @@ class SelfdriveD:
         all_valid = all_valid and current_native(self.sm, self.CP, now_ns=now_ns,
                                                 axis_session_id=self.aol_session_id) is not None
       timed_out = self.sm.frame * DT_CTRL > 6.
-      if all_valid or timed_out or (SIMULATION and not REPLAY):
+      if self.engine_hold_required and CS.canValid and CS.deprecated.engineRpm < HONDA_ENGINE_ON_RPM and CS.vEgo < 1.:
+        if self.engine_hold_until_frame == 0:
+          cloudlog.event("selfdrived.waiting_for_engine", error=True)
+        self.engine_hold_until_frame = self.sm.frame + HONDA_ENGINE_ON_FRAMES
+      if (all_valid or timed_out or (SIMULATION and not REPLAY)) and self.sm.frame >= self.engine_hold_until_frame:
         available_streams = VisionIpcClient.available_streams("camerad", block=False)
         for stream, service in ((VisionStreamType.VISION_STREAM_NARROW_ROAD, 'narrowRoadCameraState'),
                                 (VisionStreamType.VISION_STREAM_WIDE_ROAD, 'wideRoadCameraState')):
@@ -1665,6 +1691,32 @@ class SelfdriveD:
     return all(event.name == stock_user or held_brake and event.name == EventName.pedalPressed and
                event.name in self.events_prev for event in standing)
 
+  def late_lateral_only_users(self, CS, proof, now_ns):
+    """The driver brakes, presses gas or cancels while only Honda lateral steers, and our own step is a little late.
+
+    The caller has checked that a fresh carState and intent wait, and still has to prove the current native LAT. This
+    step's decision already applied every rule for these presses (pause on brake, the intent, no-entry): lateral that
+    would have stayed on time stays. Anything else than one such press, or a step past the tolerance, is still a loss.
+    2026-12-28, 60 mph, openpilot longitudinal: the step was 2 ms past the lease, brake held, controlsMismatch."""
+    decision, intent = self.aol_axis_decision, self.aol_last_intent
+    if (not honda_aol_qualified(self.CP, marked_only=True) or now_ns - proof[3] > AOL_LEASE_LATE_TOLERANCE_NS or
+        not proof[6] or proof[7] or not proof[8] or proof[9] or
+        not decision.desired_lateral or not decision.lateral_active or
+        decision.desired_longitudinal or decision.longitudinal_active or
+        self.enabled or self.active or getattr(self, 'aol_step_started_enabled', True) or
+        intent is None or not intent.allowedLatch or not intent.lateralArmed or intent.pauseLateral or
+        self.events.contains(ET.SOFT_DISABLE) or self.events.contains(ET.IMMEDIATE_DISABLE)):
+      return False
+    from openpilot.starpilot.aol.transport_pause import stock_lateral_user_event
+    # Stock ACC off is no press: with stock longitudinal it stands on every frame.
+    stock_user = stock_lateral_user_event(self.CP)
+    samples = ((CS, True), *getattr(self, 'car_state_samples', ()))
+    return (all(event.name in (EventName.pedalPressed, EventName.buttonCancel, stock_user)
+                for event in self.events.to_msg() if event.userDisable) and
+            all(valid and sample.canValid and not sample.canTimeout and not sample.steerFaultTemporary and
+                not sample.steerFaultPermanent and not (self.CP.pcmCruise and sample.cruiseState.enabled)
+                for sample, valid in samples))
+
   def _expire_axis_source(self, CS, now_ns):
     if REPLAY or not self.aol_replay or not self.axis_transport_required:
       return
@@ -1951,7 +2003,8 @@ class SelfdriveD:
           for sample, valid in getattr(self, 'car_state_samples', ())))
       user_disable = any(event.userDisable and event.name != EventName.pedalPressed and not
         (stock_already_off and event.name == EventName.pcmDisable) for event in self.events.to_msg())
-    if user_disable and fresh_successor and self.standing_lateral_only_users(CS, decision, self.enabled):
+    if user_disable and fresh_successor and (self.standing_lateral_only_users(CS, decision, self.enabled) or
+                                             self.late_lateral_only_users(CS, proof, now_ns)):
       # Our own late step let the lease lapse; the fresh source below still has to prove native LAT.
       user_disable = False
     if fresh_successor and not user_disable:
@@ -1987,7 +2040,8 @@ class SelfdriveD:
       return True
     # Issue 140: one late SelfdriveD step during a driver cancel or pedal press, with a fresh carState waiting.
     # Only when long/ACC was engaged at the start of this step: lateral-only AOL keeps the upstream rule that a
-    # fresh pedal edge after lease expiry is critical (test_held_override_renewal new_edge).
+    # fresh pedal edge after lease expiry is critical (test_held_override_renewal new_edge), except on Honda, where
+    # lateral stays on the fresh source (late_lateral_only_users above).
     # The lease is never renewed; only its lapse stops escalating. fresh_successor already excludes
     # IMMEDIATE_DISABLE (so cruiseDisabled never reaches here). A user disable is required, SOFT_DISABLE blocks it,
     # and every disable-type event present must be a whitelisted user disable.
@@ -2056,6 +2110,10 @@ class SelfdriveD:
     if self.aol_axis_decision.lateral_active or self.aol_axis_decision.longitudinal_active:
       self.aol_ever_active = True
     reason = getattr(self, 'aol_fault_reason', 'none')
+    # Honda angle EPS: lateral stays published through one late carState; the decision and the fault state stay as they are.
+    held_intent = late_source_hold.held_intent(self, CS, now_ns) if source_clock_scoped else None
+    if held_intent is not None:
+      reason = 'none'
     event_now_ns = now_ns
     ce_send = None
     if ((self.sm.frame % int(1. / DT_CTRL) == 0) or self.events.names != self.events_prev or
@@ -2080,6 +2138,8 @@ class SelfdriveD:
       accepted_intent = getattr(self, 'aol_last_intent', None)
       if accepted_intent is None and reason == 'availabilityPause' and not self.aol_car_state_log_ns:
         accepted_intent = getattr(self, 'aol_publication_retained_intent', None)
+      if held_intent is not None:
+        accepted_intent = held_intent
       accepted_companion = getattr(self, 'aol_intent_companion', None)
       axis.intentProducerSessionId = accepted_intent.producerSessionId if accepted_intent is not None else ''
       axis.intentIntegrityEpoch = accepted_companion.integrity_epoch if accepted_companion is not None else 0
@@ -2099,6 +2159,11 @@ class SelfdriveD:
       axis.qualified = bool((self.aol_replay or getattr(self, 'ordinary_axis_ack_required', False)) and
         (not source_clock_scoped or self.aol_car_state_log_ns > 0 or
          reason in ('transportPause', 'availabilityPause', 'critical')))
+      if held_intent is not None:
+        axis_msg.valid = axis.qualified = True
+        axis.sourceCarStateMonoTime = held_intent.carStateLogMonoTime
+        axis.mode = 'lateralOnly'
+        axis.lateralActive = axis.desiredLateral = axis.nativeAcknowledged = True
       axis_deferred = False
       if source_clock_scoped:
         final_ns = time.monotonic_ns()

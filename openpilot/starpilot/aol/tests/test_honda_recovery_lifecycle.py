@@ -9,6 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 from contextlib import ExitStack
+from functools import partial
 from types import SimpleNamespace
 
 from opendbc.can.parser import CANParser
@@ -148,13 +149,22 @@ class TestHondaCurrentCaller(unittest.TestCase):
                          brake_race=False, cancel=False, eps_pedal=None, hybrid=False, stale_grace_tick=None,
                          held_pedal=None, sd_stall_tick=None, stale_len=4, arm_only=None,
                          eps_end=95, eps_repeat=None, eps_brake_end=None, native_brake_first=False, diagnostic_from_start=False,
-                         override_window=None, mismatch_tick=None, pedal_tick=None, relay_tick=110):
+                         override_window=None, mismatch_tick=None, pedal_tick=None, relay_tick=110,
+                         held_source=None, stale_repeat=0, stale_early_ns=5_000_000, eps_firmware=None,
+                         sd_stall_len=4, sd_late_ns=0, sd_late_step=None, cancel_ticks=(), held_from=56):
     # brake_race='health_first': pandad's health read precedes the brake and its native read follows it.
     # arm_only: the master setting is off and LKAS arms the latch; 'unarmed' never presses it, 'armed' does at tick 30.
     # override_window: (start, end) steering override ticks, defaulting to 78-97.
     # mismatch_tick: the tick where a real authority loss must raise controlsMismatch/critical.
     # pedal_tick: the tick where the ordinary brake disengage must be the pedalPressed user disable.
     # relay_tick: the relay malfunction tick (110, inside the reverse window; earlier keeps the axes in drive).
+    # held_source: called at the late step instead of the withdrawal checks (test_honda_late_source_hold.py).
+    # stale_repeat: that many more late carStates, each right after the last; stale_early_ns: how long before the next
+    # carState the late step runs. eps_firmware: the EPS version that selects angle mode; the run ends before the torque
+    # checks (tick 45).
+    # sd_stall_len: the step after sd_stall_tick comes that many ticks later, sd_late_ns after its carState.
+    # sd_late_step(sd, run): runs that step instead, with every carState it missed queued; returning None ends the drive.
+    # cancel_ticks: the ticks with CANCEL pressed, besides the scripts above. held_from: the first tick of held_pedal.
     safety = libsafety_py.libsafety
     with (
       OpenpilotPrefix(),
@@ -193,6 +203,10 @@ class TestHondaCurrentCaller(unittest.TestCase):
         structs.CarParams.CarFw(ecu=ecu, address=address, subAddress=0 if sub is None else sub, fwVersion=versions[0], brand='honda')
         for (ecu, address, sub), versions in FW_VERSIONS[candidate].items()
       ]
+      if eps_firmware is not None:
+        for record in fw:
+          if record.ecu == 'eps':
+            record.fwVersion = eps_firmware
       vin = '0' * 17  # VIN wildcard matching; complete real recorded firmware owns identity.
       exact, matches = match_fw_to_car(fw, vin, log=False)
       self.assertTrue(exact)
@@ -228,6 +242,9 @@ class TestHondaCurrentCaller(unittest.TestCase):
       self.assertEqual(sd.CP.to_dict(), cp.to_dict())
       self.assertEqual(controls.CP.to_dict(), cp.to_dict())
       stream = HondaCan(ci)
+      if eps_firmware is not None:   # the angle EPS holds the wheel and its angle sensor is good
+        stream.extra = {'STEER_STATUS': {'STEER_CONTROL_ACTIVE': 1},
+                        'STEERING_SENSORS': {f'STEER_SENSOR_STATUS_{i}': 1 for i in (1, 2, 3)}}
       safety.init_tests()
       safety.set_alternative_experience(32)
       self.assertEqual(safety.set_safety_hooks(cp.safetyConfigs[0].safetyModel.raw, word), 0)
@@ -290,15 +307,16 @@ class TestHondaCurrentCaller(unittest.TestCase):
             sd.aol_settings = read_settings(saved)
           # SET press/release is the real first ordinary native grant, preceding engaged HB.
           eps_active = eps_fault(tick)
-          brake_active = (braking(tick) or held_pedal == 'brake' and 56 <= tick < 78 or
+          brake_active = (braking(tick) or held_pedal == 'brake' and held_from <= tick < 78 or
                           eps_pedal == 'brake' and (eps_active or eps_brake_end is not None and 80 <= tick < eps_brake_end))
           incoming = stream.frames(
             cruise_button=2 if host_scenario in ('cancel', 'cancel_gap') and tick == 40 else
-              3 if tick == 20 or host_scenario == 'long_reengage' and tick == 130 else 2 if cancel and 50 <= tick < 53 else 0,
+              3 if tick == 20 or host_scenario == 'long_reengage' and tick == 130 else
+              2 if cancel and 50 <= tick < 53 or tick in cancel_ticks else 0,
             cruise=int(21 <= tick < (52 if brake_race else 51 if native_brake_first else 50) and not cancelled or reengage),
             brake=brake_active,
             eps=(2 if eps_pedal else 6) if eps_active else 0,
-            gas=20 if eps_pedal == 'gas' and eps_active or held_pedal == 'gas' and 56 <= tick < 78 else 0,
+            gas=20 if eps_pedal == 'gas' and eps_active or held_pedal == 'gas' and held_from <= tick < 78 else 0,
             steering_torque=3000 if steering_window(tick) else 1301 if eps_pedal and 80 <= tick < 95 else 0,
             gear=2 if 110 <= tick < 125 else None,
             lkas=1 if arm_only == 'armed' and 30 <= tick < 33 else 0, speed_kph=speed(tick) * 3.6,
@@ -326,10 +344,12 @@ class TestHondaCurrentCaller(unittest.TestCase):
             buffered_can.append((now, incoming))
             continue
           if stale_grace_tick is not None and tick == stale_grace_tick + stale_len:
-            stale_now = now - 5_000_000
+            stale_now = now - stale_early_ns
             absent = messaging.new_message('aolSafetyWire', 0, valid=False, logMonoTime=stale_now)
             current_receipt = receipt if receipt is not None else absent
-            driven_new = selfdrive_step(
+            # Card has not run since: it still gets the last step's messages this step does not replace (onroadEvents).
+            undelivered = driven_new if held_source is not None else {}
+            driven_new = undelivered | selfdrive_step(
               sd, published, current_receipt, controls_published, cp, safety, stale_now, calibration='calibrated',
               driver_lockout=host_scenario == 'driver_lockout' and tick >= 135,
               driver_monitoring_valid=not (host_scenario == 'driver_lockout' and tick >= 140))
@@ -341,8 +361,11 @@ class TestHondaCurrentCaller(unittest.TestCase):
               self.assertFalse(pause_axis.lateralActive or pause_axis.longitudinalActive)
               self.assertTrue('commIssue' in pause_events or 'controlsMismatch' in pause_events, (pause_axis.to_dict(), pause_events))
               return
-            self.assertEqual(str(pause_axis.faultReason), 'availabilityPause', pause_axis.to_dict())
-            self.assertEqual(pause_axis.sourceCarStateMonoTime, 0)
+            if held_source is not None:
+              held_source(sd, controls, driven_new, stale_now, base + stale_grace_tick * 10_000_000)
+            else:
+              self.assertEqual(str(pause_axis.faultReason), 'availabilityPause', pause_axis.to_dict())
+              self.assertEqual(pause_axis.sourceCarStateMonoTime, 0)
             self.assertNotIn('commIssue', pause_events)
             self.assertNotIn('controlsMismatch', pause_events)
           panda = messaging.new_message('pandaStates', 1, valid=True, logMonoTime=now)
@@ -420,7 +443,8 @@ class TestHondaCurrentCaller(unittest.TestCase):
           }
           self.assertTrue(cs.canValid, (tick, parser_observation))
           self.assertFalse(cs.canTimeout)
-          self.assertAlmostEqual(cs.vEgoRaw, speed(tick), places=5)
+          # below 5 m/s carState blends in the wheel speeds, a few percent off the transmission speed
+          self.assertAlmostEqual(cs.vEgoRaw, speed(tick), delta=1e-5 if speed(tick) == 0 or speed(tick) >= 5 else 0.02)
           self.assertFalse(cs.seatbeltUnlatched)
           self.assertEqual(cs.standstill, speed(tick) == 0)
           self.assertFalse(cs.steerFaultPermanent)
@@ -439,7 +463,9 @@ class TestHondaCurrentCaller(unittest.TestCase):
             # retention has already verified it (#140).
             feedback = card.aol_transport_feedback
             assert feedback is not None
-            if feedback.stale_grace_source_ns:
+            if held_source is not None:
+              pass   # card saw an ordinary axis: nothing to hold on its side
+            elif feedback.stale_grace_source_ns:
               self.assertEqual(feedback.stale_grace_source_ns, base + (stale_grace_tick - 1) * 10_000_000)
             else:
               self.assertTrue(feedback.retention_verified)
@@ -463,9 +489,18 @@ class TestHondaCurrentCaller(unittest.TestCase):
               self.assertFalse(safety.get_controls_allowed())
             receipt, early_order = pandad.step(driven, published, now, after_health_read=native_brake_edge)
             current_receipt = receipt
-          if sd_stall_tick is not None and sd_stall_tick < tick < sd_stall_tick + 4:
+          if sd_stall_tick is not None and sd_stall_tick < tick < sd_stall_tick + sd_stall_len:
             # SelfdriveD alone misses three cycles; Card and Controls keep running on its last output.
             driven_new = {}
+            if sd_late_step is not None:
+              delayed_host.append(published)
+          elif sd_late_step is not None and sd_stall_tick is not None and tick == sd_stall_tick + sd_stall_len:
+            late = partial(selfdrive_step, sd, published, current_receipt, controls_published, cp, safety, now + sd_late_ns,
+                           calibration='calibrated', queued=tuple(delayed_host))
+            delayed_host.clear()
+            driven_new = sd_late_step(sd, late)
+            if driven_new is None:
+              return
           elif host_scenario == 'cancel_gap' and 40 <= tick <= 42:
             delayed_host.append(published)
             driven_new = {}
@@ -479,7 +514,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
             delayed_host.clear()
           retained = dict(driven)
           driven.update(driven_new)
-          if sd_stall_tick is not None and sd_stall_tick + 4 <= tick <= sd_stall_tick + 6:
+          if sd_stall_tick is not None and sd_stall_tick + sd_stall_len <= tick <= sd_stall_tick + sd_stall_len + 2:
             # Route 0000005e--8e1710e613 segment 80: the lease lapsed on SelfdriveD's own late step, with a
             # fresh carState waiting. That is not a mismatch, and steering resumes on the fresh source.
             late_axis = driven_new['aolAxisState'].aolAxisState
@@ -488,7 +523,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
             self.assertTrue(card.aol_card_intent.allowed_latch)
             assert card.aol_transport_feedback is not None
             self.assertFalse(card.aol_transport_feedback.failed)
-            if tick == sd_stall_tick + 6:
+            if tick == sd_stall_tick + sd_stall_len + 2:
               self.assertTrue(late_axis.lateralActive, late_axis.to_dict())
           for service, event in retained.items():
             if service not in driven_new:
@@ -647,6 +682,8 @@ class TestHondaCurrentCaller(unittest.TestCase):
             if tick == 75:
               break
             continue
+          if eps_firmware is not None and tick == 44:
+            return
           if (tick in (45, 79) or (tick == 105 and not (fault == "relay" and relay_tick <= 105)) or
               tick == 135 and fault != "relay" and host_scenario not in ("driver_lockout", "settings_off")):
             if not (brake_override == 'stop' and speed(tick) == 0):   # the Civic does not steer at a standstill
@@ -723,6 +760,8 @@ class TestHondaCurrentCaller(unittest.TestCase):
             self.assertFalse(card.aol_card_intent.allowed_latch or intent.lateralArmed, row)
             self.assertFalse(command.latActive or command.longActive or row['permission'] & 1, row)
           previous = command
+          if stale_repeat and stale_grace_tick is not None and tick == stale_grace_tick + stale_len:
+            stale_grace_tick, stale_repeat = tick, stale_repeat - 1
         TRACE.append(
           {
             'completed': True,

@@ -80,6 +80,10 @@ BOSCH_A_COAST_DECEL = [0.214, 0.218, 0.225, 0.233, 0.242, 0.254, 0.268]  # m/s^2
 BOSCH_A_COAST_MIN_V = 8.0  # below it the brake edge and the gas are untouched
 BOSCH_A_COAST_BRAKE_MARGIN = 0.15  # brake on below coast_force - this (never above BOSCH_A_BRAKE_FORCE_ON)
 BOSCH_A_COAST_RELEASE_MARGIN = 0.03  # brake release above coast_force - this (never above BOSCH_BRAKE_FORCE_RELEASE)
+# The floor below can put the brake-on threshold so close under the coast force that the release (on threshold + 0.12) lies above it: a brake
+# once applied then stayed on, with the brake lights, for as long as the request was exactly the coast (Coast to Set Speed, Coast Downhills).
+# A request the closed throttle alone has met for this long needs no brake.
+BOSCH_A_COAST_RELEASE_DWELL_S = 1.0
 # Coast never holds off the brake past this REQUEST, whatever the learned fit or wind convention says (2026-12-14 audit; ATM ports
 # measured -0.68 without it). Static: our worst case is -0.538. Here the pedal force keeps the wind term (force = request + wind),
 # so the edge compares force against FLOOR + that tick's wind term + its positive hill term.
@@ -194,6 +198,7 @@ class BoschABrakeEdge:
   def reset(self):
     self.braking = False
     self.hold_s = 0.0
+    self.coast_s = 0.0  # s the brake has been on while the closed throttle alone would meet the request
     self.release_s = math.inf
     self.stopping = False
     self.ramp_s = BOSCH_A_RELEASE_GAS_RAMP_S
@@ -225,9 +230,13 @@ class BoschABrakeEdge:
       self.braking = True
     elif self.braking:
       held = self.hold_s < BOSCH_A_BRAKE_MIN_HOLD_S and gas_pedal_force <= BOSCH_A_BRAKE_HOLD_ESCAPE
-      self.braking = held or (accel <= 0.0 and gas_pedal_force <= brake_release)
+      coast_enough = coast_force is not None and gas_pedal_force >= max(coast_force - BOSCH_A_COAST_RELEASE_MARGIN, brake_on)
+      self.coast_s = self.coast_s + self.dt if coast_enough else 0.0
+      self.braking = held or (accel <= 0.0 and gas_pedal_force <= brake_release and self.coast_s < BOSCH_A_COAST_RELEASE_DWELL_S)
     else:
       self.braking = accel <= 0.0 and gas_pedal_force < brake_on
+    if stopping or not was_braking:
+      self.coast_s = 0.0
     if self.braking:
       self.hold_s = self.hold_s + self.dt if was_braking else 0.0
       self.release_s = math.inf
@@ -246,6 +255,23 @@ class BoschABrakeEdge:
       return gas
     self.limited = True
     return BOSCH_A_RELEASE_GAS_START + (gas - BOSCH_A_RELEASE_GAS_START) * self.release_s / self.ramp_s
+
+
+# Civic creep gas trim (2026-12-22, ported from bob-unify-car): at 1.5-9 m/s a small request gets more than it asks for. One Civic in stop
+# and go (gas on, brake off, request held within 0.15 m/s^2 for 1.2 s) ran +0.12 m/s^2 over at 1-2 m/s and +0.20..+0.28 at 2-8 m/s.
+# Requests of 0.5 and up were about right, so the gas factor cannot fix it (it scales). The car then overshoots a creeping lead and brakes.
+# The trim is taken off the gas table input: 0.25 = 136 gas = about 0.19 m/s^2 measured, less than the full error on purpose.
+# The gas only goes down and never to zero where it was on (that added gas on/off flicker in the replay). The brake decision and the
+# Smooth Launch window do not see it. Sized on bob-unify-car with ECON on; that branch also shapes the request in ECON and adds
+# 0.037 m/s^2 to the Civic pedal force, which this branch does not. Replay only (on that branch), not driven.
+CIVIC_CREEP_TRIM_V_BP = [1.5, 3.0, 7.0, 9.0]  # m/s
+CIVIC_CREEP_TRIM_V = [0.0, 0.25, 0.25, 0.0]  # table input, m/s^2
+CIVIC_CREEP_TRIM_FLOOR = 0.04  # table input above the zero-gas point, about 22 gas
+CIVIC_CREEP_TRIM_ACCEL_BP = [0.3, 0.65]  # m/s^2 requested; full trim below, none above
+
+
+def civic_creep_trim(v_ego: float, accel: float) -> float:
+  return float(np.interp(v_ego, CIVIC_CREEP_TRIM_V_BP, CIVIC_CREEP_TRIM_V) * np.interp(accel, CIVIC_CREEP_TRIM_ACCEL_BP, [1.0, 0.0]))
 
 
 def get_honda_bosch_wind_brake_mps2(v_ego: float) -> float:
@@ -698,6 +724,9 @@ class BoschLongitudinal:
     self.bosch_wind_factor = learner.raw_windfactor
     lookup = gas_lookup_accel(gas_pedal_force + self.gas_alpha, hill_brake,
                               self.launch_learner.gain if self.launch_open and self.launch_learner is not None else learner.gasfactor, min_gas, learner.calib)
+    if self.CP.carFingerprint == CAR.HONDA_CIVIC_BOSCH and not self.launch_open:
+      floor = min_gas + CIVIC_CREEP_TRIM_FLOOR
+      lookup = max(lookup - civic_creep_trim(CS.out.vEgo, self.accel), min(lookup, floor))
     self.gas = float(np.interp(lookup, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     self._learn_gas_alpha(CC, CS, gas_pedal_force, min_gas)
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))

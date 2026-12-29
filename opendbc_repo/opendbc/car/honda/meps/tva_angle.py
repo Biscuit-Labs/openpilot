@@ -19,9 +19,35 @@ Only valid while the three 0x14A STEER_SENSOR_STATUS bits read 1 (status 7): bef
 firmware publishes 0 / -1 (status 5) whatever the wheel angle, the frame on which 0x6A2 REF_LATCHED rises is the frame
 status turns 7. 0x7FFF is the invalid angle.
 """
-X = (0, 784, 1162, 1503, 1858, 2284, 4340, 11513)   # cal tp+0x7892
-Y = (0, 43, 59, 69, 73, 72, 45, -52)                # cal tp+0x78A2, 0.1 deg
-K1, K2, NQ, S = 1159, 900, 571, -1                  # tp+0x713A, tp+0x7432, 0x6A2 scale, gp-0x6752
+from collections.abc import Iterable
+from typing import NamedTuple
+
+K2, NQ, S = 900, 571, -1   # A160 tp+0x7432 (the same in A150 / A340), 0x6A2 scale, gp-0x6752
+
+
+class TvaMap(NamedTuple):
+  """one EPS calibration's published-angle map"""
+  X: tuple[int, ...]
+  Y: tuple[int, ...]   # 0.1 deg
+  K1: int
+
+
+MAP_A160 = TvaMap((0, 784, 1162, 1503, 1858, 2284, 4340, 11513), (0, 43, 59, 69, 73, 72, 45, -52), 1159)   # cal tp+0x7892, tp+0x78A2, tp+0x713A
+# read from both images: A150 tp+0x7882 / 0x7892 / 0x7132, A340 tp+0x78E2 / 0x78F2 / 0x7142
+MAP_A150_A340 = TvaMap((0, 784, 1162, 1503, 1858, 2284, 4340, 12160), (0, 44, 60, 70, 75, 74, 49, -52), 1157)
+
+
+def map_for_fw(versions: Iterable[bytes]) -> TvaMap:
+  """The map of the EPS that answered the firmware query: part 39990 TVA A15x / A34x (any separator: stock '-', modified ','
+  or '+') has its own, everything else and an unread EPS keep A160's. Panda always evaluates A160's: the two differ by at
+  most 0.2 deg below 90 deg and 0.3 deg beyond, and panda only bounds the first target after not steering with it, within
+  one step (test_tva_maps_within_panda_step)."""
+  versions = [v for v in versions if v[:5] == b'39990']   # a second unit can answer on the EPS address without a 39990 part number
+  if versions and all(v[6:9] == b'TVA' and v[10:13] in (b'A15', b'A34') for v in versions):
+    return MAP_A150_A340
+  return MAP_A160
+
+
 D_MAX = 160000          # motor counts past lock (~153000); the table's last knot is at ~131000
 INVALID = 0x7FFF
 RAW_PER_DEG = -10.0     # 0x14A / 0x6A2 factor -0.1 deg
@@ -32,7 +58,8 @@ def _cdiv(a: int, b: int) -> int:
   return q if (a >= 0) == (b > 0) else -q
 
 
-def _f(d: int) -> int:
+def _f(d: int, m: TvaMap = MAP_A160) -> int:
+  X, Y = m.X, m.Y
   x = (abs(d) * 45) >> 9
   if x >= X[-1]:
     y = Y[-1]
@@ -44,10 +71,10 @@ def _f(d: int) -> int:
   return y if d >= 0 else -y
 
 
-def wire_of_d(d: int) -> int:
+def wire_of_d(d: int, m: TvaMap = MAP_A160) -> int:
   """0x14A STEER_ANGLE raw (s16) for motor counts d"""
-  lin = ((((d >> 3) * K1) >> 8) * K2 >> 14) * S
-  return -(S * _f(d) + lin)
+  lin = ((((d >> 3) * m.K1) >> 8) * K2 >> 14) * S
+  return -(S * _f(d, m) + lin)
 
 
 def theta_of_d(d: int) -> int:
@@ -55,7 +82,7 @@ def theta_of_d(d: int) -> int:
   return max(-32767, min(32767, (d * NQ) >> 14))
 
 
-def _search(wire: int, upper: bool) -> int:
+def _search(wire: int, upper: bool, m: TvaMap = MAP_A160) -> int:
   """binary search over motor counts: the first d with wire_of_d(d) >= wire, or (upper) the last d with <= wire. The map
   rises with d apart from 77 one-count backsteps, so this is a fixed integer procedure, not an exact preimage; panda runs
   the same one (honda.h honda_tva_search)."""
@@ -63,13 +90,13 @@ def _search(wire: int, upper: bool) -> int:
   while lo < hi:
     if upper:
       mid = (lo + hi + 1) >> 1
-      if wire_of_d(mid) <= wire:
+      if wire_of_d(mid, m) <= wire:
         lo = mid
       else:
         hi = mid - 1
     else:
       mid = (lo + hi) >> 1
-      if wire_of_d(mid) >= wire:
+      if wire_of_d(mid, m) >= wire:
         hi = mid
       else:
         lo = mid + 1
@@ -81,14 +108,14 @@ def _theta_start(t: int) -> int:
   return -((-t << 14) // NQ)
 
 
-def linear_raw(wire: int) -> int | None:
+def linear_raw(wire: int, m: TvaMap = MAP_A160) -> int | None:
   """0x14A STEER_ANGLE raw -> the 0x6A2-equivalent raw angle: of the motor counts [d_lo, d_hi] the search gives for this
   value, the 0x6A2 value that covers the most (a tie goes to the smaller |theta|). Past lock the ends hold. None for the
   invalid angle."""
   if wire == INVALID:
     return None
-  d_lo = _search(wire, False)
-  d_hi = max(_search(wire, True), d_lo)
+  d_lo = _search(wire, False, m)
+  d_hi = max(_search(wire, True, m), d_lo)
   best_t, best_n = 0, -1
   t = (d_lo * NQ) >> 14
   while True:
@@ -103,7 +130,7 @@ def linear_raw(wire: int) -> int | None:
   return max(-32767, min(32767, best_t))
 
 
-def linear_deg(published_deg: float) -> float | None:
+def linear_deg(published_deg: float, m: TvaMap = MAP_A160) -> float | None:
   """carState units: the 0x14A angle (deg, DBC-scaled) -> the rack-linear angle (deg)"""
-  raw = linear_raw(int(round(published_deg * RAW_PER_DEG)))
+  raw = linear_raw(int(round(published_deg * RAW_PER_DEG)), m)
   return None if raw is None else raw / RAW_PER_DEG

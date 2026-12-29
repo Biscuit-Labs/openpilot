@@ -11,6 +11,7 @@ from opendbc.car.honda import pcm_acc
 from opendbc.car.honda.bcan_blinker import TapHold
 from opendbc.car.honda.meps.cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalStatus
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
+from opendbc.car.honda.meps.tva_angle import map_for_fw
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.meps.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, SteeringPressedHysteresis, \
   angle_mode_threshold, modified_eps, steering_pressed_threshold
@@ -44,7 +45,8 @@ class CarState(CarStateBase):
     # is the firmware map inverted from 0x14A
     self.linear_angle = LinearAngle(self.eps_cal_status.angle,
                                     from_14a=self.eps_cal_status.stock and not self.eps_cal_status.carry,
-                                    from_carry=self.eps_cal_status.carry)
+                                    from_carry=self.eps_cal_status.carry,
+                                    tva_map=map_for_fw([bytes(fw.fwVersion) for fw in CP.carFw if fw.ecu == "eps"]))
     self.published_angle_deg = 0.0
 
     if CP.transmissionType != TransmissionType.manual:
@@ -281,6 +283,9 @@ class CarState(CarStateBase):
     else:
       ret.gasPressed = cp.vl["POWERTRAIN_DATA"]["PEDAL_GAS"] > 1e-5
 
+    # selfdrived waits for the engine before the Bosch radar is silenced
+    ret.deprecated.engineRpm = cp.vl["POWERTRAIN_DATA"]["ENGINE_RPM"]
+
     ret.steeringTorque = cp.vl["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
     if self.modified_eps and self.CP.flags & HondaFlags.MEPS_ANGLE_MODE:
       # angle mode: the EPS owns the override law, so the press detector (it only reports) runs on fixed levels, up to 5 deg
@@ -392,13 +397,14 @@ class CarState(CarStateBase):
       *create_button_events(self.cruise_setting, prev_cruise_setting, SETTINGS_BUTTONS_DICT),
     ]
 
-    # The TSR byte has explicit speed-sign codes 97..113 and 125 for unavailable.
-    # A parser's default zero has no timestamp and is never evidence of absence.
+    # The TSR byte has explicit speed-sign codes 97..113, 193..209 on mph cars, and 125 for unavailable.
+    # A parser's default zero has no timestamp and is never evidence of absence. It also keeps is_metric
+    # true until CAR_SPEED has said mph.
     source = cp if self.CP.flags & HondaFlags.BOSCH and not self.CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.BOSCH_CANFD) else cp_cam
     timestamp, expiry = parser_expiry(source, "CAMERA_MESSAGES", "SPEED_LIMIT_SIGN")
     if timestamp > self.dashboard_limit.observation.observed_ns:
       raw = int(source.vl["CAMERA_MESSAGES"]["SPEED_LIMIT_SIGN"])
-      status, speed = honda_sign(raw)
+      status, speed = honda_sign(raw, self.is_metric)
       self.dashboard_limit.update(timestamp, status, speed, valid_until_ns=expiry)
 
     return ret

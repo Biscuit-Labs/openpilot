@@ -18,6 +18,7 @@ from opendbc.car import car_helpers
 from opendbc.car.honda.fingerprints import FW_VERSIONS
 from opendbc.car.fw_versions import match_fw_to_car
 from opendbc.car.honda.values import CAR, HondaFlags, DBC
+from opendbc.car.interfaces import MAX_CTRL_SPEED
 from opendbc.can.dbc import DBC as CANDBC
 from opendbc.safety.tests.libsafety import libsafety_py
 from openpilot.common.test import require_value
@@ -144,6 +145,55 @@ class TestHondaCurrentCaller(unittest.TestCase):
   def test_classic_civic_temporary_eps_blip_during_braking_override(self):
     self.run_current_caller(candidate=CAR.HONDA_CIVIC_BOSCH, word=0, override=True, refault='blip', brake_override='moving')
 
+  # Above MAX_CTRL_SPEED selfdrived pauses lateral. The latch must outlast the pause, whatever its length, and steering
+  # must return below the limit although the brake ended cruise before or during it.
+  def test_classic_alpha_speed_pause_after_the_brake(self):
+    self.run_current_caller(candidate=CAR.HONDA_CIVIC_BOSCH, word=2082, alpha=True, speed_mps=40.0, eps_end=80, overspeed=(60, 95))
+
+  def test_classic_alpha_brake_during_the_speed_pause(self):
+    self.run_current_caller(candidate=CAR.HONDA_CIVIC_BOSCH, word=2082, alpha=True, speed_mps=40.0, eps_end=80, overspeed=(36, 80))
+
+  def test_lkas_armed_brake_during_the_speed_pause(self):
+    self.run_current_caller(candidate=CAR.HONDA_CIVIC_BOSCH, word=2082, alpha=True, speed_mps=40.0, eps_end=80, overspeed=(36, 80),
+                            arm_only='armed')
+
+  def test_lkas_ends_aol_during_the_speed_pause(self):
+    self.run_current_caller(candidate=CAR.HONDA_CIVIC_BOSCH, word=2082, alpha=True, speed_mps=40.0, eps_end=80, overspeed=(60, 95),
+                            arm_only='armed', lkas_ticks=(65,))
+
+  def test_lkas_press_during_the_speed_pause_does_not_arm(self):
+    self.run_current_caller(candidate=CAR.HONDA_CIVIC_BOSCH, word=2082, alpha=True, speed_mps=40.0, eps_end=80, overspeed=(56, 95),
+                            arm_only='armed', lkas_ticks=(60, 66))
+
+  def test_classic_alpha_relay_fault_during_the_speed_pause(self):
+    self.run_current_caller(candidate=CAR.HONDA_CIVIC_BOSCH, word=2082, alpha=True, speed_mps=40.0, eps_end=80, overspeed=(60, 95),
+                            fault='relay', relay_tick=75)
+
+  def check_overspeed(self, tick, overspeed, row, command, cs, fault, relay_tick, lkas_ticks):
+    start, end = overspeed
+    presses = sum(first <= tick for first in lkas_ticks)
+    if presses % 2:   # the driver's own press still ends it, and it stays off below the limit
+      if tick >= lkas_ticks[presses - 1] + 2:
+        self.assertFalse(row['stored_latch'] or command.latActive or row['permission'] & 1, row)
+      return
+    if presses:   # a new grant that nothing requests expires in the panda: it must not look armed until the limit
+      if tick >= lkas_ticks[-1] + 25:
+        self.assertFalse(row['stored_latch'] or command.latActive or row['permission'] & 1, row)
+      return
+    if fault == 'relay' and tick >= relay_tick:
+      if tick >= relay_tick + 10:   # a real loss still ends it, during the pause and after it
+        self.assertFalse(row['stored_latch'] or row['armed'] or command.latActive or row['permission'] & 1, row)
+      return
+    if tick >= 35:
+      self.assertTrue(row['stored_latch'] and row['intent'], row)
+      self.assertNotIn('controlsMismatch', row['events'], row)
+    if tick in (start - 1, end + 14):
+      self.assertTrue(command.latActive and row['permission'] & 1, row)
+    if start + 5 <= tick < end:
+      self.assertGreater(cs.vEgo, MAX_CTRL_SPEED)
+      self.assertIn('speedTooHigh', row['events'], row)
+      self.assertFalse(command.latActive or command.longActive, row)
+
   def run_current_caller(self, *, candidate, word, fault=None, alternate_brake=False, alpha=False, speed_mps=12.5,
                          pedal=False, host_scenario=None, serialized=False, override=False, refault=False, brake_override=None,
                          brake_race=False, cancel=False, eps_pedal=None, hybrid=False, stale_grace_tick=None,
@@ -151,7 +201,8 @@ class TestHondaCurrentCaller(unittest.TestCase):
                          eps_end=95, eps_repeat=None, eps_brake_end=None, native_brake_first=False, diagnostic_from_start=False,
                          override_window=None, mismatch_tick=None, pedal_tick=None, relay_tick=110,
                          held_source=None, stale_repeat=0, stale_early_ns=5_000_000, eps_firmware=None,
-                         sd_stall_len=4, sd_late_ns=0, sd_late_step=None, cancel_ticks=(), held_from=56):
+                         sd_stall_len=4, sd_late_ns=0, sd_late_step=None, cancel_ticks=(), held_from=56, overspeed=None,
+                         lkas_ticks=()):
     # brake_race='health_first': pandad's health read precedes the brake and its native read follows it.
     # arm_only: the master setting is off and LKAS arms the latch; 'unarmed' never presses it, 'armed' does at tick 30.
     # override_window: (start, end) steering override ticks, defaulting to 78-97.
@@ -164,6 +215,8 @@ class TestHondaCurrentCaller(unittest.TestCase):
     # checks (tick 45).
     # sd_stall_len: the step after sd_stall_tick comes that many ticks later, sd_late_ns after its carState.
     # sd_late_step(sd, run): runs that step instead, with every carState it missed queued; returning None ends the drive.
+    # lkas_ticks: the first ticks of further LKAS presses, three ticks each.
+    # overspeed: (start, end) ticks above MAX_CTRL_SPEED; the drive ends before the reverse window (tick 109).
     # cancel_ticks: the ticks with CANCEL pressed, besides the scripts above. held_from: the first tick of held_pedal.
     safety = libsafety_py.libsafety
     with (
@@ -279,6 +332,8 @@ class TestHondaCurrentCaller(unittest.TestCase):
         return (51 if native_brake_first else 50) <= tick < 55 or brake_override is not None and 70 <= tick < 100
 
       def speed(tick):
+        if overspeed is not None and overspeed[0] <= tick < overspeed[1]:
+          return MAX_CTRL_SPEED + 1.0
         return 0.0 if brake_override == 'stop' and 70 <= tick < 100 else speed_mps
 
       def steering_window(tick):   # override_window moves the 78-97 steering override elsewhere
@@ -319,7 +374,7 @@ class TestHondaCurrentCaller(unittest.TestCase):
             gas=20 if eps_pedal == 'gas' and eps_active or held_pedal == 'gas' and held_from <= tick < 78 else 0,
             steering_torque=3000 if steering_window(tick) else 1301 if eps_pedal and 80 <= tick < 95 else 0,
             gear=2 if 110 <= tick < 125 else None,
-            lkas=1 if arm_only == 'armed' and 30 <= tick < 33 else 0, speed_kph=speed(tick) * 3.6,
+            lkas=int(arm_only == 'armed' and 30 <= tick < 33 or any(first <= tick < first + 3 for first in lkas_ticks)), speed_kph=speed(tick) * 3.6,
           )
           safety.set_timer((now // 1000) & 0xFFFF_FFFF)
           if tick == relay_tick and fault == 'relay':
@@ -631,15 +686,18 @@ class TestHondaCurrentCaller(unittest.TestCase):
               if not accepted:
                 # unarmed: the steer frame already in flight when the brake ends ordinary control, as in stock openpilot
                 self.assertTrue(tick in (80, relay_tick) or refault and 80 <= tick < 95 or fault == "relay" and tick >= relay_tick or
-                                arm_only == 'unarmed' and 50 <= tick <= 53, row)
+                                arm_only == 'unarmed' and 50 <= tick <= 53 or
+                                overspeed is not None and overspeed[0] <= tick < overspeed[0] + 3, row)
                 self.assertFalse(command.latActive, row)
-                if tick in (80, relay_tick):
+                if tick in (80, relay_tick) and overspeed is None:
                   self.assertTrue(previous.latActive, row)
                 self.assertFalse(row['permission'] & 1, row)
               if not previous.latActive:
                 self.assertEqual((tx['torque'], tx['request']), (0, False), row)
             else:
-              if (alpha and address in (0x1DF, 0x1C8) or pedal and address == 0x200) and tick == (40 if host_scenario in ('cancel', 'cancel_gap') else 50):
+              already_paused = overspeed is not None and overspeed[0] < tick < overspeed[1]   # LONG withdrew with the pause
+              if (alpha and address in (0x1DF, 0x1C8) or pedal and address == 0x200) and not already_paused and \
+                 tick == (40 if host_scenario in ('cancel', 'cancel_gap') else 50):
                 # Card applies the prior Controls envelope. Cancel or brake has
                 # already revoked LONG; the native hook must reject this
                 # in-flight positive command before the new envelope arrives.
@@ -684,6 +742,12 @@ class TestHondaCurrentCaller(unittest.TestCase):
             continue
           if eps_firmware is not None and tick == 44:
             return
+          if overspeed is not None:
+            self.check_overspeed(tick, overspeed, row, command, cs, fault, relay_tick, lkas_ticks)
+            previous = command
+            if tick == 109:
+              return
+            continue
           if (tick in (45, 79) or (tick == 105 and not (fault == "relay" and relay_tick <= 105)) or
               tick == 135 and fault != "relay" and host_scenario not in ("driver_lockout", "settings_off")):
             if not (brake_override == 'stop' and speed(tick) == 0):   # the Civic does not steer at a standstill

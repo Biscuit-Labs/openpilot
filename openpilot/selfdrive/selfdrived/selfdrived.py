@@ -2372,9 +2372,13 @@ class SelfdriveD:
     # Withdraw both requests at the existing ceiling. Keep only the already
     # established driver's latch while the normal health and entry gates pass.
     previous = self.aol_axis_decision
+    # The Honda brake ends cruise, not AOL, and it is what a driver does at this alert: it keeps the latch here too.
+    user_disable = any(event.userDisable and not (event.name == EventName.pedalPressed and CS.brakePressed and
+                                                  honda_aol_qualified(self.CP, marked_only=True))
+                       for event in self.events.to_msg())
     if (decision.native_acknowledged and decision.desired_lateral and
         (previous.lateral_active or previous.aol_speed_paused) and
-        intent.allowedLatch and intent.lateralArmed and not self.events.contains(ET.USER_DISABLE) and
+        intent.allowedLatch and intent.lateralArmed and not user_disable and
         healthy_transport(self.sm, self.CP, CS, self.aol_session_id, now_ns, native)):
       return AxisDecision(native_acknowledged=True, aol_speed_paused=True)
     return AxisDecision()

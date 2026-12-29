@@ -286,6 +286,21 @@ def test_a_loop_that_does_not_steer_faults():
   assert ok and not request(dat)
 
 
+def test_tracking_stays_off_while_a_hand_rests_after_a_press():
+  # the EPS still gives way under the stock press threshold: the driver holds the wheel off the target at 1000 after a press,
+  # the motor is idle and the wheel is still, and that is an override, not an EPS that stopped following
+  from opendbc.car.honda.meps import stock_status
+  car = CarryCar(rdx(), v=10.)
+  for _ in range(20):
+    car.step(True, 0.)
+  car.wheel = 20.
+  for _ in range(20):
+    car.step(True, 0., pressed=True, torque=2000.)
+  for i in range(2 * stock_status.TRACK_FRAMES):
+    cs, _, ok, _ = car.step(True, 0., pressed=True, torque=1000.)
+    assert ok and cs.steeringPressed and car.ci.CS.eps_cal_status.fault != "not_following", i
+
+
 def test_a_loop_that_steers_never_trips_tracking():
   car = CarryCar(rdx(), v=10.)
   for i in range(600):

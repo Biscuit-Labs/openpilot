@@ -13,8 +13,8 @@ from opendbc.car.honda.meps.cal_status import MSG as EPS_CAL_STATUS_MSG, EpsCalS
 from opendbc.car.honda.meps.linear_angle import MSG as EPS_LINEAR_ANGLE_MSG, LinearAngle
 from opendbc.car.honda.meps.tva_angle import map_for_fw
 from opendbc.car.honda.hondacan import CanBus
-from opendbc.car.honda.meps.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, SteeringPressedHysteresis, \
-  angle_mode_threshold, modified_eps, steering_pressed_threshold
+from opendbc.car.honda.meps.modified_eps import PRESS_END_TORQUE, PRESS_START_TORQUE, SteeringPressedHysteresis, \
+  modified_eps, steering_pressed_threshold
 from opendbc.car.honda.yaw_rate import get_yaw_rate_calibration
 from opendbc.car.honda.values import CAR, DBC, STEER_THRESHOLD, HondaFlags, CruiseButtons, CruiseSettings, \
                                                  GearShifter, CarControllerParams
@@ -47,7 +47,6 @@ class CarState(CarStateBase):
                                     from_14a=self.eps_cal_status.stock and not self.eps_cal_status.carry,
                                     from_carry=self.eps_cal_status.carry,
                                     tva_map=map_for_fw([bytes(fw.fwVersion) for fw in CP.carFw if fw.ecu == "eps"]))
-    self.published_angle_deg = 0.0
 
     if CP.transmissionType != TransmissionType.manual:
       self.gearbox_msg = "GEARBOX_AUTO"
@@ -246,7 +245,6 @@ class CarState(CarStateBase):
     ret.steeringAngleDeg = cp.vl["STEERING_SENSORS"]["STEER_ANGLE"]
     ret.steeringRateDeg = cp.vl["STEERING_SENSORS"]["STEER_ANGLE_RATE"]
     # linear-angle EPS (meps/linear_angle.py): openpilot steers in the rack-linear angle; 0x14A stays the display angle
-    self.published_angle_deg = ret.steeringAngleDeg
     if self.linear_angle.update(cp, self.eps_cal_status.build_id):
       ret.steerFaultTemporary = True
     if self.linear_angle.latched:
@@ -288,11 +286,10 @@ class CarState(CarStateBase):
 
     ret.steeringTorque = cp.vl["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
     if self.modified_eps and self.CP.flags & HondaFlags.MEPS_ANGLE_MODE:
-      # angle mode: the EPS owns the override law, so the press detector (it only reports) runs on fixed levels, up to 5 deg
-      # and 1.28 x from 45 deg. Torque mode (Angle Mode off, no angle build announced) uses the stock threshold below.
-      press_start = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_START_TORQUE), self.published_angle_deg)
-      press_end = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_END_TORQUE), self.published_angle_deg)
-      ret.steeringPressed = self.steering_pressed_hysteresis.update(ret.steeringTorque, press_start, press_end)
+      # angle mode: the EPS owns the override law, so the press only reports: it starts at the stock threshold and is held until
+      # the torque is low (modified_eps.py). Torque mode (Angle Mode off, no angle build announced) uses the stock threshold below.
+      ret.steeringPressed = self.steering_pressed_hysteresis.update(
+        ret.steeringTorque, steering_pressed_threshold(self.CP, PRESS_START_TORQUE), steering_pressed_threshold(self.CP, PRESS_END_TORQUE))
       # NO_TORQUE_ALERT_2 is the EPS's hard-press latch, and panda refuses the angle frame while it is on: a fault only while
       # the EPS reports it, on every angle car (modified_eps.py)
       if steer_status == "NO_TORQUE_ALERT_2":

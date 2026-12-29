@@ -289,6 +289,21 @@ def test_tracking_disarmed_while_pressed():
   assert car.ci.CS.eps_cal_status.fault != "not_following"
 
 
+def test_tracking_stays_off_while_a_hand_rests_after_a_press():
+  # the EPS still gives way under the stock press threshold: the driver holds the wheel off the target at 1000 after a press,
+  # the motor is idle and the wheel is still, and that is an override, not an EPS that stopped following
+  car = _engaged()
+  car.motor = 0
+  for _ in range(20):
+    car.step(True, 0.)
+  car.wheel = 20.
+  for _ in range(20):
+    car.step(True, 0., pressed=True, torque=2000.)
+  for i in range(2 * stock_status.TRACK_FRAMES):
+    cs, _, ok, _ = car.step(True, 0., pressed=True, torque=1000.)
+    assert ok and cs.steeringPressed and car.ci.CS.eps_cal_status.fault != "not_following", i
+
+
 def test_wire_of_linear_round_trips():
   for deg in (-300., -45.5, -0.3, 0., 0.3, 12.1, 180., 390.):
     assert tva_angle.linear_deg(wire_of_linear(deg) / -10.) == pytest.approx(deg, abs=0.1)

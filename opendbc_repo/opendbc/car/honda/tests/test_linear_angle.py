@@ -65,7 +65,6 @@ def test_v2_build_0x0B_never_steers(angle_on):
   ci = T.clarity()
   cs = drive(ci, 20, build=0x0B, lin=None)
   assert not ci.CS.linear_angle.latched and cs.steerFaultTemporary and ci.CS.eps_cal_status.fault == "unknown_build"
-  assert cs.steeringAngleDeg == ci.CS.published_angle_deg                 # the 0x14A angle, as before
 
 
 def test_0x15_without_0x6A2_never_steers(angle_on):

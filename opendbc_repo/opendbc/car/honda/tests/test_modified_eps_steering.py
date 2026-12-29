@@ -7,7 +7,7 @@ from opendbc.car.honda import yaw_rate
 from opendbc.car.honda.hondacan import CanBus
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car import DT_CTRL
-from opendbc.car.honda.meps.modified_eps import (ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, DEFAULT_SETTINGS, RELEASE_HOLD_S,
+from opendbc.car.honda.meps.modified_eps import (DEFAULT_SETTINGS, PRESS_END_TORQUE, PRESS_START_TORQUE, RELEASE_HOLD_S,
                                             SteeringPressedHysteresis, lane_change_nudge_torque, modified_eps,
                                             steering_pressed_threshold)
 from opendbc.car.honda.values import CAR, HondaFlags
@@ -47,9 +47,8 @@ def test_the_end_level_is_the_setting_and_never_above_the_start():
   assert not _press([2100.0] + [1900.0] * 40, end=2500.0)[-1]         # an end level above the start acts as the start
 
 
-def test_angle_mode_levels_are_the_old_levels_near_centre_and_not_settings():
-  # the old single 2000 setting: 0.78 x near centre in angle mode, ended under 0.4 of that
-  assert ANGLE_OVERRIDE_START_TORQUE == 1560 and ANGLE_OVERRIDE_END_TORQUE == 624
+def test_angle_mode_levels_are_fixed_and_not_settings():
+  assert PRESS_START_TORQUE == 1200 and PRESS_END_TORQUE == 624
   assert not hasattr(DEFAULT_SETTINGS, "override_start_torque") and not hasattr(DEFAULT_SETTINGS, "fade_up_s")
   assert set(DEFAULT_SETTINGS.__dataclass_fields__) == {"min_steer_speed_mph", "angle_rate_limit_deg_s", "override_follow", "quick_unwind"}
 
@@ -73,7 +72,7 @@ def test_only_a_modified_eps_gets_the_threshold_and_nudge():
 
   CP = _modified_cp()
   assert not hasattr(__import__("opendbc.car.honda.carcontroller", fromlist=["CarController"]).CarController, "modified_eps_steering")
-  assert steering_pressed_threshold(CP, ANGLE_OVERRIDE_START_TORQUE) == 1560
+  assert steering_pressed_threshold(CP, PRESS_START_TORQUE) == 1200
   assert steering_pressed_threshold(CP, 1840) == 1840
   assert steering_pressed_threshold(CP, 0) == 1200          # 0 keeps the stock threshold
   assert lane_change_nudge_torque(CP) == 1200

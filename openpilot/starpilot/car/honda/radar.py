@@ -280,6 +280,8 @@ XCP_FAR_BOUND_MAX_D = 30.0   # m
 XCP_FAR_BOUND_ABS_M = 3.0
 XCP_FAR_BOUND_FRAC = 0.15
 XCP_FAR_BOUND_DY_M = 1.0
+XCP_FAR_BOUND_LIST_PROB = 0.5     # past the range or prob above, a camera-list track beside the vision lead must also read nearer than XCP
+XCP_FAR_BOUND_LIST_MAX_D = 60.0   # m
 #   Lead-stability combo (replay evidence only, all default True; each independent, False = prior behavior; replay --fix combo turns them all on together
 #   with the guard). None of them deletes or coasts a point (D-041/D-042): hysteresis and the dwell only change WHEN a source switch happens,
 #   the stop bound is min-only on dRel.
@@ -1147,21 +1149,27 @@ class XcpRangeAuthority:
       return None
     return min(xcp_d, vision_d)
 
-  def _far_bound_d(self, index: int, lead: dict[str, Any], track: Track | None, model_leads) -> float | None:
-    """XCP_FAR_BOUND: the nearer dRel to publish while confident vision contradicts a farther XCP range, else None."""
+  def _far_bound_d(self, index: int, lead: dict[str, Any], track: Track | None, model_leads, tracks: dict[int, Track]) -> float | None:
+    """XCP_FAR_BOUND: the nearer dRel to publish while vision contradicts a farther XCP range, else None."""
     was, self.far_bound[index] = self.far_bound[index], False
     if not XCP_FAR_BOUND or model_leads is None:
       return None
     m = model_leads[index]
-    xcp_d, vision_d = float(lead['dRel']), float(m.x[0]) - RADAR_TO_CAMERA
-    if not (float(m.prob) >= XCP_FAR_BOUND_PROB and math.isfinite(xcp_d) and 0.0 < vision_d < XCP_FAR_BOUND_MAX_D and
-            abs(-float(m.y[0]) - float(lead['yRel'])) < XCP_FAR_BOUND_DY_M):
+    xcp_d, vision_d, vision_y = float(lead['dRel']), float(m.x[0]) - RADAR_TO_CAMERA, -float(m.y[0])
+    if not (float(m.prob) >= XCP_FAR_BOUND_LIST_PROB and math.isfinite(xcp_d) and 0.0 < vision_d < XCP_FAR_BOUND_LIST_MAX_D and
+            abs(vision_y - float(lead['yRel'])) < XCP_FAR_BOUND_DY_M):
       return None
     margin = max(XCP_FAR_BOUND_ABS_M, XCP_FAR_BOUND_FRAC * vision_d) * (0.5 if was else 1.0)
-    has_bank = track is not None and track.identifier < _lead_policy.XCP_NATIVE_TRACK_ID_BASE and bool(track.range_history)
-    bank_d = float(track.range_history[-1]) if track is not None and has_bank else math.nan
     if not xcp_d - vision_d > margin:
       return None
+    if float(m.prob) >= XCP_FAR_BOUND_PROB and vision_d < XCP_FAR_BOUND_MAX_D:
+      has_bank = track is not None and track.identifier < _lead_policy.XCP_NATIVE_TRACK_ID_BASE and bool(track.range_history)
+      bank_d = float(track.range_history[-1]) if track is not None and has_bank else math.nan
+    else:
+      bank_d = min((float(t.range_history[-1]) for t in tracks.values() if t.identifier < _lead_policy.XCP_NATIVE_TRACK_ID_BASE and
+                    t.range_history and abs(float(t.yRel) - vision_y) < XCP_FAR_BOUND_DY_M), default=math.nan)
+      if not xcp_d - bank_d > margin:
+        return None
     self.far_bound[index] = True
     return min(xcp_d, max(vision_d, bank_d) if math.isfinite(bank_d) else vision_d)
 
@@ -1227,7 +1235,7 @@ class XcpRangeAuthority:
     self.pub_src[index] = src
     d_low = d_g = self._guard_d(index, lead, model_leads, model_v_ego) if src == 'xcp' else None
     if src == 'xcp' or (track is not None and track.xcp_hold_age >= 0.0):  # an Anchor-Only hold still carries the XCP range
-      d_f = self._far_bound_d(index, lead, track, model_leads)
+      d_f = self._far_bound_d(index, lead, track, model_leads, tracks)
       d_g = d_f if d_g is None else (d_g if d_f is None else min(d_g, d_f))
     else:
       self.far_bound[index] = False

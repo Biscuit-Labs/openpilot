@@ -32,10 +32,11 @@ def track(xcp_d, bank_d, *, tid=7, hold=False):
   return t
 
 
-def settle(xcp_d, vision, trk, xr=None):
+def settle(xcp_d, vision, trk, xr=None, others=()):
   xr = xr or XcpRangeAuthority()
+  tracks = {t.identifier: t for t in (trk, *others)}
   for _ in range(XCP_RANGE_BLEND_FRAMES + 3):
-    out = xr.apply([lead(xcp_d, tid=trk.identifier), dict(NO_LEAD)], {trk.identifier: trk}, None, V_EGO, vision, V_EGO)
+    out = xr.apply([lead(xcp_d, tid=trk.identifier), dict(NO_LEAD)], tracks, None, V_EGO, vision, V_EGO)
   return xr, out[0]
 
 
@@ -51,9 +52,9 @@ def test_van_step_is_bounded_and_the_lead_stays(hold):
 @pytest.mark.parametrize('xcp_d,vision,bank', [
   (17.0, model(15.5), 12.7),             # inside the margin
   (12.0, model(15.5), 12.7),             # XCP nearer: never pushed farther
-  (20.6, model(15.5, prob=0.8), 12.7),   # vision not sure
+  (20.6, model(15.5, prob=0.4), 12.7),   # vision not sure
   (20.6, model(15.5, y=1.6), 12.7),      # vision looks at something else
-  (45.0, model(35.0), 34.0),             # beyond the range the camera is trusted at
+  (70.0, model(61.0), 60.0),             # beyond the range the camera is trusted at
 ])
 def test_unchanged_without_clear_disagreement(xcp_d, vision, bank):
   xr, out = settle(xcp_d, vision, track(xcp_d, bank))
@@ -68,6 +69,26 @@ def test_without_a_list_point_vision_alone_bounds():
 
 def test_a_list_point_that_agrees_with_xcp_wins():
   assert settle(20.6, model(15.5), track(20.6, 20.0))[1]['dRel'] == pytest.approx(20.0)  # the farther camera: hardly any change
+
+
+@pytest.mark.parametrize('vision,list_d,list_y,expected', [
+  (model(35.0, prob=0.57), 34.0, 0.1, 35.0),   # both cameras nearer: the farther of the two
+  (model(33.0, prob=0.57), 36.0, 0.1, 36.0),
+  (model(20.0, prob=0.57), 19.0, 0.1, 20.0),   # near, but vision not sure on its own
+  (model(35.0), None, 0.1, 45.0),              # far: vision alone is not enough
+  (model(35.0), 44.0, 0.1, 45.0),              # the list agrees with XCP
+  (model(35.0), 34.0, 2.5, 45.0),              # the list track is another object
+  (model(35.0, prob=0.4), 34.0, 0.1, 45.0),
+])
+def test_far_or_unsure_vision_needs_a_list_track_beside_it(vision, list_d, list_y, expected):
+  native = track(45.0, 45.0, tid=radar_mod._lead_policy.XCP_NATIVE_TRACK_ID_BASE + 2)
+  others = []
+  if list_d is not None:
+    others = [track(list_d, list_d, tid=9)]
+    others[0].yRel = list_y
+  _, out = settle(45.0, vision, native, others=others)
+  assert out['dRel'] == pytest.approx(expected)
+  assert out['radarTrackId'] == native.identifier and out['vRel'] == -3.0
 
 
 def test_losing_the_list_point_does_not_step():

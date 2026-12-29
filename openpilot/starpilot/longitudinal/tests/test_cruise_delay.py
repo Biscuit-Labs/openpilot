@@ -29,6 +29,7 @@ class NativeCruiseDelayTests(unittest.TestCase):
         current = planner_module.LongitudinalPlanner(cp, init_v=20.)
         legacy = planner_module.LongitudinalPlanner(cp, init_v=20.)
         for planner in (current, legacy):
+          planner.e2e = case == 'experimental'
           planner.a_cruise = 1.
           planner.output_a_target = -.2
         sm, envelopes = messages(e2e=case == 'experimental')

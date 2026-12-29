@@ -9,6 +9,7 @@ from openpilot.common.realtime import Priority, config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.controls.lib.ldw import LaneDepartureWarning
 from openpilot.starpilot.conditional_mode.projection import paired_clocks_ns
+from openpilot.starpilot.conditional_mode.runtime_settings import e2e_selected
 from openpilot.starpilot.feature_runtime import slc_transport_capable
 from openpilot.starpilot.longitudinal.lead_takeoff_op import OpLeadTakeoff
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import TakeoffPreferences
@@ -78,6 +79,7 @@ def main():
   action_sock = messaging.sub_sock('slcAction', conflate=False) if optional else None
   pending_actions, pending_cruise = deque(maxlen=64), deque(maxlen=64)
   drive_start_ns = 0
+  settings_read_ns = -1_000_000_000
 
   while True:
     if slc is not None and not replay:
@@ -104,6 +106,10 @@ def main():
             kind = str(event.slcAction.kind)
             if slc is not None and kind in SLC_ACTIONS:
               pending_actions.append(action_from_message(event))
+
+      if not 0 <= now_ns - settings_read_ns < 1_000_000_000:
+        settings_read_ns = now_ns
+        longitudinal_planner.e2e = e2e_selected(params, CP)
 
       output = slc.step(sm, now_ns, pending_actions, pending_cruise, drive_changed=drive_changed) if slc is not None else None
       ceiling = output.result.ceiling if output is not None else None

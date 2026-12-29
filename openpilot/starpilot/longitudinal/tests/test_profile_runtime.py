@@ -576,6 +576,7 @@ class ProfileRuntimeTests(unittest.TestCase):
     for case, (target, cruise, source, speed0) in golden.items():
       with self.subTest(case=case):
         planner = LongitudinalPlanner(self.cp, init_v=V_EGO)
+        planner.e2e = case == 'e2e'
         for _ in range(32):
           sm, _ = messages(lead=case == 'lead', e2e=case == 'e2e', force=case == 'force')
           sm['carControl'].longActive = True
@@ -688,6 +689,7 @@ class ProfileRuntimeTests(unittest.TestCase):
     for case in ('lead', 'e2e'):
       with self.subTest(case=case):
         tuned = LongitudinalPlanner(self.cp, init_v=V_EGO)
+        tuned.e2e = case == 'e2e'
         for _ in range(32):
           sm, _ = messages(lead=case == 'lead', e2e=case == 'e2e')
           sm['carControl'].longActive = True

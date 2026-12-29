@@ -18,6 +18,7 @@ from openpilot.starpilot.longitudinal.drive_mode import capable as drive_mode_ca
 from openpilot.starpilot.longitudinal.lane_change_gap import LaneGapPreferences
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproachKey
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import TakeoffPreferences
+from openpilot.starpilot.conditional_mode.runtime_settings import e2e_selected
 from openpilot.starpilot.longitudinal.encouragement import NudgePreferences
 from openpilot.starpilot.longitudinal.enhanced_stop_runtime import EnhancedStopRuntime
 from openpilot.starpilot.longitudinal.stop_resume import collect_resume
@@ -243,6 +244,8 @@ def starpilot_main():
   longitudinal_planner.map_turn_speed.enabled = read_lane_map_settings(params).turn_speed
   map_turn_request_ns = -1_000_000_000
   downhill_request_ns = -1_000_000_000
+  e2e_request_ns = -1_000_000_000
+  longitudinal_planner.e2e = e2e_selected(params, CP)
   if downhill_available and 'REPLAY' in os.environ:
     longitudinal_planner.downhill_surplus_mps = read_surplus(params)
   nudge_preferences = NudgePreferences(params)
@@ -329,6 +332,9 @@ def starpilot_main():
         if not 0 <= settings_now_ns - map_turn_request_ns < 1_000_000_000:
           map_turn_request_ns = settings_now_ns
           longitudinal_planner.map_turn_speed.enabled = read_lane_map_settings(params).turn_speed
+        if not 0 <= settings_now_ns - e2e_request_ns < 1_000_000_000:
+          e2e_request_ns = settings_now_ns
+          longitudinal_planner.e2e = e2e_selected(params, CP)
       sm.update()
       if sm.updated['modelV2']:
         # Only explicit replay uses the recorded model timeline. In a live host,

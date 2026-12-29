@@ -29,7 +29,7 @@ def e2e_candidate(assist: SetSpeedAssistController, accel_boost, sm, *, a_model:
   a_cruise_prev / a_cruise: the cruise candidate of the previous frame (chill's floor, as zoompilot
     takes it: the host builds this frame's after the e2e candidate) and of this frame (Accel Boost's input).
   v_target: the cruise target speed after every ceiling, the speed the cruise candidate aims at.
-  is_e2e: the planner takes the e2e candidate into its minimum (experimentalMode).
+  is_e2e: the planner takes the e2e candidate into its minimum.
   reset_state: the planner is not engaged or the driver is controlling the speed.
   lead_gate: the planner's Bosch-A lead-gate flag (bosch_a_toggles.vehicle_supported); gates the lift.
   curve_offset: the Curve Speed offset already inside a_model (0.0 where the planner has none); AccelBoost's input.

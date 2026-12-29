@@ -229,7 +229,7 @@ def test_ev6_stop_allowance_is_separate_from_selected_gap(vehicle, enabled, save
   assert cp.openpilotLongitudinalControl
   planner = LongitudinalPlanner(cp, init_v=speed)
   sm = Frame(0)
-  sm['selfdriveState'].experimentalMode = enabled
+  planner.e2e = enabled
   sm['carState'].vEgo = speed
   sm['carState'].aEgo = 0.
   original_update = planner.mpc.update

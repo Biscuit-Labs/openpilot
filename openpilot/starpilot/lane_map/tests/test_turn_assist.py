@@ -127,6 +127,15 @@ def test_the_maps_inside_curb():
   assert free > 0.02 and tight <= 0 and a.state.curb
 
 
+def test_a_mapped_curb_on_the_driven_path_does_not_keep_a_wide_car_out():
+  wide = turn(right=0.4, offset=-0.8)        # a curb under the car that drove the path: it is misplaced
+  assert run(0.05, [wide])[0] > 0.01
+  near = FAR_EDGES.copy()
+  near[1] = 0.05 * (np.asarray(X_IDXS) + ta.LEVER) ** 2 / 2 + ta.HALF_WIDTH + ta.CLEAR
+  out, a = run(0.05, [wide], edges=near, std=0.2)             # one the model is sure of still does
+  assert out < 0.005 and a.state.curb
+
+
 def test_the_inside_curb_the_model_sees():
   x = np.asarray(X_IDXS) + ta.LEVER
   edges = FAR_EDGES.copy()

@@ -279,9 +279,10 @@ class TurnAssist:
     inside = way * (u.right if way > 0 else u.left)[j:j + CURB_AHEAD + 1]
     outside = -way * (u.left if way > 0 else u.right)[j:j + CURB_AHEAD + 1]
     clear = HALF_WIDTH + CLEAR + u.sigma
-    room_raw = float(np.nanmin(inside)) - clear if np.isfinite(inside).any() else math.inf
+    room = float(np.nanmin(inside)) - clear if np.isfinite(inside).any() else math.inf
+    room = max(room, -CURB_SHIFT)       # a curb nearer than that to a path a person drove is misplaced (route 82)
     room_out = float(np.nanmin(outside)) - clear - NOSE ** 2 * abs(k_path) / 2 if np.isfinite(outside).any() else math.inf
-    aim = way * min(max(room_raw, -CURB_SHIFT), 0.0)
+    aim = way * min(room, 0.0)
 
     settle = min(max(SETTLE * v, SETTLE_DIST[0]), SETTLE_DIST[1])
     off = min(max(e - aim, -MAX_OFFSET), MAX_OFFSET)
@@ -289,15 +290,15 @@ class TurnAssist:
     k = k_path - 2.0 / settle * turn - off / settle ** 2
     st.path_curvature = k
     delta = way * weight * (k - model_curvature)          # positive: further into the turn
-    if delta < 0.0 and way * e <= max(room_raw, -CURB_SHIFT) and s < u.start + 4.0:
+    if delta < 0.0 and way * e <= room and s < u.start + 4.0:
       # Drivers swing wide before a tight turn. A car already turning in then is early, not wrong: it is not straightened
       # for a bend that begins within the next metres (route 88: a right turn held at 0.008 of the 0.09 it needed)
       soon = float(np.max(way * np.interp(s + np.arange(CURB_AHEAD + 1), AHEAD, -u.curvature)))
       delta = min(delta + weight * max(soon - way * k_path, 0.0), 0.0)
     if delta > 0.0:
       limit = min(MAX_ACCEL / v ** 2, MAX_CURV, max(MAX_TOTAL / v ** 2 - way * model_curvature, 0.0))
-      if way * e > room_raw:                               # nearer the inside curb than CLEAR
-        limit, st.curb = limit * ramp(way * e - room_raw, (0.0, CURB_BAND)), True
+      if way * e > room:                                   # nearer the inside curb than CLEAR
+        limit, st.curb = limit * ramp(way * e - room, (0.0, CURB_BAND)), True
       seen = self._seen_limit(way, edges, edge_stds, edge_x)
       if seen - way * model_curvature < min(delta, limit):
         limit, st.curb = max(seen - way * model_curvature, 0.0), True

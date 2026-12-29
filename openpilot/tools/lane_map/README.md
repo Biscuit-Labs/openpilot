@@ -506,3 +506,8 @@ own. The inside curb the camera was sure of went unseen in 88 % of those frames,
 left line. The held-out turns do not show it, their edges being fed in one by one; `test_each_edge_has_its_own_certainty` and
 `test_each_line_has_its_own_certainty` do. And what was asked while the driver steered is forgotten again when steering resumes:
 kept, it predicted the car's heading over the next 0.3 s worse (1.7 degrees against 1.3, median of 135 resumes in a turn).
+
+A mapped inside curb can be wrong: in map 20261228-214500, 7 of 68 driver-steered turns have one that would be under the car. It
+overrules the driven path by `CURB_SHIFT` (0.5 m) at most, also where it limits steering in; without that Turn Assist gave up on
+such turns (route 82 at 847 s, replayed: 6 degrees of steering from it, 14 with the limit). A curb the camera is sure of still
+stops it. The builder should drop such curbs; it does not yet.

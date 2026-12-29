@@ -471,8 +471,10 @@
   "wheel:VeryLongStarButtonControl",
   "xcp_auto_lock",
   "xcp_auto_setup",
+  "SLCSetSpeedMode",
   "SLCVisionMinimumMPH",
   "TurnByTurnAutoHide:compact",
   "TurnByTurnAutoHide:large",
-  "WheelBrakeLights"
+  "WheelBrakeLights",
+  "SpeedSignChime"
 ]

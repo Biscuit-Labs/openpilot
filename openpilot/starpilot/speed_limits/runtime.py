@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from opendbc.car.tesla.speed_sync import selected as tesla_set_speed_selected
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal.services import SERVICE_LIST
-from openpilot.selfdrive.car.cruise import V_CRUISE_MIN, V_CRUISE_MAX, min_set_speed_kph
+from openpilot.selfdrive.car.cruise import V_CRUISE_MIN, V_CRUISE_MAX, min_set_speed_kph, slc_target_kph
 from openpilot.starpilot.aol.runtime import current_axis
 from openpilot.starpilot.controllers.wheel_actions import LIFETIME_NS as WHEEL_ACTION_MAX_AGE_NS
 from openpilot.starpilot.speed_limits import acceptance as acc
@@ -16,7 +16,7 @@ from openpilot.starpilot.speed_limits import composition as comp
 from openpilot.starpilot.speed_limits import overrides as ov
 from openpilot.starpilot.speed_limits import selection as sel
 from openpilot.starpilot.speed_limits import speed_domain as sd
-from openpilot.starpilot.speed_limits.runtime_settings import ADVANCE_SECONDS, Settings
+from openpilot.starpilot.speed_limits.runtime_settings import ADVANCE_SECONDS, SetSpeedMode, Settings, software_set_supported
 from openpilot.starpilot.speed_limits.map_observation import MapSource, copy_frame
 from openpilot.starpilot.speed_limits.advance import Advance
 from openpilot.starpilot.speed_limits.navigation_observation import navigation_observation
@@ -133,6 +133,7 @@ class Runtime:
     # Tesla set-speed rule (see step): SLC writes SET through card. A reset keeps this deadline, because the
     # previous session's command may still be in flight.
     self.set_speed_rule = False
+    self.down_only = False
     self.set_speed_after_ns = 0
     self._start_session(session_id or uuid.uuid4().hex, previous_limit)
 
@@ -560,9 +561,10 @@ class Runtime:
 
   def step(self, sm, CP, *, now_ns: int, now_boot_ns: int | None = None, request: Action | None = None,
            cruise_event: CruiseEvent | None = None, confirmation_grace_ns: int = 0, wheel_override_blocked: bool = False) -> Output:
-    # Tesla set-speed rule: on a Model 3/Y whose software SET is mirrored to the car, SLC writes SET (limit plus
-    # offset) through card instead of capping beneath it. The planner host follows the saved switch.
-    self.set_speed_rule = bool(self.settings.set_speed_rule and tesla_set_speed_selected(CP))
+    # Only an opted-in software SET or the existing Tesla dashboard switch can replace the planner cap.
+    software_set = self.settings.enabled and self.settings.set_speed_mode != SetSpeedMode.LIMIT_ONLY and software_set_supported(CP)
+    self.set_speed_rule = bool(self.settings.set_speed_rule and (software_set or tesla_set_speed_selected(CP)))
+    self.down_only = software_set and self.settings.set_speed_mode == SetSpeedMode.DOWN_ONLY
     old_pending = self.state.acceptance.pending
     if self.command_status == 'issued' and now_ns > self.command_expiry_ns:
       self.command_status = 'expired'
@@ -592,10 +594,12 @@ class Runtime:
     if self.set_speed_rule:
       # A written SET is felt at once, so automatic adoption waits and a new source must hold before it counts. An early
       # Maps preview is offered the chosen number of seconds ahead, so it is adopted when offered, without the wait.
-      wait = 0 if frame.confirmation_started_ns is not None else acc.AUTOMATIC_ADOPTION_NS
-      frame = replace(frame, set_speed_rule=True, set_speed_ready=self._set_speed_ready(sm),
-                      acceptance_policy=replace(frame.acceptance_policy, automatic_adoption_ns=wait,
-                                                source_switch_ns=acc.SOURCE_SWITCH_NS))
+      # Software cruise keeps normal adoption timing. A new limit releases a manual SET.
+      frame = replace(frame, set_speed_rule=True, set_speed_ready=self._set_speed_ready(sm), new_limit_ends_hold=software_set)
+      if not software_set:
+        wait = 0 if frame.confirmation_started_ns is not None else acc.AUTOMATIC_ADOPTION_NS
+        frame = replace(frame, acceptance_policy=replace(frame.acceptance_policy, automatic_adoption_ns=wait,
+                                                         source_switch_ns=acc.SOURCE_SWITCH_NS))
       if frame.preview_reverted and self.state.override is not None:
         # The withdrawn preview's SET is no longer the accepted limit's own value.
         self.state = replace(self.state, override=replace(self.state.override, applied_selected_mps=None))
@@ -670,6 +674,9 @@ class Runtime:
     selected_kph = float(sm['carState'].vCruise)
     if (not acc.number(selected_kph, positive=True) or selected_kph >= 255 or
         not V_CRUISE_MIN / 3.6 <= target <= V_CRUISE_MAX / 3.6):
+      return None
+    if (self.down_only and
+        slc_target_kph(target, self.is_metric, min_set_speed_kph(self.icbm, self.is_metric)) > selected_kph):
       return None
     if sd.set_speed_matches(target, selected_kph, float(sm['carState'].vCruiseCluster), self.is_metric):
       if not self._set_speed_ready(sm):

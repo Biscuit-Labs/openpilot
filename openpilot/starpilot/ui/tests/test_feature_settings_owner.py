@@ -685,6 +685,41 @@ class FeatureSettingsOwnerTests(FeatureSettingsOwnerFixture):
     self.assertTrue(self.owner.apply(request))
     self.assertTrue(self.params.get_bool('SLCWheelOverride'))
 
+  def test_software_set_modes_and_override_visibility(self):
+    from opendbc.car.structs import car
+    from openpilot.starpilot.speed_limits.runtime_settings import read_params
+    cp = car.CarParams(brand='honda', carFingerprint='HONDA_CRV_5G', openpilotLongitudinalControl=True, pcmCruise=False)
+    self.owner.vehicle_params = lambda: cp
+    self.params.put_bool('SpeedLimitController', True, block=True)
+    for mode in (0, 1, 2, 0):
+      state = self.owner.snapshot('slc', parked=True, system_long=True, lateral_context=True, metric=False)
+      rows = {row.key: row for row in state.rows}
+      row = rows['SLCSetSpeedMode']
+      self.assertEqual(row.choices, ('Limit Only', 'Adjust Down Only', 'Adjust Up & Down'))
+      self.assertEqual((row.value, row.default_value), (row.choices[mode], 'Limit Only'))
+      self.assertEqual(read_params(self.params).set_speed_mode, mode)
+      for key in ('SLCOverrideMode', 'SLCWheelOverride'):
+        self.assertEqual(key in rows, mode == 0)
+      self.assertEqual('SLCOnEngage' in rows, mode != 1)
+      request = required_change(row)
+      cp.pcmCruise = True
+      self.assertFalse(self.owner.apply(request))
+      cp.pcmCruise = False
+      self.assertTrue(self.owner.apply(request))
+
+  def test_invalid_set_speed_mode_can_only_be_repaired_to_limit_only(self):
+    from opendbc.car.structs import car
+    from openpilot.starpilot.speed_limits.runtime_settings import SetSpeedMode, read_params
+    cp = car.CarParams(carFingerprint=self.fingerprint, openpilotLongitudinalControl=True, pcmCruise=False)
+    self.owner.vehicle_params = lambda: cp
+    self.params.put_bool('SpeedLimitController', True, block=True)
+    Path(self.params.get_param_path('SLCSetSpeedMode')).write_bytes(b'02')
+    self.assertIs(read_params(self.params).set_speed_mode, SetSpeedMode.LIMIT_ONLY)
+    repair = required_change(self._row('slc', 'SLCSetSpeedMode'))
+    self.assertEqual(repair.value, 'Limit Only')
+    self.assertFalse(self.owner.apply(replace(repair, value='Adjust Up & Down')))
+    self.assertTrue(self.owner.apply(repair))
+
   def test_limit_sign_preference_needs_parked_authority_not_long_control_or_vehicle(self):
     self.fingerprint = None
     self.owner = FeatureSettingsOwner(self.params, lambda group: self.allowed and group == "preferences",

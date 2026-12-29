@@ -22,12 +22,14 @@ from msgq.visionipc import VisionIpcClient
 
 
 from openpilot.common.params import Params
+from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.realtime import config_realtime_process, Priority, Ratekeeper, DT_CTRL
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.gps import get_gps_location_service
 from openpilot.starpilot.gps.source import observation as gps_observation
 
 from openpilot.selfdrive.car.car_events import CarEvents
+from openpilot.selfdrive.controls.lib.drive_helpers import MAX_LATERAL_ACCEL_NO_ROLL
 from openpilot.selfdrive.locationd.helpers import CalibratedDynamics, PoseCalibrator
 from openpilot.selfdrive.selfdrived.events import Events, ET, Alert, EngagementAlert, Priority as AlertPriority
 from openpilot.selfdrive.selfdrived.bookmarks import BookmarkCounter
@@ -106,6 +108,10 @@ MonitoringPolicy = log.DriverMonitoringState.MonitoringPolicy
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
 HKG_ANGLE_LIMIT_WARNING_DEG = 176.0
 HKG_ANGLE_LIMIT_WARNING_NS = 200_000_000
+HONDA_BEND_WARNING_LOOKAHEAD_S = 1.0
+HONDA_BEND_WARNING_MARGIN = 0.2  # m/s^2 of lateral acceleration beyond what clip_curvature lets through
+HONDA_BEND_WARNING_FRAMES = round(0.2 / DT_CTRL)
+HONDA_BEND_WARNING_MIN_SPEED = 10.0  # m/s
 
 
 def suppress_steer_saturated_alert(CP) -> bool:
@@ -124,6 +130,18 @@ def honda_radar_needs_engine(CP) -> bool:
   return CP.brand == "honda" and not CP.passive and CP.openpilotLongitudinalControl and \
     bool(CP.flags & HondaFlags.BOSCH) and not CP.flags & (HondaFlags.BOSCH_RADARLESS | HondaFlags.HYBRID) and \
     CP.carFingerprint not in (HONDA.HONDA_E, HONDA.HONDA_E_ADVANCE)
+
+
+def bend_beyond_limit(model, v_ego: float, roll: float) -> bool:
+  """The model's path needs more lateral acceleration, now or within the look-ahead, than clip_curvature lets through."""
+  requests = [model.action.desiredCurvature * v_ego ** 2]
+  requests += [rate * speed for t, rate, speed in zip(model.orientationRate.t, model.orientationRate.z, model.velocity.x, strict=False)
+               if t <= HONDA_BEND_WARNING_LOOKAHEAD_S]
+  if not math.isfinite(roll) or not all(math.isfinite(request) for request in requests):
+    return False
+  bank = roll * ACCELERATION_DUE_TO_GRAVITY
+  return (max(requests) > MAX_LATERAL_ACCEL_NO_ROLL + bank + HONDA_BEND_WARNING_MARGIN or
+          min(requests) < -MAX_LATERAL_ACCEL_NO_ROLL + bank - HONDA_BEND_WARNING_MARGIN)
 
 
 class SelfdriveD:
@@ -306,6 +324,7 @@ class SelfdriveD:
     self.kona_label_pedal_guard = early_kona_ev_label_profile(self.CP)
     self.kona_factory_pedal_override = False
     self.last_steering_pressed_frame = 0
+    self.honda_bend_frames = 0
     self.hkg_angle_steering = bool(self.CP.brand == 'hyundai' and not self.CP.notCar and
       self.CP.steerControlType == car.CarParams.SteerControlType.angle and
       self.CP.flags & HyundaiFlags.CANFD and self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING)
@@ -420,6 +439,17 @@ class SelfdriveD:
     self.hkg_angle_limit_last_ns = now_ns
     if (now_ns - self.hkg_angle_limit_since_ns >= HKG_ANGLE_LIMIT_WARNING_NS and
         EventName.steerSaturated not in self.events.names):
+      self.events.add(EventName.steerSaturated)
+
+  def _update_honda_bend_warning(self, CS, model, steering):
+    # These cars mute the undershoot rule above, so a bend that needs more than openpilot may steer would come without a word.
+    if not suppress_steer_saturated_alert(self.CP):
+      return
+    bend = (steering and CS.canValid and not CS.canTimeout and not CS.steeringPressed and CS.vEgo > HONDA_BEND_WARNING_MIN_SPEED and
+            self.sm.valid['modelV2'] and self.sm.alive['modelV2'] and self.sm.valid['vehicleParameters'] and
+            bend_beyond_limit(model, CS.vEgo, self.sm['vehicleParameters'].roll))
+    self.honda_bend_frames = self.honda_bend_frames + 1 if bend else 0
+    if self.honda_bend_frames >= HONDA_BEND_WARNING_FRAMES and EventName.steerSaturated not in self.events.names:
       self.events.add(EventName.steerSaturated)
 
   def _update_car_event_sample(self, CS, previous):
@@ -866,6 +896,7 @@ class SelfdriveD:
         self.events.add(EventName.steerSaturated)
 
     self._update_hkg_angle_limit_warning(CS)
+    self._update_honda_bend_warning(CS, model, bool(lac.active) and not recent_steer_pressed)
 
     # Check for FCW
     stock_long_is_braking = self.enabled and not self.CP.openpilotLongitudinalControl and CS.aEgo < -1.25

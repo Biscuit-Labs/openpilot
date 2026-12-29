@@ -46,7 +46,7 @@ class TestVisionProducer(unittest.TestCase):
          patch.object(producer, 'vasm_enabled', side_effect=[True, False]), \
          patch('openpilot.common.hardware.PC', False), \
          patch.object(producer.os, 'listdir', return_value=['100', '101']), \
-         patch.object(producer.os, 'sched_setaffinity') as threads:
+         patch.object(producer.os, 'sched_setaffinity', create=True) as threads:
       self.assertTrue(place_inference(object()))
       self.assertFalse(place_inference(object()))
     self.assertEqual([call.args[0] for call in affinity.call_args_list], [[0, 1], [0, 1, 2]])
@@ -115,7 +115,7 @@ class TestVisionProducer(unittest.TestCase):
       _, core, messages = self.run_frame({VisionStreamType.VISION_STREAM_NARROW_ROAD})
     gpu.attach.assert_called_once_with(core)
     gpu.gate.update.assert_called()
-    gpu.gate.begin_look.assert_called_once()
+    gpu.begin_look.assert_called_once()
     gpu.end_look.assert_called_once()
     self.assertEqual(str(messages[0].status), 'valid')
     with patch('openpilot.common.hardware.PC', False), \
@@ -682,10 +682,19 @@ class TestVisionProducer(unittest.TestCase):
       if change_at == 'between_frames' and current[0] == 2:
         change_units()
 
-    with patch('msgq.visionipc.VisionIpcClient', camera), \
+    def new_core(*, is_metric, speed_enabled):
+      core.is_metric = is_metric
+      core.reset()
+      return core
+
+    gpu = Mock()
+    gpu.gate.open.return_value = False
+    with patch.object(producer, '_load_gpu', return_value=gpu) as load, \
+         patch.object(producer, '_plate_reader', side_effect=lambda device, *_: new_core if device else None), \
+         patch('msgq.visionipc.VisionIpcClient', camera), \
          patch('openpilot.common.params.Params', return_value=params), \
          patch.object(messaging, 'PubMaster', return_value=SimpleNamespace(send=send)), \
-         patch.object(producer, 'VisionModelCore', return_value=core), \
+         patch.object(producer, 'VisionModelCore', side_effect=new_core) as dsp, \
          patch.object(producer, '_camera_buffer', side_effect=receive), \
          patch.object(producer, '_convert_camera_buffer', side_effect=lambda buffer: (np.zeros((2, 2, 3)), *buffer[1:])), \
          patch.object(producer, 'clock_pair_ns', side_effect=clock_pair), \
@@ -693,6 +702,9 @@ class TestVisionProducer(unittest.TestCase):
          patch.object(core, 'infer', side_effect=infer), \
          self.assertRaises(EndProducer):
       producer.main()
+    load.assert_called_once()
+    gpu.attach.assert_called_once_with(core)
+    dsp.assert_called_once_with(is_metric=True, speed_enabled=True)
     self.assertEqual(core.is_metric, not initial_metric)
     return messages
 

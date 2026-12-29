@@ -70,6 +70,13 @@ class GpuSigns:
     self.runs = self.stopped = 0
     self.slowest_piece_s = 0.
     self.reported = 0.
+    self.look_runs = 0
+    self.fell_back = False
+
+  def begin_look(self) -> None:
+    self.look_runs = 0
+    self.fell_back = False
+    self.gate.begin_look()
 
   def attach(self, core) -> None:
     """After the reader is made, and again after it swaps its nets (speed reading on or off)."""
@@ -90,6 +97,7 @@ class GpuSigns:
 
   def run(self, model, blob):
     if not self.gate.open():
+      self.fell_back = True
       return None
     try:
       if self.trial is not None and model.name not in self.proven:
@@ -101,17 +109,19 @@ class GpuSigns:
       else:
         outputs = model.run(blob, self.gate.wait_turn)
     except gpu_models.GpuStopped:
+      self.fell_back = True
       self.stopped += 1
       return None
     except Exception as error:
       self.gate.stop(f'{type(error).__name__}: {error}'[:200])
       return None
+    self.look_runs += 1
     self.runs += 1
     self.slowest_piece_s = max(self.slowest_piece_s, model.longest_piece_s)
     return outputs
 
   def end_look(self, seconds: float) -> None:
-    if self.gate.open():
+    if self.look_runs and not self.fell_back and self.gate.open() and self.gate.test.working:
       self.gate.test.looks += 1
     now = time.monotonic()
     if now - self.reported >= 60. and self.runs + self.stopped:

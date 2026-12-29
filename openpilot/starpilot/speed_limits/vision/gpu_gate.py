@@ -92,6 +92,7 @@ def _slowest(values, share: float) -> float:
 
 class ParkedTest:
   """Four 20 s turns in Park: without, with, without, with sign work on the chip. add() returns the result once."""
+  MIN_GPU_LOOKS = 20
   TURN_S = 20.
   SETTLE_S = 2.
 
@@ -125,8 +126,8 @@ class ParkedTest:
     self.turn, self.began = self.turn + 1, now
     if self.turn < 4:
       return None
-    enough = all(len(v) >= 200 for v in (*self.model, *self.monitor)) and self.looks >= 20
-    result = {'enough': enough, 'looks': self.looks, 'drop_perc': [round(d, 2) for d in self.drops]}
+    enough = all(len(v) >= 200 for v in (*self.model, *self.monitor)) and self.looks >= self.MIN_GPU_LOOKS
+    result = {'enough': enough, 'gpu_looks': self.looks, 'drop_perc': [round(d, 2) for d in self.drops]}
     ok = enough and self.drops[1] <= max(MAX_DROP_PERC, self.drops[0])
     for name, (without, using) in (('driving', self.model), ('monitoring', self.monitor)):
       if not (without and using):
@@ -149,7 +150,9 @@ class ParkedTest:
 def passed_test(path: Path, key: str) -> dict | None:
   try:
     state = json.loads(path.read_text())
-    if state['key'] == key and state['ok'] is True and math.isfinite(state['usual_model_s']):
+    # Older receipts counted CPU fallback as GPU work. Requalify without recompiling.
+    if (state['key'] == key and state['ok'] is True and type(state.get('gpu_looks')) is int and
+        state['gpu_looks'] >= ParkedTest.MIN_GPU_LOOKS and math.isfinite(state['usual_model_s'])):
       return state
   except (OSError, ValueError, KeyError, TypeError):
     pass

@@ -287,6 +287,25 @@ class SwitchTest(unittest.TestCase):
     self.cpu.setInput.assert_called_with('picture')
     self.gate.stop.assert_not_called()
 
+  def test_parked_check_only_counts_complete_gpu_looks(self):
+    self.gate.timing.model_s = .02
+    self.gate.test.looks = 0
+    self.gate.test.working = True
+    self.signs.begin_look()
+    self.signs.end_look(.01)
+    for _ in range(20):
+      self.signs.begin_look()
+      self.model.run.side_effect = [self.model.run.return_value, gpu_models.GpuStopped]
+      self.net.forward()
+      self.assertEqual(self.net.forward(), 'cpu')
+      self.signs.end_look(.01)
+    self.assertEqual(self.gate.test.looks, 0)
+    self.signs.begin_look()
+    self.model.run.side_effect = None
+    self.net.forward()
+    self.signs.end_look(.01)
+    self.assertEqual(self.gate.test.looks, 1)
+
   def test_an_error_turns_it_off_and_still_answers(self):
     self.model.run.side_effect = RuntimeError('hang')
     self.assertEqual(self.net.forward(), 'cpu')
@@ -351,8 +370,10 @@ class LoadTest(unittest.TestCase):
     folder.mkdir(parents=True)
     (folder / 'manifest.json').write_text(json.dumps({'build_s': 1, 'check': {'ok': True}}))
     self.assertTrue(gpu_signs.test_needed(self.store))
+    (folder / 'parked_test.json').write_text(json.dumps({'key': folder.name, 'ok': True, 'looks': 20, 'usual_model_s': .02}))
+    self.assertTrue(gpu_signs.test_needed(self.store))
     for ok, needed in ((False, True), (True, False)):
-      (folder / 'parked_test.json').write_text(json.dumps({'key': folder.name, 'ok': ok, 'usual_model_s': .02}))
+      (folder / 'parked_test.json').write_text(json.dumps({'key': folder.name, 'ok': ok, 'gpu_looks': 20, 'usual_model_s': .02}))
       self.assertEqual(gpu_signs.test_needed(self.store), needed)
 
   def test_what_is_said_is_heard_until_it_is_old(self):

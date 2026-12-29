@@ -280,20 +280,35 @@ def _run(cleanup: ExitStack) -> None:
   last_unavailable = 0.0
   tasks = _requested_tasks(params)
   coexistence = _place_inference(params)
-  gpu = _load_gpu(sm)
+  reader_resources = cleanup.enter_context(ExitStack())
+  cached_gpu = None
+
+  def open_reader(metric):
+    nonlocal cached_gpu
+    reader_resources.close()
+    # Activate tinygrad at most once after a successful load. Keep any drive-long GPU lockout.
+    if not metric and cached_gpu is None:
+      cached_gpu = _load_gpu(sm)
+    if metric and cached_gpu is not None:
+      cached_gpu.gate.test.restart()
+    accelerator = None if metric else cached_gpu
+    reader = _plate_reader(accelerator, params, metric)
+    if reader is None:
+      accelerator = None
+    model = (reader or VisionModelCore)(is_metric=metric, speed_enabled=tasks[0])
+    if (close := getattr(model, 'close', None)) is not None:
+      reader_resources.callback(close)
+    model.set_coexistence(coexistence)
+    if accelerator is not None:
+      accelerator.attach(model)
+    return model, accelerator
+
+  gpu = None
   try:
     if cv2 is not None:
       cv2.setNumThreads(1)
     is_metric = params.get_bool('IsMetric')
-    reader = _plate_reader(gpu, params, is_metric)
-    if reader is None:
-      gpu = None
-    core = (reader or VisionModelCore)(is_metric=is_metric, speed_enabled=tasks[0])
-    if (close := getattr(core, 'close', None)) is not None:
-      cleanup.callback(close)
-    core.set_coexistence(coexistence)
-    if gpu is not None:
-      gpu.attach(core)
+    core, gpu = open_reader(is_metric)
   except Exception as error:
     cloudlog.error('vision SLC model unavailable: %s', error)
   last_inference_ns = 0
@@ -325,8 +340,7 @@ def _run(cleanup: ExitStack) -> None:
               gpu.attach(core)
           except Exception as error:
             cloudlog.error('vision SLC model unavailable: %s', error)
-            if (close := getattr(core, 'close', None)) is not None:
-              close()
+            reader_resources.close()
             core = None
           else:
             core.reset()
@@ -354,18 +368,25 @@ def _run(cleanup: ExitStack) -> None:
       continue
     try:
       sm.update(0)
-      if gpu is not None:
-        gpu.gate.update()
       current_metric = params.get_bool('IsMetric')
       if current_metric != is_metric:
-        # A retained numeral and its supporting reads belong to the old units.
-        is_metric = core.is_metric = current_metric
-        core.reset()
+        # Discard wrapped nets, sign evidence and the previous backend's scheduling budget together.
+        is_metric = current_metric
+        last_inference_ns = processing_interval_ns = repay_at_ns = 0
+        last_stop_sample = None
         session = uuid.uuid4().hex
         cloudlog.event('vision.session_reset', reason='units_changed',
                        session=session, stream=stream)
         last_result = None
         _send(pm, session=session, status='unknown', stream=stream)
+        try:
+          core, gpu = open_reader(is_metric)
+        except Exception as error:
+          cloudlog.error('vision SLC model unavailable: %s', error)
+          core = gpu = None
+          continue
+      if gpu is not None:
+        gpu.gate.update()
       now_ns = time.monotonic_ns()
       if not vision_drive_ready(sm, now_ns):
         client = None
@@ -543,7 +564,7 @@ def _run(cleanup: ExitStack) -> None:
           last_result_session=last_result_session, last_result_observed_ns=last_result_observed_ns,
           last_result_valid_until_ns=last_result_valid_until_ns) if tasks[1] else None
         if gpu is not None:
-          gpu.gate.begin_look()
+          gpu.begin_look()
         look_began, cpu_began = time.monotonic(), time.process_time()
         try:
           result = core.observe(frame, now=source_observed_ns / 1e9)
@@ -556,8 +577,7 @@ def _run(cleanup: ExitStack) -> None:
         cloudlog.error('vision SLC inference unavailable: %s', error)
         _send(pm, session=session, status='unavailable', stream=stream)
         client = None
-        if (close := getattr(core, 'close', None)) is not None:
-          close()
+        reader_resources.close()
         core = None
         continue
       sm.update(0)

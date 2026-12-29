@@ -375,6 +375,32 @@ def test_driver_press_keeps_drive_and_the_target_follows_the_wheel(angle_file):
   assert sent[-1] == pytest.approx(10.0, abs=0.15)  # and the loop is back on the plan after the hand-back
 
 
+@pytest.mark.parametrize("car", sorted(ANGLE_PROFILES))
+@pytest.mark.parametrize("v", [1.0, 4.0, 8.0, 11.5])
+def test_follow_stays_inside_panda_limits_on_every_angle_car(car, v):
+  # a hand turns the wheel fast, both ways, away from the plan and lets go: the target follows it, and every sent angle stays
+  # within this car's panda row (limit and per-frame step)
+  profile = ANGLE_PROFILES[car]
+  s = cam.AngleModeSender(profile)
+  limit, step = cam.std_angle_limit(v, profile), cam.std_angle_step(v, profile)
+  wheel, followed, last = 0.0, False, None
+  for k in range(900):
+    pressed = 100 <= k < 500
+    if pressed:
+      wheel += 2.5 if k < 220 else -2.5 if k < 420 else 0.0
+    elif last is not None:
+      wheel += 0.2 * (last - wheel)
+    s.update(True, 5.0, wheel, v, True, 0.0, cam.ENGAGE_FADE_S, driver_pressed=pressed, override_follow=True,
+             driver_torque=3000.0 * np.sign(220 - k) if pressed else 0.0)
+    followed |= s.follow_open
+    if last is not None:
+      assert abs(s.out_angle - last) <= step + 1e-6
+    assert abs(s.out_angle) <= limit + 1e-6
+    last = s.out_angle
+  assert followed
+  assert s.out_angle == pytest.approx(5.0, abs=0.5)   # back on the plan
+
+
 def test_follow_off_is_the_sender_without_the_press_argument():
   # override_follow False (the default of update()): driver_pressed changes nothing, frame for frame
   a, b = cam.AngleModeSender(PROFILE), cam.AngleModeSender(PROFILE)

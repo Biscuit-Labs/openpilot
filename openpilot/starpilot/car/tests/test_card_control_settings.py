@@ -28,8 +28,9 @@ SOURCES = (
   (SeatbeltCheck, "DisableSeatbeltCheck", False, lambda s: s.disabled()),
   (BcanTurnSignalsPreference, "HondaBcanTurnSignals", False, lambda s: s.current()),
   (ClearDashFaultsPreference, "HondaClearDashFaults", False, lambda s: s.current()),
-  (lambda params, clock: ModifiedEpsPreferences(params, clock, follow_car=True), "HondaEpsOverrideFollow", True,
+  (lambda params, clock: ModifiedEpsPreferences(params, clock, accord=True), "HondaEpsOverrideFollow", True,
    lambda s: s.current().override_follow),
+  (ModifiedEpsPreferences, "HondaEpsOverrideFollowOtherCars", False, lambda s: s.current().override_follow),
 )
 
 

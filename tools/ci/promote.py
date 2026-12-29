@@ -65,7 +65,7 @@ def promote(source, commit, remote):
     lines += ['Carries:', *(f'- {line}' for line in carried), '']
   lines += ['The person who opens this does not approve it. Delete the snapshot branch after it merges (`tools/ci/promote.py cleanup`).']
   run('gh', 'pr', 'create', '--repo', repo_slug(remote), '--base', target, '--head', branch,
-      '--title', f'Promote {source} {sha[:10]} to {target.removeprefix("Honda-PTM-")}', '--body', '\n'.join(lines),
+      '--title', f'Promote {source} {sha[:10]} to {target.removeprefix("Honda-ATM-")}', '--body', '\n'.join(lines),
       capture=False)
 
 

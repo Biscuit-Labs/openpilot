@@ -45,7 +45,8 @@ def get_coast_accel(pitch):
   return np.sin(pitch) * -5.65 - 0.3  # fitted from data using xx/projects/allow_throttle/compute_coast_accel.py
 
 def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, accel_coast, allow_throttle, *,
-                     predicted_speed: float | None = None, jerk_limit=True, faster_takeoffs=False, a_min=A_CRUISE_MIN):
+                     predicted_speed: float | None = None, jerk_limit=True, faster_takeoffs=False, a_min=A_CRUISE_MIN,
+                     downhill_error: float | None = None):
   # BOSCH-A: jerk_limit=False only for the engage init (hook 3/3); faster_takeoffs: the StarPilot planner's raised cap
   max_accel = ACCEL_MAX if e2e else get_max_accel(v_ego)
   if faster_takeoffs:
@@ -62,19 +63,23 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
       coast_limit = np.interp(v_ego, [MIN_ALLOW_THROTTLE_SPEED, MIN_ALLOW_THROTTLE_SPEED*2], [max_accel, clipped_accel_coast])
       max_accel = min(max_accel, coast_limit)
 
-  target_accel = np.clip(v_cruise - (v_ego if predicted_speed is None else predicted_speed), a_min, max_accel)
+  speed_error = v_cruise - (v_ego if predicted_speed is None else predicted_speed)
+  if downhill_error is not None:  # Coast Downhills: gravity may carry the car above the set speed, never gas, never more brake than without it
+    speed_error, max_accel = max(speed_error, downhill_error), min(max_accel, 0.)
+  target_accel = np.clip(speed_error, a_min, max_accel)
   if not jerk_limit:
     return float(target_accel)
   j_cruise = np.interp(v_ego, A_CRUISE_MAX_BP, J_CRUISE_VALS)
   target_accel = float(np.clip(target_accel, a_cruise_prev - j_cruise * dt, a_cruise_prev + j_cruise * dt))
 
-  return target_accel
+  return target_accel if downhill_error is None else min(target_accel, 0.)
 
 
 class LongitudinalPlanner(HondaCoastRules):
   def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL, *, developer_tuning=None, bosch_a=None, lead_takeoff=None,
                coast_to_set_speed: bool = False, lead_coast: bool = False):
     self.CP = CP
+    self.downhill_surplus_mps = 0.0  # DOWNHILL PORT: plannerd refreshes it once a second (downhill_coast.read_surplus); 0 = off
     self.init_coast(CP, dt, coast_to_set_speed, lead_coast)  # COAST RULES 1/4 (honda_coast.py): StarPilot's, off = nothing below runs
     tuning = developer_tuning or {}
     self.action_delay_override = tuning.get("delay")
@@ -148,6 +153,19 @@ class LongitudinalPlanner(HondaCoastRules):
     self.lane_gap_logged_follow = None if gap_follow is None else gap_follow
     cloudlog.event('lane_change_gap', state=state, follow_s=float(base_follow if gap_follow is None else gap_follow),
                    base_follow_s=float(base_follow), v_ego=float(v_ego))
+
+  def _downhill_step(self, sm, v_ego, v_cruise, selected_mps, delay, now_ns, drive_id, *, blocked):
+    """Coast Downhills: the cruise speed error while gravity may carry the car up to the allowance above the set speed, else None."""
+    from openpilot.starpilot.conditional_mode.ui_action import current_authority, fresh_service
+    cs, radar, orientation = sm['carState'], sm['radarState'], sm['carControl'].orientationNED
+    if (blocked or v_cruise != selected_mps or not v_ego >= v_cruise >= 5. or not self.allow_throttle or self.fcw or
+        self.mpc.solution_status != 0 or radar.leadOne.present or radar.leadTwo.present or
+        cs.standstill or cs.gasPressed or cs.brakePressed or sm['controlsState'].forceDecel or len(orientation) != 3 or
+        not current_authority(sm, self.CP, drive_id, now_ns) or
+        not all(fresh_service(sm, name, drive_id, now_ns) for name in ('radarState', 'modelV2', 'controlsState', 'deviceMotion'))):
+      return None
+    limit = min(v_cruise + self.downhill_surplus_mps, V_CRUISE_MAX * CV.KPH_TO_MS)
+    return self._downhill_error(v_cruise, v_ego, cs.aEgo, orientation[1], limit=limit, delay=delay)
 
   def update(self, sm, *, cruise_ceiling=None, stop_plan=None, stop_room=None, now_ns: int | None = None, drive_id: int = 0,
              wheel_coast=None, lane_change_policy=None):
@@ -282,13 +300,21 @@ class LongitudinalPlanner(HondaCoastRules):
     # brakes, the cruise candidate coasts instead of braking. Lead, model and stop candidates are untouched and still win the min().
     coast_floor = (self._coast_to_set_step(v_ego, v_cruise, selected_mps, float(sm['carState'].aEgo), sm['radarState'],
                                            bool(reset_state), source=plan_source) if self.coast_to_set else None)
-    if coast_floor is not None:
+    # DOWNHILL PORT (Coast Downhills): the StarPilot planner's rule and gates; there is no navigation or curve ceiling here
+    downhill_error = None
+    if self.downhill_surplus_mps > 0.:
+      downhill_error = self._downhill_step(sm, v_ego, v_cruise, selected_mps, action_t, now_ns, drive_id, blocked=bool(
+        reset_state or cruise_ceiling is not None or output_should_stop_mpc or output_should_stop_e2e or
+        (stop is not None and (stop.forcing or stop.should_stop or stop.approach_distance_m > 0.)) or
+        (wheel_coast is not None and (coast_plan.force_decel or coast_plan.pulse_coasting))))
+    if coast_floor is not None:  # also above the downhill allowance: it brakes as it would without Coast Downhills, never harder
       a_cruise_min = max(a_cruise_min, -coast_floor)
 
     a_cruise_prev = self.a_cruise  # Set Speed Assist's floor takes last frame's cruise candidate
     self.a_cruise = get_cruise_accel(sm['selfdriveState'].experimentalMode, v_cruise, v_ego,
                                      self.a_cruise, steer_angle_without_offset, self.CP, self.dt,
                                      accel_coast, self.allow_throttle, faster_takeoffs=faster_takeoffs, a_min=a_cruise_min,
+                                     downhill_error=downhill_error,
                                      predicted_speed=(self.v_desired_filter.x if ceiling.effective_mps is None and
                                                       not sm['controlsState'].forceDecel else None))
     cruise_should_stop = should_stop(v_ego, self.a_cruise, self.stop_speed)
@@ -392,6 +418,8 @@ class LongitudinalPlanner(HondaCoastRules):
       clip_ceiling = TAKEOFF_ACCEL_MAX
       if self.tuning_accel_ceiling is not None:
         clip_ceiling = min(clip_ceiling, self.tuning_accel_ceiling)
+    if downhill_error is not None:
+      clip_ceiling = 0.0  # DOWNHILL PORT: no gas from any candidate or shaper
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, clip_ceiling)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0

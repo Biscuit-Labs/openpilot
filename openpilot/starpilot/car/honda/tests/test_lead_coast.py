@@ -189,7 +189,7 @@ class TestCarGate:
     p = make_planner(lead_coast=False)
     assert p.coast_gate  # the gate is the car, not the toggle
     assert not p.lead_coast
-    assert p.coast_to_set_learner is None
+    assert p.coast_to_set_learner is not None  # Coast Downhills reads the coast decel, whatever this setting says
 
   def test_honda_bosch_with_op_longitudinal_is_active(self):
     p = make_planner()

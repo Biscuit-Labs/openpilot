@@ -7,9 +7,11 @@ import math
 
 import numpy as np
 
+from opendbc.car import ACCELERATION_DUE_TO_GRAVITY
 from opendbc.car.honda.bosch_coast_learner import CivicCoastLearner, coast_prior
 from opendbc.car.honda.bosch_longitudinal import bosch_a_harness
 from openpilot.cereal import log
+from openpilot.starpilot.longitudinal.downhill_coast import speed_error
 
 LongitudinalPlanSource = log.LongitudinalPlan.LongitudinalPlanSource
 
@@ -51,7 +53,7 @@ class HondaCoastRules:
     self.coast_to_set = bool(coast_to_set_speed) and self.coast_gate
     self.lead_coast = bool(lead_coast) and self.coast_gate
     self.coast_to_set_learner = None
-    if self.coast_to_set or self.lead_coast:
+    if self.coast_gate:  # also for Coast Downhills, which can be switched on while driving
       from openpilot.common.params import Params
       try:
         params = Params()
@@ -75,6 +77,19 @@ class HondaCoastRules:
     if decel is None:
       decel = COAST_TO_SET_DECEL_FALLBACK
     return float(np.clip(decel, COAST_TO_SET_DECEL_MIN, COAST_TO_SET_DECEL_MAX))
+
+  def _downhill_error(self, v_cruise, v_ego, a_ego, pitch, *, limit, delay):
+    """Coast Downhills, both planners: downhill_coast.speed_error() with this car's own coast: its level-road coast decel (every car
+    without a trusted Honda fit: the 0.3 fallback) plus gravity. While the hill carries the car below the allowance, not slowing down
+    says nothing about coasting on the road after it, so Coast to Set Speed does not give up over it."""
+    if not math.isfinite(pitch):
+      return None
+    coast_accel = -self._coast_decel(v_ego) - ACCELERATION_DUE_TO_GRAVITY * math.sin(pitch)
+    error = speed_error(v_cruise, v_ego, a_ego, pitch, limit=limit, delay=delay, coast_accel=coast_accel)
+    if error is not None and v_ego < limit:
+      self.coast_to_set_not_slowing = False
+      self.coast_to_set_not_slowing_s = 0.0
+    return error
 
   def _coast_to_set_step(self, v_ego, v_cruise, selected_mps, a_ego, radar_state, reset_state, source=None):
     """Coast to Set Speed: returns the coast decel (m/s^2) while active, else None. The cruise plan's lower limit is

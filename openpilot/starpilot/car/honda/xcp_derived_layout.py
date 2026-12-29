@@ -4,7 +4,7 @@ Flow (Honda Bosch-A, unmapped radar FW):
   1. enable_bosch_a_xcp.py --auto surveys the flash. When the reconstruction is status "ok" it writes
      <DIR>/derived_layouts/<FW>.json with status "candidate" (write_candidate).
   2. Same run, parked: parked_check() re-reads the derived RAM region read-only (SHORT_UPLOAD, no writes) and requires the decoded
-     bank to be self-consistent. Fail -> "rejected_parked".
+     bank to be self-consistent. Fail -> "rejected_parked"; nothing in view (no_live_slot) is no verdict -> stays "candidate".
   3. On drives xcpd runs the logger read-only (assist and lead policy stay OFF) and DriveVerifier compares the XCP primary track with
      radard's radarState.leadOne (camera-derived, no XCP input while the assist is off). Enough agreement over enough drives ->
      "verified" (the only status that unlocks the toggles); clear disagreement -> "rejected_drive".
@@ -61,6 +61,8 @@ VERIFY_LEAD_MAX_AGE_S = 0.25  # radarState older than this is not a lead
 VERIFY_XCP_MAX_KIN_AGE_MS = 200.0
 VERIFY_XCP_MAX_ABS_Y_M = 2.0
 PERSIST_INTERVAL_S = 10.0
+NO_XCP_NOTICE_S = 300.0  # camera lead in range this long with no XCP target: the layout is probably wrong, tell the user
+NO_XCP_NOTICE_MAX_MATCHED_S = 60.0
 
 
 def _dir(directory: Path | None) -> Path:
@@ -88,10 +90,17 @@ def _layout_ok(layout) -> bool:
   return hdr in _KIN_BY_HDR and _KIN_BY_HDR[hdr] == (kin, lat) and base >= RAM_LO and rec0 + NUM_SLOTS * STRIDE <= RAM_HI
 
 
+def _parked_status(result) -> str:
+  passed = isinstance(result, dict) and (result.get("ok") or result.get("reason") == "no_live_slot")
+  return CANDIDATE if passed else REJECTED_PARKED
+
+
 def read_doc(radar_fw: str, directory: Path | None = None) -> dict | None:
   doc = xcp_auto_setup._read(layout_path(radar_fw, directory))
   if doc is None or sanitize_fw(str(doc.get("fw"))) != sanitize_fw(radar_fw) or not _layout_ok(doc.get("layout")):
     return None
+  if doc.get("status") == REJECTED_PARKED:  # older versions also rejected on no_live_slot
+    doc["status"] = _parked_status(doc.get("parked_check"))
   return doc
 
 
@@ -173,7 +182,7 @@ def parked_check(read, layout: dict, *, scans: int = PARKED_SCANS, interval_s: f
   read(addr, size) -> bytes (SHORT_UPLOAD). Per scan it reads every slot's kinematics (6 B) and flags (2 B), and for live slots the
   age/subflags and lateral words, all decoded with the logger's own decoders. A live slot is flags & 0x2000 with a nonzero range.
   Pass needs ALL of: no read failures; >= PARKED_MIN_SANE_SLOT_FRAC of the slots inside the physical ranges in every scan; at least
-  one live slot in every scan (an all-zero region proves nothing, so it fails closed); and over the scans, for the slots live in
+  one live slot in every scan (an all-zero region proves nothing: "no_live_slot", left to the drive check); and over the scans, for the slots live in
   all of them, >= PARKED_MIN_STABLE_FRAC with a valid flag stage, age never going backwards and X following Vx.
   Returns {"ok": bool, "reason": str, ...numbers}.
   """
@@ -241,10 +250,10 @@ def parked_check(read, layout: dict, *, scans: int = PARKED_SCANS, interval_s: f
 
 
 def record_parked_result(radar_fw: str, result: dict, directory: Path | None = None, now=xcp_auto_setup._now) -> dict | None:
-  """Keep the candidate on a pass; a fail sets rejected_parked (toggles stay locked, the survey file stays for the devs)."""
+  """Keep the candidate on a pass or no_live_slot; any other fail sets rejected_parked (the survey file stays for the devs)."""
   if read_doc(radar_fw, directory) is None:
     return None
-  return set_status(radar_fw, CANDIDATE if result.get("ok") else REJECTED_PARKED, directory, now, parked_check=result)
+  return set_status(radar_fw, _parked_status(result), directory, now, parked_check=result)
 
 
 # ---------------------------------------------------------------- drive verifier
@@ -278,7 +287,7 @@ class DriveVerifier:
   observe(now_s, targets) from each published xcpRadar frame (same monotonic clock).
   A drive counts toward VERIFY_PROMOTE_MIN_DRIVES once per drive_id (e.g. the route name): a restarted xcpd in the same drive
   carries the same id and is not a second drive. Without a drive_id (unknown) no drive is ever counted.
-  Progress lives in the layout json (verification{matched_s, agree_s, drives}); it is saved at most every PERSIST_INTERVAL_S, at a
+  Progress lives in the layout json (verification{matched_s, agree_s, no_xcp_s, drives}); it is saved at most every PERSIST_INTERVAL_S, at a
   status change and at flush(force=True) (drive end), and resumed by the next instance.
   """
 
@@ -292,6 +301,7 @@ class DriveVerifier:
     ver = (doc or {}).get("verification") or {}
     self.matched_s = float(ver.get("matched_s", 0.0) or 0.0)
     self.agree_s = float(ver.get("agree_s", 0.0) or 0.0)
+    self.no_xcp_s = float(ver.get("no_xcp_s", 0.0) or 0.0)
     self.drives = int(ver.get("drives", 0) or 0)
     self._counted_drive_id = ver.get("counted_drive_id") if isinstance(ver.get("counted_drive_id"), str) else None
     self._session_matched_s = 0.0
@@ -322,6 +332,9 @@ class DriveVerifier:
         self.drives += 1
         self._persist(now_s)  # save the counted id at once: a restart right after must not count this drive again
       self._decide(now_s)
+    elif dt > 0.0 and xcp is None and lead is not None and lead[0] <= VERIFY_MATCH_MAX_RANGE_M:
+      self.no_xcp_s += dt
+      self._dirty = True
     if self.active and self._dirty and (self._last_persist_s is None or now_s - self._last_persist_s >= PERSIST_INTERVAL_S):
       self._persist(now_s)
 
@@ -346,7 +359,8 @@ class DriveVerifier:
     if doc is None or doc.get("status") != CANDIDATE:
       self.active = False  # replaced or finalized elsewhere: never write over it
       return
-    doc["verification"] = {"matched_s": round(self.matched_s, 3), "agree_s": round(self.agree_s, 3), "drives": self.drives,
+    doc["verification"] = {"matched_s": round(self.matched_s, 3), "agree_s": round(self.agree_s, 3),
+                           "no_xcp_s": round(self.no_xcp_s, 3), "drives": self.drives,
                            "counted_drive_id": self._counted_drive_id}
     if new_status is not None:
       doc["status"] = new_status
@@ -371,7 +385,12 @@ def ui_message(radar_fw: str | None, directory: Path | None = None) -> str | Non
   st = doc.get("status")
   if st == CANDIDATE:
     ver = doc.get("verification") or {}
-    mins = int(float(ver.get("matched_s", 0.0) or 0.0) // 60)
+    matched_s = float(ver.get("matched_s", 0.0) or 0.0)
+    no_xcp_s = float(ver.get("no_xcp_s", 0.0) or 0.0)
+    if matched_s < NO_XCP_NOTICE_MAX_MATCHED_S and no_xcp_s >= NO_XCP_NOTICE_S:
+      return (f"XCP found no targets in {int(no_xcp_s // 60)} min behind other cars, so the radar map for firmware {radar_fw} may be "
+              + "wrong. Send the saved survey to the devs.")
+    mins = int(matched_s // 60)
     total = int(VERIFY_PROMOTE_MATCHED_S // 60)
     return (f"Verifying radar map: {min(mins, total)}/{total} min. XCP is being checked against the camera on your drives for radar "
             + f"firmware {radar_fw}; this unlocks on its own once it passes.")

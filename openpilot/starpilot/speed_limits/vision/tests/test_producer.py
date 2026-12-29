@@ -71,7 +71,7 @@ class TestVisionProducer(unittest.TestCase):
     return next_pair
 
   def run_frame(self, streams, *, completion_age_ns=10_000_000, model_states=None, metric=False, number=55, speed_enabled=True, stops=(), on_sleep=None):
-    core = Mock(last_published_support_at=1., last_detection_at=0., stop_detections=stops)
+    core = Mock(last_published_support_at=1., last_detection_at=0., dark=False, stop_detections=stops)
     core.observe.return_value = (number, 0.9, 2, 1) if speed_enabled else None
     client = Mock()
     client.is_connected.return_value = True
@@ -106,6 +106,39 @@ class TestVisionProducer(unittest.TestCase):
         with self.subTest(metric=metric, number=number):
           _, _, messages = self.run_frame({VisionStreamType.VISION_STREAM_NARROW_ROAD}, metric=metric, number=number)
           self.assertAlmostEqual(messages[0].speedMps, number * (CV.KPH_TO_MS if metric else CV.MPH_TO_MS), places=4)
+
+  def test_graphics_chip_follows_every_look_and_is_optional(self):
+    gpu = MagicMock()
+    gpu.gate.open.return_value = True
+    with patch.object(producer, '_load_gpu', return_value=gpu), \
+         patch.object(producer, '_plate_reader', side_effect=lambda *_: producer.VisionModelCore):
+      _, core, messages = self.run_frame({VisionStreamType.VISION_STREAM_NARROW_ROAD})
+    gpu.attach.assert_called_once_with(core)
+    gpu.gate.update.assert_called()
+    gpu.gate.begin_look.assert_called_once()
+    gpu.end_look.assert_called_once()
+    self.assertEqual(str(messages[0].status), 'valid')
+    with patch('openpilot.common.hardware.PC', False), \
+         patch('openpilot.starpilot.speed_limits.vision.gpu_signs.load', side_effect=OSError('no store')):
+      self.assertIsNone(producer._load_gpu(self.sm))
+
+  def test_plate_reader_only_with_a_jetson_and_mph(self):
+    from openpilot.starpilot.speed_limits.vision.dsp_signs import AcceleratedSignCore
+    from openpilot.starpilot.speed_limits.vision.plate_reader import PlateReaderCore
+    self.assertIs(producer.VisionModelCore, AcceleratedSignCore)  # every other comma keeps it
+    jetson = 'openpilot.starpilot.system.jetlink.lifecycle.enabled'
+    for gpu, on, metric, expected in ((Mock(), True, False, PlateReaderCore), (Mock(), False, False, None),
+                                      (Mock(), True, True, None), (None, True, False, None)):
+      with self.subTest(gpu=gpu is not None, on=on, metric=metric), patch(jetson, return_value=on):
+        self.assertIs(producer._plate_reader(gpu, object(), metric), expected)
+
+  def test_unused_graphics_chip_is_left_alone(self):
+    gpu = MagicMock()
+    with patch.object(producer, '_load_gpu', return_value=gpu), patch.object(producer, '_plate_reader', return_value=None):
+      _, _, messages = self.run_frame({VisionStreamType.VISION_STREAM_NARROW_ROAD})
+    gpu.attach.assert_not_called()
+    gpu.gate.update.assert_not_called()
+    self.assertEqual(str(messages[0].status), 'valid')
 
   def test_actual_narrow_camera_api_and_compatible_road_wire_tag(self):
     for streams in ({VisionStreamType.VISION_STREAM_NARROW_ROAD},
@@ -211,7 +244,7 @@ class TestVisionProducer(unittest.TestCase):
       return Buffer(frame_id)
 
     client.recv.side_effect = receive
-    core = Mock(last_published_support_at=1., last_detection_at=0., stop_detections=())
+    core = Mock(last_published_support_at=1., last_detection_at=0., dark=False, stop_detections=())
 
     def observe(_frame, *, now):
       self.assertEqual(released, [12] if core.observe.call_count == 1 else [12, 13, 14, 15, 16, 17])
@@ -253,7 +286,7 @@ class TestVisionProducer(unittest.TestCase):
     self.assertEqual(messages[2].producerSessionId, messages[3].producerSessionId)
 
   def test_throttled_and_already_stale_frames_do_not_convert(self):
-    core = Mock(last_published_support_at=1., last_detection_at=0., stop_detections=())
+    core = Mock(last_published_support_at=1., last_detection_at=0., dark=False, stop_detections=())
     core.observe.return_value = None
     client = Mock()
     client.is_connected.return_value = True
@@ -288,7 +321,7 @@ class TestVisionProducer(unittest.TestCase):
     self.assertEqual([message.frameId for message in messages], [12, 14])
 
   def test_expired_inference_cools_down_without_accepting_old_result(self):
-    core = Mock(last_published_support_at=1., last_detection_at=0., stop_detections=())
+    core = Mock(last_published_support_at=1., last_detection_at=0., dark=False, stop_detections=())
     core.observe.return_value = None
     client = Mock()
     client.is_connected.return_value = True
@@ -329,7 +362,7 @@ class TestVisionProducer(unittest.TestCase):
   def test_followup_confirms_brief_candidate_without_changing_thresholds(self):
     for conversion_ns, sources, expected in (
       (0, (1_000_000_000, 1_100_000_000, 1_300_000_000), ['unknown', 'valid', 'valid']),
-      (80_000_000, (1_000_000_000, 1_200_000_000, 1_400_000_000), ['unknown', 'unknown']),
+      (80_000_000, (1_000_000_000, 1_110_000_000, 1_400_000_000), ['unknown', 'unknown']),
     ):
       with self.subTest(conversion_ns=conversion_ns):
         core = VisionModelCore.__new__(VisionModelCore)
@@ -395,9 +428,42 @@ class TestVisionProducer(unittest.TestCase):
     for last, now in ((0, 1_100_000_000), (1_000_000_000, 3_000_000_000),
                       (2_000_000_000, 1_100_000_000)):
       self.assertEqual(interval(25_000_000, last, now), producer.INFERENCE_INTERVAL_NS)
-    # A 120ms pass retains 300ms cadence, and expensive/stale passes retain the busy cap.
-    for processing in (300_000_000, 1_250_000_000, producer.BUSY_INFERENCE_INTERVAL_NS):
-      self.assertEqual(interval(processing, 1_000_000_000, 1_100_000_000), processing)
+    # With a plate in view a 120ms pass rests half as long; expensive/stale passes retain their full cooldown.
+    self.assertEqual(interval(300_000_000, 1_000_000_000, 1_100_000_000, short_rests=True), 150_000_000)
+    self.assertEqual(interval(300_000_000, 1_000_000_000, 1_100_000_000), 300_000_000)
+    self.assertEqual(interval(300_000_000, 0, 1_100_000_000), 300_000_000)
+    for processing in (1_250_000_000, producer.BUSY_INFERENCE_INTERVAL_NS):
+      self.assertEqual(interval(processing, 1_000_000_000, 1_100_000_000, short_rests=True), processing)
+
+  def test_an_unconfirmed_number_is_looked_at_again_without_a_rest(self):
+    interval = producer._inference_interval_ns
+    slow = 2_000_000_000  # a look that read a plate on the processor took 0.8 s
+    self.assertEqual(interval(slow, 1_000_000_000, 1_800_000_000, coexistence=True), slow)
+    self.assertEqual(interval(slow, 1_000_000_000, 1_800_000_000, coexistence=True, confirming=True), 400_000_000)
+    self.assertEqual(interval(slow, 0, 1_800_000_000, coexistence=True, confirming=True), slow)
+
+  def test_after_dark_a_plate_in_view_is_looked_at_without_a_rest(self):
+    interval = producer._inference_interval_ns
+    slow = 2_000_000_000
+    for coexistence in (False, True):
+      self.assertEqual(interval(slow, 1_000_000_000, 1_800_000_000, coexistence=coexistence, dark=True),
+                       producer.FOLLOWUP_INFERENCE_INTERVAL_NS)
+      self.assertEqual(interval(slow, 0, 1_800_000_000, coexistence=coexistence, dark=True), slow)  # nothing in view
+      self.assertEqual(interval(slow, 1_000_000_000, 3_100_000_000, coexistence=coexistence, dark=True), slow)
+    core = Mock(last_detection_at=1., dark=True)
+    self.assertEqual(producer._gpu_interval_ns(core, 1_800_000_000), producer.GPU_DARK_FOLLOWUP_INTERVAL_NS)
+    self.assertEqual(producer._gpu_interval_ns(core, 3_100_000_000), producer.GPU_INTERVAL_NS)
+    core.dark = False
+    self.assertEqual(producer._gpu_interval_ns(core, 1_800_000_000), producer.GPU_INTERVAL_NS)
+
+  def test_looks_are_spaced_out_for_others_only_on_the_processor(self):
+    gpu = Mock()
+    self.assertTrue(producer._shares_processor(True, None))
+    self.assertFalse(producer._shares_processor(False, None))
+    gpu.gate.open.return_value = False
+    self.assertTrue(producer._shares_processor(True, gpu))
+    gpu.gate.open.return_value = True
+    self.assertFalse(producer._shares_processor(True, gpu))
 
   def test_coexistence_bounds_followup_and_respects_slow_processing(self):
     interval = producer._inference_interval_ns
@@ -745,17 +811,25 @@ class TestVisionProducer(unittest.TestCase):
     self.assertEqual(messages[-1].stopSigns.frameId, 12)
 
   def test_disabling_speed_in_the_live_producer_clears_retained_numbers(self):
+    from openpilot.starpilot.speed_limits.vision.plate_reader import PlateReaderCore
+    for core_class in (producer.VisionModelCore, PlateReaderCore):
+      with self.subTest(core_class=core_class.__name__):
+        self.check_disabling_speed_clears_numbers(core_class, plate_reader=core_class is PlateReaderCore)
+
+  def check_disabling_speed_clears_numbers(self, core_class, *, plate_reader):
     reader = Mock()
     reader.getLayerId.return_value = 0
     detector = Mock(stops=np.zeros((1, 5, 4096), np.float32), rgb256=None)
     detector.forward.return_value = np.zeros((1, 5, 1344), np.float32)
     from openpilot.starpilot.speed_limits.vision.tests import _identity_fixture as projection_fixture
-    with patch.object(producer.VisionModelCore, '_verified_model_path'), \
+    with patch.object(core_class, '_verified_model_path'), \
          patch('openpilot.starpilot.speed_limits.vision.traffic_signs.SpeedFaceVerifier', side_effect=lambda _: projection_fixture.fake_identity()), \
-         patch.object(producer.VisionModelCore, '_load_net', side_effect=[detector, reader]), \
-         patch.object(producer.VisionModelCore, '_validate_model_abi'):
-      core = producer.VisionModelCore(is_metric=False)
+         patch.object(core_class, '_load_net', side_effect=[detector, reader, reader][:3 if plate_reader else 2]), \
+         patch.object(core_class, '_validate_model_abi'):
+      core = core_class(is_metric=False)
     self.assertIsNotNone(core.classifier_net)
+    if plate_reader:
+      self.assertIsNotNone(core.night_net)
     core.published_speed_limit_mph = 55
     core.published_support_count = 3
     core.last_published_support_at = 1.0
@@ -788,6 +862,8 @@ class TestVisionProducer(unittest.TestCase):
       producer.main()
     self.assertFalse(core.speed_enabled)
     self.assertIsNone(core.classifier_net)
+    if plate_reader:
+      self.assertIsNone(core.night_net)
     self.assertEqual(core.published_speed_limit_mph, 0)
     self.assertEqual(core.last_classifier_forward_count, 0)
     self.assertEqual(messages[-1].stopSigns.status, 'valid')

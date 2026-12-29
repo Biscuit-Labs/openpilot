@@ -18,7 +18,7 @@ def vision_minimum_row(read_value, *, allowed):
     reason='SLC skips camera limits below this speed, including real signs. Map and dashboard limits are unchanged.')
 
 
-def policy_rows(read_value, readable, *, allowed):
+def policy_rows(read_value, readable, *, allowed, accelerator_override=True):
   rows = []
   _, raw_confirmation, readable_confirmation = read_value('SLCConfirmation')
   valid_confirmation = readable_confirmation and raw_confirmation in (None, *CONFIRMATION_BYTES)
@@ -36,6 +36,8 @@ def policy_rows(read_value, readable, *, allowed):
       SLC_ADVANCE_CHOICES if valid_advance else ('Off',), available=allowed, default_value='Off',
       reason=f'Offer or adopt {direction} mapped limits this many seconds early at the current speed'
         if valid_advance else 'Invalid saved advance time; restore Off'))
+  if not accelerator_override:
+    return rows
   _, raw_override, readable_override = read_value(PEDAL_OVERRIDE_KEY)
   resume_limit = PEDAL_OVERRIDE_CHOICES[PedalOverride.OFF]
   default_override = PEDAL_OVERRIDE_CHOICES[PedalOverride.SPEED_REACHED]

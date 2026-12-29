@@ -474,5 +474,6 @@
   "SLCVisionMinimumMPH",
   "TurnByTurnAutoHide:compact",
   "TurnByTurnAutoHide:large",
-  "WheelBrakeLights"
+  "WheelBrakeLights",
+  "SpeedSignChime"
 ]

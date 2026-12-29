@@ -187,6 +187,26 @@
     "recipe": "openpilot/starpilot/flm/SConscript",
     "required_tracked": true
   },
+  "openpilot/starpilot/longitudinal/upstream/acados_ocp_long_stock.json": {
+    "recipe": "openpilot/starpilot/longitudinal/upstream/SConscript",
+    "required_tracked": true
+  },
+  "openpilot/starpilot/longitudinal/upstream/c_generated_code/Makefile": {
+    "recipe": "openpilot/starpilot/longitudinal/upstream/SConscript",
+    "required_tracked": true
+  },
+  "openpilot/starpilot/longitudinal/upstream/c_generated_code/acados_ocp_solver_pyx.c": {
+    "recipe": "openpilot/starpilot/longitudinal/upstream/SConscript",
+    "required_tracked": true
+  },
+  "openpilot/starpilot/longitudinal/upstream/c_generated_code/acados_ocp_solver_pyx.so": {
+    "recipe": "openpilot/starpilot/longitudinal/upstream/SConscript",
+    "required_tracked": true
+  },
+  "openpilot/starpilot/longitudinal/upstream/c_generated_code/libacados_ocp_solver_long_stock.so": {
+    "recipe": "openpilot/starpilot/longitudinal/upstream/SConscript",
+    "required_tracked": true
+  },
   "openpilot/starpilot/ui/native/_raylib_extra.so": {
     "recipe": "openpilot/starpilot/ui/native/SConscript",
     "required_tracked": true

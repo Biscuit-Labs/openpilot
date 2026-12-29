@@ -12,7 +12,7 @@ from openpilot.starpilot.controllers.coast import CoastOwner, CoastPlan
 from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import V_EGO, messages
 from openpilot.starpilot.longitudinal.upstream import planner as planner_module
 from openpilot.starpilot.longitudinal.upstream import plannerd, wheel_coast_port
-from openpilot.starpilot.longitudinal.upstream.planner import A_CRUISE_MIN, LongitudinalPlanner as UpstreamPlanner
+from openpilot.starpilot.longitudinal.upstream.planner import A_CRUISE_MIN, A_FORCE_DECEL_MIN, LongitudinalPlanner as UpstreamPlanner
 
 SET_SPEED = 100.0 / 3.6
 
@@ -60,7 +60,7 @@ class TestPlannerUsesThePlan(unittest.TestCase):
     real = planner_module.get_cruise_accel
 
     def spy(*args, **kwargs):
-      seen.append((args[1], kwargs.get('a_min', A_CRUISE_MIN)))  # v_cruise, floor
+      seen.append((args[0], args[5]))  # v_cruise, floor
       return real(*args, **kwargs)
     with patch.object(planner_module, 'get_cruise_accel', spy):
       for _ in range(frames):
@@ -105,7 +105,7 @@ class TestPlannerUsesThePlan(unittest.TestCase):
 
   def test_force_decel_keeps_the_stock_deep_floor_over_a_shallower_brake_floor(self):
     _, seen = self.run_planner((PlanRuntime(CoastPlan(brake_floor=-0.03)), None), force=True)
-    self.assertEqual({s[1] for s in seen}, {A_CRUISE_MIN})  # forceDecel's floor (-1.2) is deeper than the glide floor
+    self.assertEqual({s[1] for s in seen}, {A_FORCE_DECEL_MIN})  # forceDecel's floor (-1.2) is deeper than the glide floor
 
   def test_lead_and_stop_context_reach_the_owner(self):
     seen = {}
@@ -189,7 +189,7 @@ class TestWheelCoastPort(unittest.TestCase):
     sm, _ = messages()
     seen = []
     real = planner_module.get_cruise_accel
-    with patch.object(planner_module, 'get_cruise_accel', lambda *a, **k: seen.append(a[1]) or real(*a, **k)):
+    with patch.object(planner_module, 'get_cruise_accel', lambda *a, **k: seen.append(a[0]) or real(*a, **k)):
       planner.update(sm, wheel_coast=port.sample(self.sm(), 50, 7))
       self.assertAlmostEqual(seen[-1], SET_SPEED, places=4)
       port.offer(wheel_event())

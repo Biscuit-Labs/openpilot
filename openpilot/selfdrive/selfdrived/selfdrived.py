@@ -108,10 +108,6 @@ HKG_ANGLE_LIMIT_WARNING_DEG = 176.0
 HKG_ANGLE_LIMIT_WARNING_NS = 200_000_000
 
 
-def suppress_steer_saturated_alert(CP) -> bool:
-  # an angle-mode Honda reaches full authority routinely, so "steer saturated" is noise there. Stock torque mode keeps the alert.
-  return CP.brand == "honda" and bool(CP.flags & HondaFlags.MEPS_ANGLE_MODE)
-
 # Honda Bosch radar: silenced (UDS 28 83 03) with the engine off, its XCP target list was all zeros in the first minute of 13 of 13
 # Civic drives, and still zeros after a later engine start in the 6 checked. All 44 drives with the engine already on had targets;
 # the shortest engine-on time before silencing was 11.05 s, so 11 s is what was seen to work, not a known minimum.
@@ -862,7 +858,7 @@ class SelfdriveD:
       undershooting = abs(desired_lateral_accel) / abs(1e-3 + actual_lateral_accel) > 1.2
       turning = abs(desired_lateral_accel) > 1.0
       # TODO: lac.saturated includes speed and other checks, should be pulled out
-      if undershooting and turning and lac.saturated and not suppress_steer_saturated_alert(self.CP):
+      if undershooting and turning and lac.saturated:
         self.events.add(EventName.steerSaturated)
 
     self._update_hkg_angle_limit_warning(CS)

@@ -67,6 +67,8 @@ DESCRIPTIONS = {
   'lane_change:abort_blindspot': ('Cancels a lane change during its first three seconds if the target-side blind spot lights and ' +
     'alerts the driver to take control. The car may still finish the lane change, so be ready to steer back; ' +
     'signal again to retry.'),
+  'lane_change:finish_stalled': ('Above 60 mph, steers slightly more toward the new lane when a lane change you started with a nudge ' +
+    'slows down before the line. Stops when you steer or the blind spot lights. Not used with Automatic Lane Changes.'),
   'lane_change:require_cruise': ('Limits nudgeless lane changes to when factory cruise or openpilot speed control is engaged. ' +
     'With cruise off, use a wheel nudge. If cruise engages after signaling, release and reapply the signal. ' +
     'Off also allows automatic changes during lateral-only driving; lane and blindspot checks still apply.'),

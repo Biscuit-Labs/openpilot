@@ -39,7 +39,6 @@ from openpilot.starpilot.longitudinal.cruise_ceiling import CruiseCeiling, Curve
 from openpilot.starpilot.longitudinal.profile_runtime import (AppliedProfile, ProfileSmoother, ProfileTuning, SelectedProfileTuning,
                                                              TRAFFIC_CRUISE_BRAKE_MAGNITUDE)
 from openpilot.starpilot.longitudinal.slc_coast import braking_lead_relevant
-from openpilot.starpilot.longitudinal.downhill_coast import speed_error as downhill_speed_error
 from openpilot.starpilot.conditional_mode.ui_action import current_authority, fresh_service
 from openpilot.starpilot.longitudinal.throttle_gate import ModelThrottleGate
 from openpilot.starpilot.longitudinal.ioniq6_start import eligible as ioniq6_long_eligible
@@ -129,7 +128,7 @@ def get_cruise_accel(e2e, v_cruise, v_ego, a_cruise_prev, angle_steers, CP, dt, 
     return float(np.clip(v_cruise - v_ego, cruise_min, max_accel))
   speed_error = v_cruise - (v_ego if predicted_speed is None else predicted_speed)
   if downhill_error is not None:
-    speed_error = downhill_error
+    speed_error = max(speed_error, downhill_error)  # never more brake than without Coast Downhills
     max_accel = min(max_accel, 0.)
   if not e2e and not faster_takeoffs and v_ego >= MIN_ALLOW_THROTTLE_SPEED and speed_error > 0.:
     speed_error /= CRUISE_ACCEL_RESPONSE_TIME
@@ -575,7 +574,7 @@ class LongitudinalPlanner(HondaCoastRules):
           current_authority(sm, self.CP, drive_id, sample_now_ns) and
           all(fresh_service(sm, name, drive_id, sample_now_ns) for name in ('radarState', 'modelV2', 'controlsState', 'deviceMotion'))):
         limit = min(v_cruise + self.downhill_surplus_mps, V_CRUISE_MAX * CV.KPH_TO_MS)
-        downhill_error = downhill_speed_error(v_cruise, v_ego, cs.aEgo, orientation[1], limit=limit, delay=action_t)
+        downhill_error = self._downhill_error(v_cruise, v_ego, cs.aEgo, orientation[1], limit=limit, delay=action_t)
         if downhill_error is not None and navigation_ceiling(
             sm, self.CP, sample_now_ns, limit + .25, slowdown_percent=self.navigation_slowdown_percent) is not None:
           downhill_error = None

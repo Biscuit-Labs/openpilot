@@ -14,6 +14,7 @@ const MAX_OSM_CONCURRENT = 4
 const AREA = { fill: "rgba(192, 139, 255, 0.22)", stroke: "rgba(192, 139, 255, 0.8)" }
 const TURN_DRIVER = "#38d9a9"
 const TURN_CAR_ONLY = "#ffb547"
+const TURN_LANE = { left: "#4dabf7", right: "#ff8787", center: "#b197fc" }
 
 const $ = (id) => document.getElementById(id)
 
@@ -109,7 +110,7 @@ const map = new StreetMap($("map"), (error) => {
   if (error !== undefined) { basemapError = error; showHint() }
 })
 map.follow = false
-const layerState = { lanes: true, paths: true, turns: true }
+const layerState = { lanes: true, paths: true, turns: true, turnLanes: true }
 const layers = new LaneLayers({
   // LaneLayers asks for Galaxy's API paths; the version keeps a rebuilt map from being drawn from the browser's cache
   fetcher: (path) => getJson(`./v1/map/tiles/${path.split("/").pop()}?v=${encodeURIComponent(index.version)}`),
@@ -142,6 +143,49 @@ function drawTurns(ctx, pixel) {
       ctx.lineWidth = map.zoom >= 15 ? 3 : 2
       ctx.globalAlpha = 0.85
       ctx.stroke()
+    }
+  }
+  ctx.restore()
+}
+
+// Turn lanes read from the drives' video: a band in each, with an arrow per painted arrow. A lane that also goes straight on is dashed.
+function drawTurnLanes(ctx, pixel) {
+  if (!layerState.turnLanes || !index || map.zoom < LINES_ZOOM) return
+  const view = layers.view(map)
+  const deg = index.tile_deg
+  ctx.save()
+  ctx.lineCap = ctx.lineJoin = "round"
+  for (const key of index.tiles) {
+    const [i, j] = key.split("_").map(Number)
+    if (i * deg > view[2] || (i + 1) * deg < view[0] || j * deg > view[3] || (j + 1) * deg < view[1]) continue
+    for (const f of layers.aligned.get(key) || []) {
+      if (f.k !== "turnlane" || !Array.isArray(f.p) || f.p.length < 2) continue
+      const pts = f.p.map(([latitude, longitude]) => pixel({ latitude, longitude }))
+      ctx.strokeStyle = TURN_LANE[f.d] || TURN_LANE.center
+      ctx.globalAlpha = f.n > 1 ? 0.95 : 0.55      // one drive's word is fainter
+      ctx.lineWidth = map.zoom >= 17 ? 5 : 4
+      ctx.setLineDash(f.t ? [8, 8] : [])
+      ctx.beginPath()
+      pts.forEach((p, k) => (k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])))
+      ctx.stroke()
+      if (map.zoom < 17) continue
+      ctx.setLineDash([])
+      ctx.lineWidth = 2.5
+      for (let k = 0; k < pts.length - 1; k++) {
+        const [x, y] = pts[k], a = Math.atan2(pts[k + 1][1] - y, pts[k + 1][0] - x)
+        // side: screen y is down, so left of the way is a - 90 degrees
+        for (const side of f.d === "center" ? [-1, 1] : [f.d === "left" ? -1 : 1]) {
+          const b = a + side * Math.PI / 2, tip = [x + 13 * Math.cos(b), y + 13 * Math.sin(b)]
+          ctx.beginPath()
+          ctx.moveTo(x, y)
+          ctx.lineTo(...tip)
+          for (const c of [-0.6, 0.6]) {
+            ctx.moveTo(...tip)
+            ctx.lineTo(tip[0] - 6 * Math.cos(b + c), tip[1] - 6 * Math.sin(b + c))
+          }
+          ctx.stroke()
+        }
+      }
     }
   }
   ctx.restore()
@@ -191,6 +235,7 @@ map.afterTiles = (ctx, pixel) => {
   layers.show.aligned = layerState.lanes || layerState.paths
   layers.draw(map, ctx, pixel)
   drawTurns(ctx, pixel)
+  drawTurnLanes(ctx, pixel)
   updateSummary()
   showHint()
 }
@@ -216,7 +261,7 @@ $("fit").addEventListener("click", fit)
 $("in").addEventListener("click", () => map.changeZoom(1))
 $("out").addEventListener("click", () => map.changeZoom(-1))
 $("lanes").addEventListener("click", () => { map.zoom = LANE_ZOOM; map.draw() })
-for (const [id, key] of [["toggle-lanes", "lanes"], ["toggle-paths", "paths"], ["toggle-turns", "turns"]]) {
+for (const [id, key] of [["toggle-lanes", "lanes"], ["toggle-paths", "paths"], ["toggle-turns", "turns"], ["toggle-turn-lanes", "turnLanes"]]) {
   $(id)?.addEventListener("click", (e) => {
     layerState[key] = !layerState[key]
     e.currentTarget.setAttribute("aria-pressed", String(layerState[key]))

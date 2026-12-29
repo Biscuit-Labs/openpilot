@@ -545,7 +545,16 @@ oncoming, or a center lane (left arrows both ways). 36 km take about a minute. A
 - Route 89: 113 arrows, about 100 of them real, judged by eye. The false ones are mostly crosswalk bars, glare and smudges, below 0.8.
 - Route 8a, not used for the template: 60 arrows, about 4 wrong or doubtful among them.
 - Against route 82 where the roads are shared, 10 of 11 comparisons find the same arrow, of the same kind, in the other drive.
-- An arrow for straight on and a turn together is read as the turn alone (5 seen). Such a lane is **not** a turn-only lane.
-- How many arrows it misses has not been measured. A lane's start and end are its first and last arrow, not where it opens.
+- Arrows for straight on and a turn together have a template of their own: 6 found on 89 and 8a, all real. A lane with one is shared,
+  not turn-only.
+- How many arrows it misses is not known. Where a second drive passed an arrow the first was sure of (0.85), it saw it 15 times of 24.
+  A lane's start and end are its first and last arrow, not where it opens.
 
-Not in the map yet: nothing is exported, the map server gets no video, and nothing on the device uses it.
+**On the map server** (`cloud/video.py`, `turnlanes.py`). Each build fetches the video and qlogs of drives not read yet from konik
+(public routes only, about 3 MB a minute), reads them in a temporary directory and keeps the arrows as `paint.npz` with the drive. It
+stops after 40 minutes and goes on in the next build. The arrows are placed by the drives' alignment and merged: a third of the
+drives that passed must have seen one, and a single drive's faint one counts only in a row with another. Five drives (74, 82, 88, 89, 8a):
+224 arrows, 136 after merging, 64 lanes; the same arrow in two drives is 0.58 m apart (median, p90 1.7).
+
+They are published as 'turnlane' features and drawn on the web map (blue left, red right, purple center, dashed where the lane goes
+straight on too, faint where one drive's word). **Shown only**: the device ignores them and nothing steers by them.

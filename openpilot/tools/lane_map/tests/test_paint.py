@@ -27,6 +27,33 @@ def test_lines_alone_are_not_arrows():
   assert find_arrows(road([])) == []
 
 
+def test_the_road_in_pieces_is_the_whole_road(monkeypatch):
+  whole = road([(400, 112, 'left'), (1000, 150, 'right'), (1390, 112, 'left')], rows=3000).astype(np.float32)
+  half = np.full(whole.shape[:2], 0.5, np.float32)
+  far = int(paint.FAR / RES)
+  parts = {0: (0, 1000 + far), 1: (1000, 1000 + far), 2: (2000, 1000)}           # each seen FAR past where the next begins
+  monkeypatch.setattr(paint, 'segment_strip', lambda job: (parts[job[2]][0], whole[slice(parts[job[2]][0], sum(parts[job[2]]))] * 0.5,
+                                                          half[:len(whole[slice(parts[job[2]][0], sum(parts[job[2]]))])]))
+
+  class Pool:
+    map = staticmethod(map)
+  got = [a for s, e, first, color in paint.strips([f'qcamera_{n}.ts' for n in (2, 0, 1)], None, Pool) for a in find_arrows(color, first, (s, e))]
+  assert [(a.kind, round(a.s / RES)) for a in got] == [(a.kind, round(a.s / RES)) for a in find_arrows(whole)] and len(got) == 3
+
+
+@pytest.mark.parametrize('kind', KINDS)
+def test_an_arrow_that_points_straight_on_too_is_told_apart(kind):
+  img = road([])
+  t = np.load(paint.THROUGH_FILE).astype(float)
+  t = t[:, ::-1] if kind.endswith('right') else t
+  if kind.startswith('oncoming'):
+    img[700 - 52:700 + 23, 112 - 13:112 + 14] += (80.0 * t[::-1, ::-1] / t.max())[..., None]
+  else:
+    img[700 - 22:700 + 53, 112 - 13:112 + 14] += (80.0 * t / t.max())[..., None]
+  assert [(a.kind, a.through) for a in find_arrows(img)] == [(kind, True)]
+  assert not find_arrows(road([(700, 112, kind)]))[0].through
+
+
 def lane(*marks, y=-3.2):
   return turn_lanes([Arrow(s, y, kind, 0.9) for s, kind in marks])
 

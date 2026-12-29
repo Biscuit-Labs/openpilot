@@ -2,11 +2,12 @@
 """Build the shared lane map from device uploads and publish it to the lane-map host. Run it from cron.
 
   LANE_MAP_HOST=https://lane-map.<account>.workers.dev LANE_MAP_ADMIN_TOKEN=... \
-    build.py [--work ~/lane_map_data/cloud] [--joint] [--no-publish]
+    build.py [--work ~/lane_map_data/cloud] [--joint] [--no-publish] [--no-video]
 
   1. sync     new uploads/<dongle>/<route>/<segment>.npz from the host into <work>/uploads (already-fetched ones skip)
   2. drives   each route with new segments is joined (extract.concat), written as a drive dir
               <work>/drives/<dongle>_<route>/lane_map_inputs.npz, and given a trajectory (odometry.py)
+  .. video    each drive's low-resolution video is fetched from konik and read for turn arrows (video.py), a while per run
   3. align    new drives are matched against the last exported map (mapmatch.py, <work>/map/roads_<epsg>.npz); one
               the map hardly covers is aligned onto the already-aligned drives instead (align.py --onto). --joint
               re-solves every drive together, which the README recommends once in a while. Per UTM zone.
@@ -135,7 +136,7 @@ def drive_dir(work: str, route_key: str) -> str:
 
 def _forget(out: str):
   """Drop a drive's derived files so a parked or broken drive is not used with stale state or waste disk."""
-  for name in ('trajectory.npz', 'alignment.npz', 'lane_map_inputs.npz'):
+  for name in ('trajectory.npz', 'alignment.npz', 'lane_map_inputs.npz', 'paint.npz', 'paint.json'):
     try:
       os.unlink(os.path.join(out, name))
     except OSError:
@@ -360,6 +361,7 @@ def main():
   p.add_argument('--work', default=os.path.expanduser('~/lane_map_data/cloud'))
   p.add_argument('--joint', action='store_true', help='re-solve every drive together instead of only the new ones')
   p.add_argument('--no-publish', action='store_true')
+  p.add_argument('--no-video', action='store_true', help='do not read turn arrows from the video konik has of the drives')
   args = p.parse_args()
   base, token = os.environ.get('LANE_MAP_HOST'), os.environ.get('LANE_MAP_ADMIN_TOKEN')
   if not base or not token:
@@ -401,6 +403,9 @@ def main():
     print('no drives yet')
     return
   out = os.path.join(args.work, 'map')
+  from openpilot.tools.lane_map.cloud import video
+  if not args.no_video and video.read_all(paths):
+    open(pending, 'w').close()
   if changed or args.joint or os.path.exists(pending) or not os.path.exists(os.path.join(out, 'index.json')):
     align_all(paths, args.joint, out)
   else:

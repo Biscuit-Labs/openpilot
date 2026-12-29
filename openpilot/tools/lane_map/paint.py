@@ -31,10 +31,13 @@ NEAR, FAR = 5.0, 28.0          # m ahead that a frame is used over; nearer count
 MIN_STEP = 0.1                 # m between frames used: standing still adds nothing
 HOOD = 0.97                    # of the image height
 # arrows
-ARROW_FILE = os.path.join(os.path.dirname(__file__), 'paint_arrow.npy')    # contrast of a left arrow, mean of three on route 89
+# contrast of a left arrow, and of one for straight on and left together (longer, ahead), means of three each on route 89
+ARROW_FILE = os.path.join(os.path.dirname(__file__), 'paint_arrow.npy')
+THROUGH_FILE = os.path.join(os.path.dirname(__file__), 'paint_arrow_through.npy')
+VERSION = 1                    # of what is read from a video: raised, the map server reads them all again
 MIN_SCORE = 0.75               # of the correlation, -1..1
 APART = (1.6, 0.8)             # m along and across: hits closer than this (each way) are one arrow
-CHUNK = 20000                  # rows looked at at once
+PAD = 120                      # rows seen beyond where arrows are looked for
 # turn lanes
 LANE_GAP = 70.0                # m between arrows of one lane
 PAIR = 15.0                    # m between the two arrows, one for each way, of a center lane
@@ -54,7 +57,7 @@ class Inputs:
 
 
 def _read(path: str):
-  n = int(re.search(r'rlog_(\d+)', path).group(1))
+  n = int(re.search(r'[rq]log_(\d+)', path).group(1))
   cs, eof, cal = [], [], None
   for m in read_events(path):
     w = m.which()
@@ -68,11 +71,12 @@ def _read(path: str):
   return n, np.array(cs).reshape(-1, 3), np.array([t for _, t in sorted(eof)]), cal
 
 
-def inputs(route_dir: str, pool) -> Inputs:
-  parts = sorted(pool.map(_read, glob.glob(os.path.join(route_dir, 'rlog_*.zst'))), key=lambda p: p[0])
-  cs = np.concatenate([p[1] for p in parts])
+def inputs(logs: list[str], pool, motion: np.ndarray | None = None) -> Inputs:
+  """From a route's rlogs, or its qlogs with motion: (n, 3) carState time (s), speed and yaw rate, which qlogs have less of."""
+  parts = sorted(pool.map(_read, logs), key=lambda p: p[0])
+  cs = np.concatenate([p[1] for p in parts]) if motion is None else motion
   cs = cs[np.argsort(cs[:, 0], kind='stable')]
-  dt = np.r_[0.0, np.clip(np.diff(cs[:, 0]), 0.0, 0.1)]
+  dt = np.r_[0.0, np.clip(np.diff(cs[:, 0]), 0.0, 0.25)]
   psi = np.cumsum(cs[:, 2] * dt)
   step = cs[:, 1] * dt
   return Inputs(cs[:, 0], np.cumsum(step), np.cumsum(step * np.cos(psi)), np.cumsum(step * np.sin(psi)), psi,
@@ -136,20 +140,38 @@ def segment_strip(args) -> tuple[int, np.ndarray, np.ndarray] | None:
   return first, total, weight
 
 
-def strip(route_dir: str, workers: int = 6) -> tuple[np.ndarray, Inputs]:
-  """((stations, across, 3) mean color, 0 where never seen; the inputs)"""
-  with ProcessPoolExecutor(workers) as pool:
-    inp = inputs(route_dir, pool)
-    jobs = [(v, inp, int(re.search(r'qcamera_(\d+)', v).group(1))) for v in glob.glob(os.path.join(route_dir, 'qcamera_*.ts'))]
-    shape = (int((inp.s[-1] + FAR) / RES) + 2, int(2 * HALF / RES))
-    total, weight = np.zeros((*shape, 3), np.float32), np.zeros(shape, np.float32)
-    for part in pool.map(segment_strip, jobs):
-      if part is not None:
-        a, t, k = part
-        n = min(len(t), shape[0] - a)
-        total[a:a + n] += t[:n]
-        weight[a:a + n] += k[:n]
-  return np.where(weight[..., None] > 0, total / np.maximum(weight, 1e-12)[..., None], 0.0), inp
+def _mean(total: np.ndarray, weight: np.ndarray) -> np.ndarray:
+  return np.where(weight[..., None] > 0, total / np.maximum(weight, 1e-12)[..., None], 0.0)
+
+
+def strips(videos: list[str], inp: Inputs, pool):
+  """(first row, first row of the next, color) of the road in turn, each with PAD rows of its neighbors either side."""
+  jobs = sorted(((v, inp, int(re.search(r'qcamera_(\d+)', v).group(1))) for v in videos), key=lambda j: j[2])
+  # one segment at a time: a long drive's road does not fit in memory at once
+  tail: tuple[int, np.ndarray, np.ndarray] | None = None
+  done = 0
+  for part in pool.map(segment_strip, jobs):
+    if part is None:
+      continue
+    a, t, w = part
+    if tail is not None:
+      b, tt, tw = tail
+      n = max(b + len(tt), a + len(t)) - min(a, b)
+      lo, total, weight = min(a, b), np.zeros((n, *t.shape[1:]), np.float32), np.zeros((n, t.shape[1]), np.float32)
+      for at, x, y in ((a, t, w), (b, tt, tw)):
+        total[at - lo:at - lo + len(x)] += x
+        weight[at - lo:at - lo + len(x)] += y
+      a, t, w = lo, total, weight
+      start = done
+    else:
+      start = a
+    done = max(a + len(t) - int(FAR / RES) - PAD, start)       # the next segment still adds to what is past this
+    end = min(done + PAD, a + len(t))
+    yield start, done, a, _mean(t[:end - a], w[:end - a])
+    keep = max(done - PAD - a, 0)
+    tail = a + keep, t[keep:], w[keep:]
+  if tail is not None:
+    yield done, tail[0] + len(tail[1]), tail[0], _mean(tail[1], tail[2])
 
 
 def contrast(color: np.ndarray) -> np.ndarray:
@@ -176,6 +198,7 @@ class Arrow:
   y: float                     # m from it, right-positive
   kind: str                    # KINDS, as the driver sees it
   score: float
+  through: bool = False        # it points straight on too
 
 
 @dataclass
@@ -185,26 +208,73 @@ class TurnLane:
   s1: float
   y: float                     # m, right-positive, the lane's middle from the car's path
   arrows: int
+  through: bool = False        # an arrow in it points straight on too: not a turn-only lane
 
 
 def templates(left: np.ndarray) -> dict[str, np.ndarray]:
   return {'left': left, 'right': left[:, ::-1], 'oncoming left': left[::-1, ::-1], 'oncoming right': left[::-1]}
 
 
-def find_arrows(color: np.ndarray, min_score: float = MIN_SCORE) -> list[Arrow]:
+def through_score(img: np.ndarray, i: int, j: int, kind: str) -> float | None:
+  """How well the arrow at (i, j) is one with a second head straight on, or None if it is more like one without."""
+  if kind.startswith('oncoming'):
+    img, i, j = img[::-1, ::-1], len(img) - 1 - i, img.shape[1] - 1 - j
+  if kind.endswith('right'):
+    img, j = img[:, ::-1], img.shape[1] - 1 - j
+  both = np.load(THROUGH_FILE).astype(np.float32)
+  turn = np.zeros_like(both)
+  one = np.load(ARROW_FILE)
+  turn[:len(one)] = one
+  up, side = len(one) // 2, both.shape[1] // 2
+  best = [-1.0, -1.0]
+  for di in range(-4, 5, 2):
+    for dj in (-2, 0, 2):
+      a, b = i + di - up, j + dj - side
+      if a < 0 or b < 0 or a + len(both) > len(img) or b + both.shape[1] > img.shape[1]:
+        continue
+      piece = img[a:a + len(both), b:b + both.shape[1]].ravel()
+      best = [max(q, float(np.corrcoef(piece, t.ravel())[0, 1])) for q, t in zip(best, (both, turn), strict=True)]
+  return best[0] if best[0] > best[1] else None
+
+
+def find_arrows(color: np.ndarray, first: int = 0, span: tuple[int, int] | None = None, min_score: float = MIN_SCORE) -> list[Arrow]:
+  """Arrows in a piece of road whose first row is `first`, from the rows in span only."""
+  if len(color) < 10:
+    return []
   shapes = templates(np.load(ARROW_FILE).astype(np.float32))
-  pad = 100
+  img = contrast(color.astype(np.float32))
+  plain = np.stack([match(img, shapes[k]) for k in KINDS])
+  # one that points straight on too is looked for as itself: the plain shape finds few of them. Moved to where its turning part is
+  long = templates(np.load(THROUGH_FILE).astype(np.float32))
+  ahead = (len(long['left']) - len(shapes['left'])) // 2
+  both = np.stack([np.roll(match(img, long[k]), ahead if k.startswith('oncoming') else -ahead, axis=0) for k in KINDS])
+  scores = np.maximum(plain, both)
+  best = scores.max(axis=0)
   size = tuple(2 * int(a / RES) + 1 for a in APART)
   out = []
-  for a in range(0, len(color), CHUNK):
-    lo = max(a - pad, 0)
-    img = contrast(color[lo:a + CHUNK + pad].astype(np.float32))
-    scores = np.stack([match(img, shapes[k]) for k in KINDS])
-    best = scores.max(axis=0)
-    for i, j in zip(*np.nonzero((best > min_score) & (maximum_filter(best, size) == best)), strict=True):
-      if a <= i + lo < a + CHUNK:
-        out.append(Arrow((i + lo + 0.5) * RES, (j + 0.5) * RES - HALF, KINDS[int(scores[:, i, j].argmax())], float(best[i, j])))
+  for i, j in zip(*np.nonzero((best > min_score) & (maximum_filter(best, size) == best)), strict=True):
+    if span is None or span[0] <= i + first < span[1]:
+      kind = KINDS[int(scores[:, i, j].argmax())]
+      through = through_score(img, i, j, kind)
+      out.append(Arrow((i + first + 0.5) * RES, (j + 0.5) * RES - HALF, kind, float(best[i, j]), through is not None))
   return sorted(out, key=lambda r: r.s)
+
+
+def read_drive(logs: list[str], videos: list[str], motion: np.ndarray | None = None, workers: int = 4) -> tuple[list[Arrow], Inputs]:
+  with ProcessPoolExecutor(workers) as pool:
+    inp = inputs(logs, pool, motion)
+    arrows = [a for start, end, first, color in strips(videos, inp, pool) for a in find_arrows(color, first, (start, end))]
+  return arrows, inp
+
+
+def save(path: str, arrows: list[Arrow], inp: Inputs, segments: int):
+  """By log time, which the drive's trajectory and alignment are in."""
+  at = [a.s for a in arrows]
+  tmp = path + '.tmp.npz'
+  np.savez_compressed(tmp, version=VERSION, segments=segments, t=np.interp(at, inp.s, inp.t) if at else np.zeros(0), y=np.array([a.y for a in arrows]),
+                      kind=np.array([a.kind for a in arrows], dtype='U16'), score=np.array([a.score for a in arrows]),
+                      through=np.array([a.through for a in arrows], dtype=bool))
+  os.replace(tmp, path)
 
 
 def turn_lanes(arrows: list[Arrow]) -> list[TurnLane]:
@@ -232,7 +302,7 @@ def turn_lanes(arrows: list[Arrow]) -> list[TurnLane]:
         merged[-1][1].extend(q)
       else:
         merged.append((kind, q))
-    out += [TurnLane(kind, q[0].s, q[-1].s, float(np.median([a.y for a in q])), len(q)) for kind, q in merged]
+    out += [TurnLane(kind, q[0].s, q[-1].s, float(np.median([a.y for a in q])), len(q), any(a.through for a in q)) for kind, q in merged]
   return sorted(out, key=lambda r: r.s0)
 
 
@@ -241,16 +311,17 @@ def main():
   p.add_argument('route_dir')
   p.add_argument('-o', '--out')
   args = p.parse_args()
-  color, inp = strip(args.route_dir)
-  arrows = find_arrows(color)
+  def files(pattern):
+    return glob.glob(os.path.join(args.route_dir, pattern))
+  videos = files('qcamera_*.ts')
+  arrows, inp = read_drive(files('rlog_*.zst'), videos, workers=6)
   lanes = turn_lanes(arrows)
   out = args.out or os.path.join(args.route_dir, 'paint.npz')
-  np.savez_compressed(out, arrow_s=[a.s for a in arrows], arrow_t=np.interp([a.s for a in arrows], inp.s, inp.t), arrow_y=[a.y for a in arrows],
-                      arrow_kind=[a.kind for a in arrows], arrow_score=[a.score for a in arrows], lane_kind=[v.kind for v in lanes],
-                      lane_s=np.array([(v.s0, v.s1) for v in lanes]).reshape(-1, 2), lane_y=[v.y for v in lanes], lane_arrows=[v.arrows for v in lanes])
+  save(out, arrows, inp, len(videos))
   print(f'{out}: {inp.s[-1] / 1000:.1f} km, {len(arrows)} arrows, {len(lanes)} turn lanes')
   for v in lanes:
-    print(f'  {np.interp(v.s0, inp.s, inp.t) - inp.t[0]:7.1f} s  {v.kind:14} {v.y:+5.1f} m  {v.s1 - v.s0:4.0f} m  {v.arrows} arrows')
+    also = ' and straight on' if v.through else ''
+    print(f'  {np.interp(v.s0, inp.s, inp.t) - inp.t[0]:7.1f} s  {v.kind:14} {v.y:+5.1f} m  {v.s1 - v.s0:4.0f} m  {v.arrows} arrows{also}')
 
 
 if __name__ == '__main__':

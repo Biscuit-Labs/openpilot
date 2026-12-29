@@ -3,7 +3,9 @@
 # web/ the web map with Galaxy's map code in web/galaxy.
 FROM python:3.12-slim
 
-RUN pip install --no-cache-dir numpy scipy pyproj requests cryptography pyjwt
+# ffmpeg, pycapnp and zstandard: the drives' video and logs, for turn arrows (cloud/video.py)
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir numpy scipy pyproj requests cryptography pyjwt pycapnp zstandard
 
 ENV PYTHONPATH=/src PYTHONUNBUFFERED=1 OPENBLAS_NUM_THREADS=4
 COPY src /src

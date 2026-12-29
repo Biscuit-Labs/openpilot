@@ -21,6 +21,13 @@ mkdir -p "$STAGE/src/openpilot/starpilot" "$STAGE/src/openpilot/tools"
 touch "$STAGE/src/openpilot/__init__.py" "$STAGE/src/openpilot/starpilot/__init__.py" "$STAGE/src/openpilot/tools/__init__.py"
 cp -R "$OP/starpilot/lane_map" "$STAGE/src/openpilot/starpilot/"
 cp -R "$OP/tools/lane_map" "$STAGE/src/openpilot/tools/"
+# the log schema, to read qlogs with; not the libraries beside it
+mkdir -p "$STAGE/src/openpilot/cereal/include" "$STAGE/src/opendbc/car/include"
+cp "$OP"/cereal/__init__.py "$OP"/cereal/*.capnp "$STAGE/src/openpilot/cereal/"
+cp "$OP"/cereal/include/*.capnp "$STAGE/src/openpilot/cereal/include/"
+cp "$OP"/../opendbc_repo/opendbc/car/*.capnp "$STAGE/src/opendbc/car/"
+cp "$OP"/../opendbc_repo/opendbc/car/include/*.capnp "$STAGE/src/opendbc/car/include/"
+touch "$STAGE/src/opendbc/__init__.py"
 find "$STAGE/src" \( -name __pycache__ -o -name tests -o -name worker -o -name selfhost \) -prune -exec rm -rf {} +
 
 echo "shipping to $TARGET:$DIR"

@@ -89,6 +89,7 @@ PYTHONPATH=.:opendbc_repo ~/lane_map_data/venv/bin/python openpilot/tools/lane_m
 ```
 
 Its state is in `~/lane_map_data/cloud` (`--work`). The venv needs numpy, scipy, pyproj, requests, pycapnp and zstandard.
+Turn arrows are read from the drives' video on konik (`video.py`), which needs ffmpeg and internet access; `--no-video` leaves it out.
 
 ## Device identity
 

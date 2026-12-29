@@ -12,7 +12,8 @@ Drives are merged (merge.py): one line per lane line and road edge per road and 
 each carrying 'n', the number of drives behind it. Each road and direction also gets a 'road' feature: its axis
 with heading, curvature, grade, lane count, lane widths, lines and edges per point (roadmap.py). The roads are also
 saved in metres as <out>/roads_<epsg>.npz, which mapmatch.py aligns new drives against (not published). Turns get a
-'turn' feature each: the path driven through them, every metre, with its curvature and curbs (turnpaths.py).
+'turn' feature each: the path driven through them, every metre, with its curvature and curbs (turnpaths.py). Turn lanes read
+from the drives' video are 'turnlane' features (turnlanes.py).
 
 With --per-drive, every drive's own lines are exported side by side instead, each carrying 'd', its drive: on a road
 driven N times there are N copies.
@@ -62,11 +63,12 @@ def drive_features(path: str) -> list[dict]:
 def merged_features(drives: list[str], roads_dir: str | None = None) -> list[dict]:
   """Merged lines, edges and 'road' features of the drives. With roads_dir, each UTM zone's roads are also saved
   there as roads_<epsg>.npz, for mapmatch.py."""
-  from openpilot.tools.lane_map import merge, roadmap, turnpaths
-  loaded = []
+  from openpilot.tools.lane_map import merge, roadmap, turnlanes, turnpaths
+  loaded, dirs = [], []
   for path in drives:
     try:
       loaded.append(merge.load(path))
+      dirs.append(path)
     except Exception as e:  # one bad drive must not stop the map
       print(f'  {os.path.basename(os.path.normpath(path))}: not merged ({type(e).__name__}: {e})')
   out = []
@@ -83,6 +85,10 @@ def merged_features(drives: list[str], roads_dir: str | None = None) -> list[dic
     rs = [roadmap.build(f) for f in fused]
     out += roadmap.features(rs, to_latlon, epsg=epsg)
     out += turnpaths.features(turnpaths.build(zone), to_latlon, epsg=epsg)
+    try:
+      out += turnlanes.features([p for p, d in zip(dirs, loaded, strict=True) if d.epsg == epsg], zone, to_latlon)
+    except (ValueError, IndexError, KeyError) as e:   # they are only shown: the map goes on without
+      print(f'  turn lanes: not made ({type(e).__name__}: {e})')
     if roads_dir is not None:
       tmp_path = os.path.join(roads_dir, f'.tmp-roads_{epsg}.npz')
       roadmap.save(tmp_path, rs, epsg)
@@ -109,7 +115,7 @@ def split_by_tile(features: list[dict]) -> dict[str, list[dict]]:
   tiles: dict[str, list[dict]] = {}
   for f in features:
     pts = f['p']
-    if f['k'] == 'turn':
+    if f['k'] in ('turn', 'turnlane'):
       tiles.setdefault(tile_key(*pts[len(pts) // 2]), []).append(f)
       continue
     keys = [tile_key(*p) for p in pts]

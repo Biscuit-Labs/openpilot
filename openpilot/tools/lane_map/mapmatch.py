@@ -50,6 +50,10 @@ LAT_MAX_COST = 2.0        # mean cost per term (in sigmas squared) above which a
 LINE_CAP = 0.9            # m, a line further than this from any of the map's counts as this far
 EDGE_CAP = 3.0            # m
 MIN_TERMS = 10            # lines and edges in a window for it to decide
+NEAR_SIGMA = 1.5          # m, a drive's GPS error where no other window says what it is
+NEAR_DRIFT = 5.0          # m/km, how that changes from a window that does say
+NEAR_COST = 0.5           # on top of the best shift's cost: up to here another one, a lane over, may be it as well
+TERM_LENGTH = 50.0        # m of road worth one reading of each line and edge
 LINE_TOL = 0.5            # m: a line within this of a map line (at the window's shift) gives a sample's shift
 FOLLOW = 25.0             # m: in an along-road window the drive must stay on one road, this close to its stations
 CURV_SIGMA = 20.0         # m, the drive's curvature smoothed to the map's (roadmap: 5 bins of 4 m)
@@ -134,6 +138,18 @@ def decide(cost: np.ndarray, shifts: np.ndarray) -> float | None:
   return float(shifts[k] + frac * LAT_STEP)
 
 
+def likeliest(cost: np.ndarray, shifts: np.ndarray, terms: int, prior: list[tuple[float, float]]) -> float | None:
+  """The shift of a window whose lines fit in more than one lane: the likeliest by the GPS and by the windows near it that are sure.
+
+  Without one the drive would stay up to half a lane beside the map's lines. prior: (shift, sigma) of each."""
+  low = np.flatnonzero((cost[1:-1] <= cost[:-2]) & (cost[1:-1] <= cost[2:])) + 1
+  low = low[cost[low] <= min(cost.min() + NEAR_COST, LAT_MAX_COST)]
+  if not len(low):
+    return None
+  score = cost[low] * terms * SAMPLE / TERM_LENGTH + sum(((shifts[low] - at) / sig) ** 2 for at, sig in prior)
+  return float(shifts[low[int(np.argmin(score))]])
+
+
 def lateral(D: align.Drive, mi: MapIndex, m: Measurements, holdout, aligned: bool, gate: bool, stats: dict):
   o = D.obs
   seen_line = (o.line_probs > MIN_LINE_PROB) & np.isfinite(o.lines)
@@ -177,6 +193,7 @@ def lateral(D: align.Drive, mi: MapIndex, m: Measurements, holdout, aligned: boo
     if not hold[pos]:
       by_win.setdefault(wk, []).append(pos)
   lane_rows, edge_rows = [], []
+  found = []                             # (samples, cost by shift, terms, shift or None)
   for positions in by_win.values():
     sw = np.array(positions, dtype=int)
     # further split if cumulative heading change inside the window exceeds 30 deg
@@ -185,11 +202,20 @@ def lateral(D: align.Drive, mi: MapIndex, m: Measurements, holdout, aligned: boo
     cost, terms = window_cost(OL[sw], ML[sw], OE[sw], ME[sw], shifts)
     if terms < MIN_TERMS:
       continue
-    delta = decide(cost, shifts)
+    found.append((sw, cost, terms, decide(cost, shifts)))
     stats['windows'] = stats.get('windows', 0) + 1
+  sure = np.array([(np.mean(o.s[idx[sw]]), delta) for sw, _, _, delta in found if delta is not None]).reshape(-1, 2)
+  for sw, cost, terms, delta in found:
     if delta is None:
       stats['ambiguous'] = stats.get('ambiguous', 0) + 1
-      continue
+      if aligned:
+        continue
+      far = np.abs(sure[:, 0] - np.mean(o.s[idx[sw]])) / 1000
+      near = np.argsort(far)[:2]
+      delta = likeliest(cost, shifts, terms, [(sure[k, 1], 0.5 + NEAR_DRIFT * far[k]) for k in near if far[k] < 1.0] or [(0.0, NEAR_SIGMA)])
+      if delta is None:
+        continue
+      stats['likeliest'] = stats.get('likeliest', 0) + 1
     # ramp rejection: drop windows where matched lateral offset drifts too fast relative to the road
     win_par = align.parallel_roads(o.s[idx[sw]], np.full(len(sw), delta))
     for i, is_par in zip(sw, win_par, strict=True):

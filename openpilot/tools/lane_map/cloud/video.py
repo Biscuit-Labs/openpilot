@@ -1,7 +1,8 @@
-"""The road video of uploaded drives, from the konik API, read for turn arrows (paint.py) on the map server.
+"""The road video of uploaded drives, from the konik API, read for turn arrows and the look of the lane lines (paint.py) on the map
+server.
 
 A device uploads its lines and motion, not video. konik has the low-resolution video and qlog of each public route, about 3 MB a
-minute; both are downloaded to a temporary directory, read, and deleted. The arrows stay in the drive's directory as paint.npz.
+minute; both are downloaded to a temporary directory, read, and deleted. What is read stays in the drive's directory as paint.npz.
 
 konik gets a drive when the device has uploaded it, often after this host did, and a segment at a time: a drive it does not have
 whole yet is tried again after RETRY_H, for GIVE_UP_DAYS from the first try, then read with what there is.
@@ -91,7 +92,7 @@ def _download(session, url: str, dest: str):
 
 
 def read(session, path: str, now: float, workers: int) -> bool:
-  """Read one drive's video if konik has it. True when its arrows are new."""
+  """Read one drive's video if konik has it. True when what it shows is new."""
   from openpilot.tools.lane_map import paint
   name = os.path.basename(os.path.normpath(path))
   s = _state(path)
@@ -101,7 +102,7 @@ def read(session, path: str, now: float, workers: int) -> bool:
   _note(path, s)                       # a drive that kills the process is not the first one tried by the next run too
   got = files(session, name)
   with np.load(os.path.join(path, 'lane_map_inputs.npz')) as z:
-    motion = np.c_[z['cs_t'], z['cs_v'], z['cs_yaw_rate']]
+    motion, lines = np.c_[z['cs_t'], z['cs_v'], z['cs_yaw_rate']], paint.model_lines(z)
   whole = len(got) >= (motion[-1, 0] - motion[0, 0]) / 60.0 - 1.0
   late = now - s['first'] > GIVE_UP_DAYS * 86400
   if not got or not (whole or late):
@@ -115,8 +116,8 @@ def read(session, path: str, now: float, workers: int) -> bool:
     with ThreadPoolExecutor(6) as ex:
       list(ex.map(lambda j: _download(session, *j), jobs))
     logs, videos = ([d for _, d in jobs if os.path.basename(d).startswith(k)] for k in ('qlog', 'qcamera'))
-    arrows, inp = paint.read_drive(logs, videos, motion, workers)
-  paint.save(os.path.join(path, 'paint.npz'), arrows, inp, len(got))
+    arrows, inp, looks = paint.read_drive(logs, videos, motion, workers, lines)
+  paint.save(os.path.join(path, 'paint.npz'), arrows, inp, len(got), looks)
   s.update(done=True, segments=len(got))
   _note(path, s)
   print(f'  {name}: video read, {len(got)} segments, {len(arrows)} arrows')
@@ -124,7 +125,7 @@ def read(session, path: str, now: float, workers: int) -> bool:
 
 
 def read_all(paths: list[str], budget_s: float = BUDGET_S) -> int:
-  """The drives whose video is due, newest first. Returns how many have new arrows; never stops the build."""
+  """The drives whose video is due, newest first. Returns how many were read; never stops the build."""
   now, start = time.time(), time.monotonic()  # noqa: TID251  kept across restarts
   todo = [p for p in sorted(paths, key=lambda p: os.path.basename(p), reverse=True) if due(p, now)]
   if not todo:

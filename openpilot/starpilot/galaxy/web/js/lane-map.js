@@ -21,6 +21,9 @@ const COLORS = {
   light: { path: "rgba(26, 115, 232, 0.45)", lane: "rgba(26, 115, 232, 0.12)", coverage: "#1a73e8", glow: "rgba(26, 115, 232, 0.25)", line: "#27303d", edge: "#d97a00",
     aligned: "#7b3fe4", outer: "rgba(39, 48, 61, 0.55)", casing: "rgba(255, 255, 255, 0.8)", selected: "#0b3d91" },
 }
+// Lane lines of the shared map whose paint a drive's video shows: col is "y" or "w", t "d" (dashed) or "s" (solid).
+const PAINT = { dark: { y: "#ffd21f", w: "#f4f6fb" }, light: { y: "#d99a00", w: "#4a5563" } }
+const DASH = [3, 4.5]          // m painted and not; the real gap is 9 m, too long to read as one line
 // Ground widths (m) of what is drawn at lane level, each never thinner than its minimum in pixels.
 const WIDTH = { line: [0.15, 1.25], edge: [0.25, 1.75], aligned: [0.15, 1.25], lane: 3.0 }
 const DIMMED = 0.35            // opacity of the other drives while one is selected
@@ -146,15 +149,15 @@ export class LaneLayers {
       ctx.beginPath()
       points.forEach((p, i) => { const xy = pixel(point(p)); i ? ctx.lineTo(...xy) : ctx.moveTo(...xy) })
     }
-    const stroke = (points, color, w, dash = []) => {
+    const stroke = (points, color, w, dash = [], cap = "round") => {
       if (points.length < 2) return
       trace(points)
-      ctx.setLineDash(dash); ctx.strokeStyle = color; ctx.lineWidth = w; ctx.lineJoin = ctx.lineCap = "round"; ctx.stroke()
+      ctx.setLineDash(dash); ctx.strokeStyle = color; ctx.lineWidth = w; ctx.lineJoin = "round"; ctx.lineCap = cap; ctx.stroke()
     }
     // Lines over imagery: a dark (light-theme: white) casing first, under every line, then the lines themselves.
     const cased = (items) => {
       for (const [p, , w] of items) stroke(p, palette.casing, w + 2)
-      for (const [p, color, w] of items) stroke(p, color, w)
+      for (const [p, color, w, dash] of items) stroke(p, color, w, dash, dash ? "butt" : "round")
     }
     const alpha = (route) => (this.selected && route !== this.selected ? DIMMED : 1)
     ctx.save()
@@ -198,6 +201,10 @@ export class LaneLayers {
     ctx.globalAlpha = 1
     if (this.show.aligned && this.alignedIndex && map.zoom >= 12) {
       const deg = this.alignedIndex.tile_deg
+      // as painted, from lane level on, unless this device's lines are drawn too: those are white, so next to them the shared map keeps
+      // to its one color
+      const paint = !detailed || (this.show.device && this.segments.length) ? null : PAINT[map.theme] || PAINT.dark
+      const dash = DASH.map((metres) => Math.max(4, metres * pxPerM))
       for (const key of this.alignedIndex.tiles) {
         const [i, j] = key.split("_").map(Number)
         if (!intersects([i * deg, j * deg, (i + 1) * deg, (j + 1) * deg], view)) continue
@@ -216,7 +223,7 @@ export class LaneLayers {
           for (const n of [0, 1, 2, 3]) {
             ctx.globalAlpha = supportAlpha(n)
             cased(features.filter((f) => (f.k === "line" || f.k === "edge") && Math.min(3, Math.max(0, number(f.n) ? f.n : 3)) === n)
-              .map((f) => [f.p, palette.aligned, width(WIDTH.aligned) * (f.k === "edge" ? 1.4 : 1)]))
+              .map((f) => [f.p, paint?.[f.col] || palette.aligned, width(WIDTH.aligned) * (f.k === "edge" ? 1.4 : 1), paint && f.t === "d" ? dash : undefined]))
           }
         }
         ctx.globalAlpha = 1
@@ -453,7 +460,7 @@ export const LaneMapPage = {
                 </li>
               </ul>
             </section>
-            <p class="gx-note">This device places its lanes with its own GPS, so drives of the same road can sit a few metres apart. The shared map aligns drives to each other by what the camera saw and corrects that.</p>
+            <p class="gx-note">This device places its lanes with its own GPS, so drives of the same road can sit a few metres apart. The shared map aligns drives to each other by what the camera saw and corrects that. Turn off This device and zoom in to see the shared map's lane lines as they are painted: yellow or white, dashed or solid, where a drive's video was read.</p>
           </template>
         </div>
         <section v-if="tab === 'settings'" class="gx-card gx-lane-map__host" aria-label="Lane-map host">

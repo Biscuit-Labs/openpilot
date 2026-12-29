@@ -17,7 +17,8 @@ their corrections must differ, each as u . (d_B(s_B) - d_A(s_A)) [+ c] = value i
             from the road edges, else through a third drive whose integers to both are known, else, once aligned,
             from the alignment itself (held from then on, and dropped if the alignment later disagrees). One missed
             lane change would put the rest of a group, kilometres of it, a lane off, so where the edges say that the
-            integer changes along the way the pair is split there and each stretch decided on its own.
+            integer changes along the way the pair is split there and each stretch decided on its own. What is still
+            open then gets the likeliest whole number (nearest()): between two of them it is wrong for sure.
   edge      u = A's lane normal. The same road edge seen by both: no lane ambiguity, but noisier.
   street    the same where either drive sees no lane lines: unmarked streets, which nothing else ties sideways. Both
             edges must move together (a parked car moves one).
@@ -25,6 +26,8 @@ their corrections must differ, each as u . (d_B(s_B) - d_A(s_A)) [+ c] = value i
             A's over a window; only sharp matches count, and a window whose grade and curvature both lock but
             disagree is dropped.
   opposite direction
+  center    u = A's lane normal. On an undivided road the line left of both cars is the same paint: it is compared where
+            each drive sees road beyond it, once each direction is aligned in itself.
   opp_along as along, with B's profiles reversed and negated.
   opp_edge  checked, not solved for. Both drives' left road edges face the same median; their separation c is
             unknown but steady, one per stretch of up to NUIS_CHUNK. On the first drives it varied by a metre
@@ -48,7 +51,7 @@ from scipy.sparse.linalg import cg, spsolve
 from scipy.spatial import cKDTree
 
 from openpilot.starpilot.lane_map.geometry import GPS_POS_LAG, LEVER
-from openpilot.tools.lane_map.lanes import observe, LaneObservations
+from openpilot.tools.lane_map.lanes import MIN_LINE_PROB as LINE_PROB, observe, LaneObservations
 from openpilot.tools.lane_map.odometry import Trajectory
 
 KNOT = 50.0            # m between correction knots
@@ -89,11 +92,24 @@ LANE_TOL = 0.3         # lanes: how close to a whole number a group pair's offse
 LANE_TOL_ALIGNED = 0.2  # lanes, the same when the alignment alone decides it
 EDGE_CORR = 100.0      # m over which a drive's edge errors are correlated: one independent sample per this
 LANE_MARGIN = 3.0      # standard errors between the edges' lanes apart and the nearest half lane
+NEAR_SIGMA = 1.5       # m, two drives' difference by GPS, where nothing settles how many lanes apart they are ...
+NEAR_EDGES, NEAR_EDGES_CAP = 0.3, 4.0  # lanes, sigmas squared: ... and what the edges say of it, too little to settle it
+NEAR_STEP = 6.0        # sigmas squared against another number than the stretch before or after has, of the same lane groups
+NEAR_MARGIN = (1.0, 0.3, 0.0)  # how much better than the next number, by aligned pass: the clear ones first, they move the others
+NEAR_LANES = 2         # lanes apart at most: past that the two share no line
+GATE_NEAR = 2.5        # m, as GATE_LANE for these: half a lane and some, as they start up to half a lane off
 STRETCH_SIGMA = 0.2    # lanes, one edge reading of the lanes apart ...
 STRETCH_CAP = 3.0      # ... which counts no more than this many sigmas against a number of lanes
 STRETCH_CORR = 50.0    # m of road that are worth one reading of each edge
 STRETCH_COST = 6.0     # log odds against the number of lanes changing between two samples
 NUIS_CHUNK = 1000.0    # m of B's distance sharing one opposite-direction edge separation
+CENTER_WINDOW = 100.0  # m of B's distance judged together: is the line left of both cars one and the same?
+CENTER_ROAD = 2.0      # m of road each drive has to see beyond it: a median or a barrier ends the road there
+CENTER_SPREAD = 0.25   # m, median deviation within a window
+CENTER_CROSS = 0.8     # m between what the two lines say, seen crosswise: the road's crown makes the far one look nearer
+CENTER_MATCH_DIST = 16.0  # m
+CENTER_FIRST = (-0.9, 2.5)  # m, how far left of A's line B's may be by GPS, when they are first tied. GPS puts a car right of where
+                       # it is, by 0.4 m (median of 26 drives) on two-way roads; a center turn lane is 3 m and more
 ALONG_WINDOW = 300     # m
 ALONG_STEP = 100       # m
 ALONG_MAX = 40         # m, shift search range
@@ -105,7 +121,7 @@ SLOPE_SPLIT = 1001     # m: grade on shorter scales from the device pitch, longe
                        # agree at 1 km (r 0.96; pitch = 1.05 x altitude slope - 0.043 rad of mount offset)
 ITERATIONS = 4
 HOLDOUT_BLOCK = 1000.0  # m
-KINDS = ('lane', 'edge', 'street', 'along', 'opp_edge', 'opp_along')
+KINDS = ('lane', 'edge', 'street', 'along', 'opp_edge', 'opp_along', 'center')
 
 
 def road_profiles(d, tr: Trajectory) -> dict:
@@ -318,6 +334,8 @@ class GroupPair:
   x_aligned: float = np.nan  # lanes apart left by the current alignment
   k: int | None = None
   how: str = 'unresolved'
+  width: float = 3.5        # m, of its lanes
+  rel: int = 0              # lanes apart where they are, less k: what each drive's own lane changes make it
 
 
 @dataclass
@@ -406,6 +424,7 @@ def lateral_match(A: Drive, B: Drive, ai: int, bi: int, cache: dict | None = Non
       else:
         gp.x_edges, gp.margin = edges_lanes_apart(L, edges, g & parallel, wg, ob.s[jb])
         gp.x_aligned = np.median((L + cur)[g & parallel]) / wg if (g & parallel).any() else np.nan
+        gp.width, gp.rel = float(wg), int(np.median(rel[g]))
       groups[(int(ga), int(gb), q)] = gp
   return LateralPair(ai, bi, ja, jb, n, lat_raw, cur, w, rel, L, edges, parallel, groups)
 
@@ -513,6 +532,61 @@ def resolve(pairs: list[LateralPair], drives: list[Drive], aligned: bool, state:
       else:
         entries.append((set(bins_b), k))
       gp.k, gp.how = k, 'aligned'
+  if aligned:
+    nearest(gps, state)
+
+
+def nearest(gps: dict, state: dict):
+  """The likeliest whole number of lanes for the pairs nothing else settled, though both drives see the lines.
+
+  Without it their lines count for nothing: a drive stays where GPS put it, up to half a lane off, for as long as the
+  road's edges are far or hidden, and the map gets a second set of lines between the others'. Two drives of a five-lane
+  road did so for 1.6 km, their edges 0.30 lanes from a whole number. On the lines but in the wrong lane is the lesser
+  fault: only an outer line is then extra. One pair decides at a time, the clearest first, and what others then imply
+  through a third drive is taken from them."""
+  left = {}
+  for key, gp in gps.items():
+    beside = [gps[n].k for n in (key[:4] + (key[4] - 1,), key[:4] + (key[4] + 1,)) if n in gps and gps[n].k is not None]
+    if gp.k is None and gp.how != 'separate carriageway' and np.isfinite(gp.x_aligned) and gp.sel.sum() >= 5:
+      ks = [k for k in range(math.floor(gp.x_aligned) - 1, math.ceil(gp.x_aligned) + 2) if abs(k + gp.rel) <= NEAR_LANES]
+      cost = {k: ((gp.x_aligned - k) * gp.width / NEAR_SIGMA) ** 2 + NEAR_STEP * sum(k != n for n in beside) +
+              (min(((gp.x_edges - k) / NEAR_EDGES) ** 2, NEAR_EDGES_CAP) if np.isfinite(gp.x_edges) else 0.0) for k in ks}
+      best = sorted(cost, key=lambda k: cost[k])[:2]
+      if best and abs(best[0] - gp.x_aligned) * gp.width <= GATE_NEAR:
+        left[key] = (cost[best[1]] - cost[best[0]] if len(best) > 1 else 9.0, best[0], gp)
+  if not left:
+    return
+  done: dict = {}
+  for (a, ga, b, gb, _), gp in gps.items():
+    if gp.k is not None:
+      done.setdefault((a, ga), []).append((b, gb, gp.k, gp))
+      done.setdefault((b, gb), []).append((a, ga, -gp.k, gp))
+  passes = state['near passes'] = state.get('near passes', 0) + 1
+  margin = NEAR_MARGIN[min(passes, len(NEAR_MARGIN)) - 1]
+  held = state.setdefault('near', {})
+  for key, (sure, k, gp) in sorted(left.items(), key=lambda q: -q[1][0]):
+    a, ga, b, gb, _ = key
+    votes: dict[int, int] = {}
+    for c, gc, k_ac, p_ac in done.get((a, ga), ()):
+      for c2, gc2, k_bc, p_bc in done.get((b, gb), ()):
+        if (c, gc) == (c2, gc2) and c not in (a, b) and \
+           gp.bins[a] & p_ac.bins[a] and gp.bins[b] & p_bc.bins[b] and p_ac.bins[c] & p_bc.bins[c]:
+          votes[k_ac - k_bc] = votes.get(k_ac - k_bc, 0) + 1
+    before = [kk for bins, kk in held.get((a, ga, b, gb), ()) if bins & gp.bins[b]]
+    if votes:
+      k, how = max(votes, key=lambda v: (votes[v], -abs(v - gp.x_aligned))), 'nearest, via others'
+      if abs(k - gp.x_aligned) * gp.width > GATE_NEAR:
+        continue
+    elif before:
+      k, how = before[0], 'nearest'
+    elif sure >= margin:
+      how = 'nearest'
+    else:
+      continue
+    gp.k, gp.how = k, how
+    held.setdefault((a, ga, b, gb), []).append((set(gp.bins[b]), k))
+    done.setdefault((a, ga), []).append((b, gb, k, gp))
+    done.setdefault((b, gb), []).append((a, ga, -k, gp))
 
 
 def lateral_add(p: LateralPair, drives: list[Drive], m: Measurements, holdout, aligned: bool, gate: bool):
@@ -520,18 +594,21 @@ def lateral_add(p: LateralPair, drives: list[Drive], m: Measurements, holdout, a
   keep_lane = np.zeros(len(p.ja), dtype=bool)
   separate = np.zeros(len(p.ja), dtype=bool)
   K0 = np.zeros(len(p.ja))
+  reach = np.full(len(p.ja), GATE_LANE)
   for gp in p.groups.values():
     if gp.how == 'separate carriageway':
       separate |= gp.sel
     elif gp.k is not None:
       keep_lane |= gp.sel
       K0[gp.sel] = gp.k
+      if gp.how.startswith('nearest'):
+        reach[gp.sel] = GATE_NEAR
   hold = np.zeros(len(p.jb), dtype=bool) if holdout is None else holdout[p.bi](B.obs.s[p.jb])
   lane_value = p.w * (p.rel + K0) - p.lat_raw
   parallel = parallel_roads(B.obs.s[p.jb], np.where(keep_lane, lane_value, np.nan),
                             *(np.where(ok, -e_raw, np.nan) for e_raw, ok in p.edges))
   keep_lane &= parallel & ~separate
-  gate_lane = (np.abs(p.cur - lane_value) <= GATE_LANE) if aligned and gate else (np.abs(lane_value) <= MAX_LANE_OFFSET)
+  gate_lane = (np.abs(p.cur - lane_value) <= reach) if aligned and gate else (np.abs(lane_value) <= MAX_LANE_OFFSET)
   sel = keep_lane & ~hold & gate_lane
   sa, sb = A.obs.s[p.ja], B.obs.s[p.jb]
   if sel.any():
@@ -612,6 +689,69 @@ def opposite_lateral(A: Drive, B: Drive, ai: int, bi: int, m: Measurements, hold
   first = m.new_nuisances(len(ok_ids))
   nuis = first + np.searchsorted(ok_ids, chunk[sel])
   m.add('opp_edge', ai, oa.s[ja][sel], bi, sb[sel], n[sel], value[sel], SIG_EDGE, nuis)
+
+
+# --- the center line: opposite directions ---
+
+def center_line(A: Drive, B: Drive, ai: int, bi: int, m: Measurements, holdout, aligned: bool, gate: bool, tied: bool):
+  """The line left of both cars on an undivided road is the same paint, seen from either side.
+
+  Every drive of one direction shares GPS's error to the car's side, so without this the two directions of a road stay
+  as far apart as that error makes them, however many drives there are. Lines past the center line are not compared: the
+  road's crown makes them look up to 0.6 m nearer."""
+  oa, ob = A.obs, B.obs
+  seen_a, seen_b = ((o.line_probs[:, :2] > LINE_PROB) & np.isfinite(o.lines[:, :2]) for o in (oa, ob))
+  ia = np.flatnonzero(oa.moving & seen_a[:, 1])
+  ib = thin(ob.s, np.flatnonzero(ob.moving & seen_b[:, 1]), SAMPLE)
+  if len(ia) < 10 or len(ib) < 5:
+    return
+  xa, xb = oa.car_xy[ia] + A.offset(oa.s[ia]), ob.car_xy[ib] + B.offset(ob.s[ib])
+  j = match(xa, oa.psi[ia], xb, ob.psi[ib], True, CENTER_MATCH_DIST, 0.985, *((oa.s[ia], ob.s[ib]) if ai == bi else ()))
+  ok = j >= 0
+  ja, jb = ia[j[ok]], ib[ok]
+  if len(ja) < 5:
+    return
+  n = np.c_[np.sin(oa.psi[ja]), -np.cos(oa.psi[ja])]
+  lat = ((xb[ok] - xa[j[ok]]) * n).sum(1)
+  LA = np.where(seen_a[ja], oa.lines[ja, :2], np.nan)                  # [the line past the left one, the left one] of A ...
+  LB = lat[:, None] - np.where(seen_b[jb], ob.lines[jb, :2], np.nan)   # ... and of B, whose left is A's right
+  edge_a = np.where(oa.edge_stds[ja, 0] < EDGE_MAX_STD, oa.edges[ja, 0], np.nan)
+  edge_b = lat - np.where(ob.edge_stds[jb, 0] < EDGE_MAX_STD, ob.edges[jb, 0], np.nan)
+  sb = ob.s[jb]
+  cur = ((B.offset(sb) - A.offset(oa.s[ja])) * n).sum(1)
+  hold = np.zeros(len(jb), dtype=bool) if holdout is None else holdout[bi](sb)
+  # how far B has to move to A's right: both next to the center line, or two lines the other way around (a center turn lane, or
+  # one of the drives a lane further out)
+  same = LA[:, 1] - LB[:, 1]
+  cross = np.c_[LA[:, 1] - LB[:, 0], LA[:, 0] - LB[:, 1]]
+  lo, hi = (-GATE_LANE, GATE_LANE) if tied else CENTER_FIRST
+  apart = np.full(len(jb), np.nan)
+  block = np.floor(sb / CENTER_WINDOW)
+
+  def beyond(w, col) -> bool:
+    """Whether each drive sees CENTER_ROAD of road past its line col: past a median or a barrier it sees none."""
+    room = LA[w, col] - edge_a[w], edge_b[w] - LB[w, col]
+    return all(np.isfinite(r).sum() >= 3 and np.nanmedian(r) >= CENTER_ROAD for r in room)
+
+  def fits(d) -> bool:
+    med = np.nanmedian(d)
+    return bool(np.nanmedian(np.abs(d - med)) <= CENTER_SPREAD and (lo <= med <= hi if gate else abs(med) <= 3.0))
+
+  for k in np.unique(block):
+    w = np.flatnonzero((block == k) & ~hold)
+    if len(w) < 5:
+      continue
+    if fits(same[w]) and beyond(w, 1):
+      apart[w] = same[w]
+    else:
+      both = w[np.isfinite(cross[w]).all(1)]
+      if len(both) >= 5 and fits(cross[both].mean(1)) and abs(np.median(cross[both, 0] - cross[both, 1])) < CENTER_CROSS and beyond(both, 0):
+        apart[both] = cross[both].mean(1)
+    med = np.nanmedian(apart[w]) if np.isfinite(apart[w]).any() else np.nan
+    apart[w[~(np.abs(apart[w] - med) < 0.5)]] = np.nan
+  sel = np.isfinite(apart)
+  if sel.any():
+    m.add('center', ai, oa.s[ja][sel], bi, sb[sel], n[sel], (cur + apart)[sel], SIG_LANE)
 
 
 # --- along the road ---
@@ -723,8 +863,12 @@ def measure(drives: list[Drive], holdout, aligned: bool, gate: bool = True, stat
         street(A, B, ai, bi, m, holdout, aligned, gate)
         along(A, B, ai, bi, m, holdout, False, stats, aligned, gate, cache=cache)
       opposite_lateral(A, B, ai, bi, checks, holdout, aligned, gate)
+      if aligned:      # not before each direction is aligned in itself: all its drives are then the same bit off
+        center_line(A, B, ai, bi, m, holdout, aligned, gate, state.get('tied', False))
       along(A, B, ai, bi, m, holdout, True, stats, aligned, gate, cache=cache)
   resolve(pairs, drives, aligned, state)
+  if aligned:
+    state['tied'] = True
   for p in pairs:
     lateral_add(p, drives, m, holdout, aligned, gate)
   return m, checks, pairs, stats
@@ -922,7 +1066,7 @@ def plot(drives, before, after, m0, m, out):
   fig, ax = plt.subplots(3, 1, figsize=(16, 13))
   for row, (title, (kind, _, _, res), mm) in enumerate((('before', before, m0), ('after', after, m))):
     sb = np.array(mm.sb)
-    for k, mk in zip(KINDS, ('.', 'x', 'o', '+', 's', '^'), strict=True):
+    for k, mk in zip(KINDS, ('.', 'x', 'o', '+', 's', '^', 'v'), strict=True):
       sel = kind == k
       ax[row].plot(sb[sel] / 1000, res[sel], mk, ms=2 if k in ('lane', 'edge', 'opp_edge') else 4, label=k)
     ax[row].set_title(f'{title}: measurement residual against drive B distance (km)')

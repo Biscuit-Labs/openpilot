@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check that a clean branch is its base plus exactly the clean changes, and nothing else.
 
-A clean branch (night-star7-clean, Honda-PTM-Clean) follows its base by merging: merge the base into
+A clean branch (night-star7-clean, Honda-ATM-Clean) follows its base by merging: merge the base into
 the clean branch, never rebase or force-push it. This check runs after each merge:
   - the base is fully merged (the clean branch contains its tip), and
   - `git diff base clean` changes exactly the paths in clean_branch_paths.txt, with the same status.

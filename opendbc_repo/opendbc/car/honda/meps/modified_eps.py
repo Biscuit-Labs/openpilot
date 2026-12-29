@@ -3,7 +3,8 @@
 This branch steers an angle-capable EPS in angle mode only (EPS build 0x15, meps/angle_mode.py). The torque-mode modified-EPS
 steering stage (ModifiedEpsSteering), its override / fade / torque-scale / assist settings and the torque PTM tunes are gone:
 Angle Mode off, or no angle build announced, steers as a stock EPS (stock tune, stock maps, stock threshold). The EPS owns the
-driver-override law in angle mode, so the press detector below only reports.
+driver-override law in angle mode, so steeringPressed keeps the car's stock threshold; the
+override detector below serves the gateway cars' tracking monitor and the Accord's Follow Wheel During Override.
 
 Kept free of openpilot settings: openpilot attaches a source of ModifiedEpsSettings (starpilot/car/honda/modified_eps_settings.py)
 to the car controller; without one the defaults below apply.
@@ -17,7 +18,7 @@ from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda.values import HondaFlags, STEER_THRESHOLD
 
 STOCK_STEER_THRESHOLD = 1200
-# angle mode's press detector (it only reports: the EPS owns the override law), stock-1200 units, fixed values
+# angle mode's driver-override detector (CarState.driver_override, not steeringPressed), stock-1200 units, fixed values
 ANGLE_OVERRIDE_START_TORQUE = 1560   # a press starts above this
 ANGLE_OVERRIDE_END_TORQUE = 624      # and ends once torque stays under this for RELEASE_HOLD_S
 # Steering Angle Rate Limit ceiling (HondaEpsAngleRateLimit, deg/s): the Clarity EPS's own reference slew limit is about 170

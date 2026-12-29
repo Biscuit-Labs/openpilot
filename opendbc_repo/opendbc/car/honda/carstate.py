@@ -67,6 +67,7 @@ class CarState(CarStateBase):
     # which is confirmed on the modified-EPS fleet but not on every stock car of the same models.
     self.modified_eps = modified_eps(CP)
     self.steering_pressed_hysteresis = SteeringPressedHysteresis()
+    self.driver_override = False   # angle mode: the driver is overriding the EPS (sustained; steeringPressed is the stock threshold)
     self.yaw_rate = get_yaw_rate_calibration(CP.carFingerprint) if self.modified_eps else None
 
     self.brake_switch_prev = False
@@ -288,11 +289,13 @@ class CarState(CarStateBase):
 
     ret.steeringTorque = cp.vl["STEER_STATUS"]["STEER_TORQUE_SENSOR"]
     if self.modified_eps and self.CP.flags & HondaFlags.MEPS_ANGLE_MODE:
-      # angle mode: the EPS owns the override law, so the press detector (it only reports) runs on fixed levels, up to 5 deg
-      # and 1.28 x from 45 deg. Torque mode (Angle Mode off, no angle build announced) uses the stock threshold below.
+      # angle mode: the EPS owns the override law and already gives way below the stock threshold, so steeringPressed is the
+      # stock one. driver_override holds through a turn (1560 / 624, 1.28 x from 45 deg): only the gateway cars' tracking
+      # monitor and the Accord's Follow Wheel During Override read it.
       press_start = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_START_TORQUE), self.published_angle_deg)
       press_end = angle_mode_threshold(steering_pressed_threshold(self.CP, ANGLE_OVERRIDE_END_TORQUE), self.published_angle_deg)
-      ret.steeringPressed = self.steering_pressed_hysteresis.update(ret.steeringTorque, press_start, press_end)
+      self.driver_override = self.steering_pressed_hysteresis.update(ret.steeringTorque, press_start, press_end)
+      ret.steeringPressed = abs(ret.steeringTorque) > STEER_THRESHOLD.get(self.CP.carFingerprint, 1200)
       # NO_TORQUE_ALERT_2 is the EPS's hard-press latch, and panda refuses the angle frame while it is on: a fault only while
       # the EPS reports it, on every angle car (modified_eps.py)
       if steer_status == "NO_TORQUE_ALERT_2":
@@ -305,7 +308,7 @@ class CarState(CarStateBase):
       ret.steeringPressed = abs(ret.steeringTorque) > steer_threshold
     # gateway car: the EPS's own angle-loop faults show in no stock frame, so watch the wheel follow the target
     if self.eps_cal_status.stock and self.eps_cal_status.update_tracking(
-        ret.steeringAngleDeg, self.linear_angle.steer_ok, ret.steeringPressed,
+        ret.steeringAngleDeg, self.linear_angle.steer_ok, self.driver_override,
         cp.vl["STEER_MOTOR_TORQUE"]["MOTOR_TORQUE"], ret.steeringRateDeg):
       ret.steerFaultTemporary = True
     # VSA yaw sensor. The DBC signal is clockwise-positive; yawRate is left-positive like steeringAngleDeg.

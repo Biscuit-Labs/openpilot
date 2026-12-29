@@ -105,15 +105,15 @@ class EpsCalStatus:
       return "not_following"
     return ""
 
-  def update_tracking(self, wheel_deg: float, angle_valid: bool, steering_pressed: bool, motor_torque: float,
+  def update_tracking(self, wheel_deg: float, angle_valid: bool, driver_override: bool, motor_torque: float,
                       wheel_rate_deg: float) -> str:
-    """stock mode, after carState has the linear angle and steeringPressed: the tracking monitor. Returns the fault."""
+    """stock mode, after carState has the linear angle and driver_override: the tracking monitor. Returns the fault."""
     if not self.stock:
       return ""
     # RDX (loop_start_frames None): STEER_CONTROL_ACTIVE is not known to mean "loop running" there, so the monitor arms on
     # the request alone; a loop that never steers is then caught here, not hidden behind a bit that never rises
     loop = self.loop_running or self.loop_start_frames is None
-    armed = self.request_sent and loop and angle_valid and not steering_pressed
+    armed = self.request_sent and loop and angle_valid and not driver_override
     tripped = self.tracking.update(armed, self.target_deg, wheel_deg, motor_torque, wheel_rate_deg)
     if tripped != self.not_following:
       self.not_following = tripped

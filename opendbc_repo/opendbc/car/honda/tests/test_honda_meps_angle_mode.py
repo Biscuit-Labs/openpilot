@@ -94,6 +94,7 @@ DRIVE, YIELD = meps_protocol.V3_DRIVE, 0x0C   # YIELD (the prototype builds' fra
 def e4(ci, lat, angle_des, measured, v=10.0, pressed=False, t=[2_000_000_000]):
   ci.CS.out = structs.CarState(vEgo=float(v), steeringAngleDeg=float(measured), steeringPressed=bool(pressed),
                             steeringTorque=2500.0 if pressed else 0.0).as_reader()
+  ci.CS.driver_override = bool(pressed)
   cc = structs.CarControl(latActive=lat)
   cc.actuators.steeringAngleDeg = float(angle_des)
   t[0] += 10_000_000
@@ -872,21 +873,37 @@ def _press_at(ci, angle, torque, n=6):
     _press_at.c = (_press_at.c + 1) % 4
     cs = ci.update([(_press_at.t, [(a, d, b) for a, d, b in msgs])])
   return cs.steeringPressed
+
+
+def _override_at(ci, angle, torque, n=6):
+  _press_at(ci, angle, torque, n)
+  return ci.CS.driver_override
+
+
 _press_at.t, _press_at.c = 3_000_000_000, 0
 
 
-def test_angle_mode_press_threshold_follows_the_angle_on_the_fixed_defaults(angle_file):
-  # the EPS owns the override law: the press detector (it only reports) runs on the fixed levels 1560 / 624, 1.28 x from 45 deg
+def test_angle_mode_press_is_the_stock_threshold(angle_file):
+  ci = clarity()
+  for angle in (2.0, 60.0):                      # the same at any angle, no release hold
+    for sign in (1, -1):
+      assert not _press_at(ci, angle, sign * 1200)
+      assert _press_at(ci, angle, sign * 1210)
+      assert not _press_at(ci, angle, sign * 1100, n=1)
+
+
+def test_angle_mode_override_detector_follows_the_angle_on_the_fixed_defaults(angle_file):
+  # the EPS owns the override law: the override detector (tracking monitor, Accord wheel follow) runs on the fixed levels 1560 / 624, 1.28 x from 45 deg
   ci = clarity()
   assert not hasattr(ci.CS, "modified_eps_settings")
-  assert not _press_at(ci, 2.0, 1400)          # 1400 < 1560
-  assert _press_at(ci, 2.0, 1700)              # near center 1700 > 1560: a press
-  assert _press_at(ci, 2.0, 700, n=50)         # still above the end level 624: still pressed
-  assert not _press_at(ci, 2.0, 500, n=12)     # under the end level for 0.1 s: released
-  assert not _press_at(ci, 60.0, 1900)         # 60 deg: 1560 x 1.28 = 1997, 1900 is not a press
-  assert _press_at(ci, 60.0, 2100)
-  assert _press_at(ci, 60.0, 850, n=50)        # 60 deg: the end level rises too (624 -> 799): still above at 850
-  assert not _press_at(ci, 60.0, 750, n=12)
+  assert not _override_at(ci, 2.0, 1400)          # 1400 < 1560
+  assert _override_at(ci, 2.0, 1700)              # near center 1700 > 1560: a press
+  assert _override_at(ci, 2.0, 700, n=50)         # still above the end level 624: still pressed
+  assert not _override_at(ci, 2.0, 500, n=12)     # under the end level for 0.1 s: released
+  assert not _override_at(ci, 60.0, 1900)         # 60 deg: 1560 x 1.28 = 1997, 1900 is not a press
+  assert _override_at(ci, 60.0, 2100)
+  assert _override_at(ci, 60.0, 850, n=50)        # 60 deg: the end level rises too (624 -> 799): still above at 850
+  assert not _override_at(ci, 60.0, 750, n=12)
 
 
 def test_torque_mode_press_threshold_is_the_stock_threshold_at_every_angle():

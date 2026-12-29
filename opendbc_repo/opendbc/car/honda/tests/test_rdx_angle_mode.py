@@ -89,6 +89,7 @@ class Car:
     # what the rest of carState would say (no wheel-speed or torque frames here); the angle is carState's own (0x6A2)
     self.ci.CS.out = structs.CarState(vEgo=self.v, steeringAngleDeg=cs.steeringAngleDeg, steeringRateDeg=self.rate,
                                       steeringPressed=bool(pressed), steeringTorque=float(torque)).as_reader()
+    self.ci.CS.driver_override = bool(pressed)
     cc = structs.CarControl(latActive=lat)
     cc.actuators.steeringAngleDeg = float(desired)
     _, sends = self.ci.apply(cc.as_reader(), self.t)
@@ -284,6 +285,21 @@ def test_a_loop_that_does_not_steer_faults():
   assert faulted is not None and faulted < 250, faulted   # stock_status.TRACK_FRAMES (1.5 s) after the first frames
   _, dat, ok, _ = car.step(True, 10.)
   assert ok and not request(dat)
+
+
+def test_tracking_stays_off_while_a_hand_rests_after_a_press():
+  # the EPS still gives way under the stock press threshold: the driver holds the wheel off the target at 1000 after a press,
+  # the motor is idle and the wheel is still, and that is an override, not an EPS that stopped following
+  from opendbc.car.honda.meps import stock_status
+  car = CarryCar(rdx(), v=10.)
+  for _ in range(20):
+    car.step(True, 0.)
+  car.wheel = 20.
+  for _ in range(20):
+    car.step(True, 0., pressed=True, torque=2000.)
+  for i in range(2 * stock_status.TRACK_FRAMES):
+    cs, _, ok, _ = car.step(True, 0., pressed=True, torque=1000.)
+    assert ok and not cs.steeringPressed and car.ci.CS.eps_cal_status.fault != "not_following", i
 
 
 def test_a_loop_that_steers_never_trips_tracking():

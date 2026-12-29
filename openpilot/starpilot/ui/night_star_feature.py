@@ -14,7 +14,8 @@ from openpilot.starpilot.ui.feature_settings_state import FeatureRow
 SEATBELT_KEY = "DisableSeatbeltCheck"
 ANGLE_MODE_KEY = "HondaMepsAngleMode"
 QUICK_UNWIND_KEY = "HondaEpsQuickUnwind"   # opendbc meps/angle_mode.QUICK_UNWIND_PARAM; CarController reads it live
-OVERRIDE_FOLLOW_KEY = "HondaEpsOverrideFollow"   # opendbc meps/angle_mode.OVERRIDE_FOLLOW_PARAM; CarController reads it live
+OVERRIDE_FOLLOW_KEY = "HondaEpsOverrideFollow"   # opendbc meps/angle_mode.OVERRIDE_FOLLOW_PARAM; the Accord, CarController reads it live
+OVERRIDE_FOLLOW_OTHER_CARS_KEY = "HondaEpsOverrideFollowOtherCars"   # the same switch on every other angle-mode car (default off)
 FORCE_ANGLE_KEY = "HondaAccordForceAngleMode"   # opendbc meps/angle_mode.FORCE_ANGLE_TEST_PARAM; read once at car start
 LOOKAHEAD_KEY = "HondaAngleLookaheadMs"   # nrdr's semantics (selfdrive/modeld/honda_angle_lookahead.py)
 OFFROAD_ONLY = frozenset((LOOKAHEAD_KEY,))
@@ -43,6 +44,12 @@ BOOL_ROWS = {
                          "the steering target follows the wheel, so the EPS has nothing to pull against. After you let go it " +
                          "eases back onto the planned path from where the wheel is. Smaller corrections and higher speeds are " +
                          "unchanged. Off: the target stays on the plan during an override.")),
+  OVERRIDE_FOLLOW_OTHER_CARS_KEY: ("Follow Wheel During Override (Test)",
+                                   ("Below about 27 mph, once you have turned the wheel more than 10 degrees away from where openpilot " +
+                                    "wants it, the steering target follows the wheel, so the EPS has nothing to pull against. After you " +
+                                    "let go it eases back onto the planned path from where the wheel is. Smaller corrections and higher " +
+                                    "speeds are unchanged. So far driven on the Accord only. Off: the target stays on the plan during " +
+                                    "an override.")),
   FORCE_ANGLE_KEY: ("Force angle-based steering mode",
                     ('TEMPORARY TEST MODE. Honda Accord only, for cars without comma power, where openpilot cannot read the EPS ' +
                      'firmware version. Turn on ONLY if the EPS is flashed with the ATM Apollo angle steering firmware ' +
@@ -114,7 +121,9 @@ class NightStarFeature:
         # the two rows the honda CarController reads in angle mode, Angle Mode (read once at car start,
         # starpilot/car/honda/angle_mode_settings.py) and Steering Prediction Time (read once when modeld starts; parked only)
         keys.extend(("HondaEpsAngleRateLimit", "HondaMinSteerSpeed"))
-        if capability[0] == "HONDA_ACCORD":   # Follow Wheel During Override: validated on the Accord only (controller_extensions.py reads it only there)
+        if capability[0] != ACCORD:   # Follow Wheel During Override: validated on the Accord only, so its own key, default off
+          keys.append(OVERRIDE_FOLLOW_OTHER_CARS_KEY)
+        else:
           keys.append(OVERRIDE_FOLLOW_KEY)
           if flags & int(HondaFlags.EPS_DECLARED):   # running on Force angle-based steering mode: keep the way back
             keys.append(FORCE_ANGLE_KEY)

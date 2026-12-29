@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 from openpilot.common.params import Params
 from openpilot.selfdrive.selfdrived import selfdrived
 from openpilot.selfdrive.ui.layouts.settings import common, toggles as large
+from openpilot.selfdrive.ui.layouts.settings.developer import DeveloperLayout
 from openpilot.selfdrive.ui.mici.layouts.settings import toggles as compact
 from openpilot.selfdrive.ui.mici.widgets import button
 from openpilot.starpilot.aol.tests.test_ioniq6_stock_repair import stock
@@ -60,6 +61,13 @@ class TestExperimentalPersistence(unittest.TestCase):
     self.cp.pcmCruise = False
     self.assertTrue(self.runtime_mode(self.drive()))
     self.assertEqual(self.saved_raw(), b"1")
+
+  def test_lateral_maneuver_toggle_keeps_the_saved_mode(self):
+    self.params.put_bool("ExperimentalMode", True, block=True)
+    for state in (True, False):
+      DeveloperLayout._on_lat_maneuver_mode(NS(_params=self.params, _joystick_toggle=Mock(), _long_maneuver_toggle=Mock()), state)
+      self.assertEqual(self.params.get_bool("LateralManeuverMode"), state)
+      self.assertEqual(self.saved_raw(), b"1")
 
   def test_runtime_restrictions_do_not_rewrite_saved_preference(self):
     self.params.put_bool("ExperimentalMode", True, block=True)

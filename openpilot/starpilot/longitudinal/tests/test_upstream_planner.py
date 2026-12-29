@@ -7,9 +7,12 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
+from opendbc.car.honda.interface import CarInterface
+from opendbc.car.honda.values import CAR
 from openpilot.cereal import log, messaging
 from openpilot.common.params import Params
 from openpilot.selfdrive.controls import plannerd as starpilot_plannerd
+from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import messages
 from openpilot.starpilot.longitudinal.upstream import mpc, planner, plannerd
 from openpilot.starpilot.speed_limits.tests import test_runtime_replay as replay
 
@@ -84,6 +87,19 @@ class TestUpstreamPlanner(unittest.TestCase):
     self.assertFalse(any('starpilot' in value.lower() or value.startswith('slc') for value in subscribed))
     root = Path(__file__).parents[1] / 'upstream'
     self.assertEqual(Path(plannerd.__file__).resolve(), (root / 'plannerd.py').resolve())
+
+
+@pytest.mark.parametrize('e2e', (True, False))
+def test_model_braking_follows_planner_e2e_not_the_published_mode(e2e):
+  stock = planner.LongitudinalPlanner(CarInterface.get_non_essential_params(CAR.HONDA_CIVIC), init_v=20.)
+  stock.e2e = e2e
+  for _ in range(8):
+    sm, _ = messages(e2e=not e2e)
+    sm['modelV2'].action.desiredAcceleration = -2.
+    sm['modelV2'].action.shouldStop = False
+    sm['carControl'].longActive = True
+    stock.update(sm)
+  assert (stock.output_a_target < -1.) == e2e
 
 
 @pytest.mark.parametrize('choice', ['wheel', 'screen', 'stock_cruise'])

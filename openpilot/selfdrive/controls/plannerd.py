@@ -18,6 +18,7 @@ from openpilot.starpilot.longitudinal.drive_mode import capable as drive_mode_ca
 from openpilot.starpilot.longitudinal.lane_change_gap import LaneGapPreferences
 from openpilot.starpilot.longitudinal.lead_approach import LeadApproachKey
 from openpilot.starpilot.longitudinal.lead_takeoff_preferences import TakeoffPreferences
+from openpilot.starpilot.conditional_mode.runtime_settings import e2e_selected
 from openpilot.starpilot.longitudinal.encouragement import NudgePreferences
 from openpilot.starpilot.longitudinal.enhanced_stop_runtime import EnhancedStopRuntime
 from openpilot.starpilot.longitudinal.stop_resume import collect_resume
@@ -243,7 +244,8 @@ def starpilot_main():
                                              navigation_slowdown_percent=navigation_slowdown_percent,
                                              coast_to_set_speed=bool(params.get_bool("HondaCoastToSetSpeed")),
                                              lead_coast=bool(params.get_bool("HondaLeadCoast")))
-  downhill_request_ns = -1_000_000_000
+  settings_request_ns = -1_000_000_000
+  longitudinal_planner.e2e = e2e_selected(params, CP)
   if downhill_available and 'REPLAY' in os.environ:
     longitudinal_planner.downhill_surplus_mps = read_surplus(params)
   nudge_preferences = NudgePreferences(params)
@@ -324,9 +326,11 @@ def starpilot_main():
         # batch ownership deadlines begin.
         settings_now_ns = time.monotonic_ns()
         slc_lifecycle.refresh(settings_now_ns, pending_actions=pending_slc_actions, pending_cruise=pending_slc_cruise)
-        if downhill_available and not 0 <= settings_now_ns - downhill_request_ns < 1_000_000_000:
-          downhill_request_ns = settings_now_ns
-          longitudinal_planner.downhill_surplus_mps = read_surplus(params)
+        if not 0 <= settings_now_ns - settings_request_ns < 1_000_000_000:
+          settings_request_ns = settings_now_ns
+          longitudinal_planner.e2e = e2e_selected(params, CP)
+          if downhill_available:
+            longitudinal_planner.downhill_surplus_mps = read_surplus(params)
       sm.update()
       if sm.updated['modelV2']:
         # Only explicit replay uses the recorded model timeline. In a live host,

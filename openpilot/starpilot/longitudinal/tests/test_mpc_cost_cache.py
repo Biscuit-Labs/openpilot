@@ -141,6 +141,7 @@ class TestMpcCostCache(unittest.TestCase):
         reference.mpc.reset()
         actual.mpc.reset()
       for planner in (reference, actual):
+        planner.e2e = e2e
         sm, _ = messages(lead=lead, e2e=e2e, off=off)
         sm['selfdriveState'].personality = personality
         sm['carControl'].longActive = not off

@@ -101,6 +101,7 @@ class NativePlannerCeilingTests(unittest.TestCase):
                     "force": case == "force" and active, "unset": case == "unset" and active,
                     "off": case == "off" and active, "disabled": case == "disabled" and active,
                     "zero_cruise": case == "zero_cruise" and active}
+      default.e2e = opt_in.e2e = conditions["e2e"]
       left, left_envelopes = messages(**conditions)
       right, right_envelopes = messages(**conditions)
       before = message_bytes((*left_envelopes, *right_envelopes))
@@ -158,6 +159,7 @@ class NativePlannerCeilingTests(unittest.TestCase):
       with self.subTest(end_to_end=end_to_end):
         def final_target(force, end_to_end=end_to_end):
           planner = LongitudinalPlanner(self.cp, init_v=V_EGO)
+          planner.e2e = end_to_end
           sm, _ = messages(e2e=end_to_end, force=force)
           sm["carState"].vCruise = 50.
           sm["modelV2"].action.desiredAcceleration = .5

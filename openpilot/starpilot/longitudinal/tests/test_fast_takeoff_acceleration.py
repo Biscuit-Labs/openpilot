@@ -56,7 +56,7 @@ def test_real_ioniq_planner_accelerates_faster_after_release_but_keeps_model_sto
     sm['carState'].vEgo = 0.
     sm['carState'].standstill = True
     sm['carState'].vCruise = 72.
-    sm['selfdriveState'].experimentalMode = tick < 8
+    normal.e2e = faster.e2e = tick < 8
     sm['modelV2'].action.shouldStop = tick < 8
     sm['modelV2'].action.desiredAcceleration = -.04 if tick < 8 else 2.1
     for planner, enabled in ((normal, False), (faster, True)):

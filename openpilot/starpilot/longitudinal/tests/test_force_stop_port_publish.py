@@ -250,7 +250,8 @@ class FakePort:
     return plan(), 10.0
 
 
-def _run_main(monkeypatch, *, force_stop):
+def _run_main(monkeypatch, *, force_stop, e2e=True, planner=None):
+  planner = planner or bare_planner(plan())
   class EndLoop(Exception):
     pass
   drive_now = time.monotonic_ns() - 60_000_000
@@ -287,6 +288,7 @@ def _run_main(monkeypatch, *, force_stop):
   fake_params = NS(get=lambda key, **kwargs: b'CP')
   cp = NS(brand='honda', openpilotLongitudinalControl=True, passive=True)
   monkeypatch.setattr(upstream_plannerd, 'config_realtime_process', lambda *args, **kwargs: None)
+  monkeypatch.setattr(upstream_plannerd, 'e2e_selected', lambda *args: e2e)
   monkeypatch.setattr(upstream_plannerd, 'Params', lambda *args, **kwargs: fake_params)
   monkeypatch.setattr(upstream_plannerd.messaging, 'log_from_bytes', lambda *args, **kwargs: cp)
   monkeypatch.setattr(upstream_plannerd, 'LaneDepartureWarning',
@@ -294,7 +296,7 @@ def _run_main(monkeypatch, *, force_stop):
   monkeypatch.setattr(upstream_plannerd.messaging, 'PubMaster', PM)
   monkeypatch.setattr(upstream_plannerd.messaging, 'SubMaster', lambda services, **kwargs: SM())
   monkeypatch.setattr(upstream_plannerd.force_stop_port, 'create', lambda *args, **kwargs: force_stop)
-  monkeypatch.setattr(upstream_plannerd, 'LongitudinalPlanner', lambda cp_value, **kwargs: bare_planner(plan()))
+  monkeypatch.setattr(upstream_plannerd, 'LongitudinalPlanner', lambda cp_value, **kwargs: planner)
   monkeypatch.delenv('REPLAY', raising=False)
   with pytest.raises(EndLoop):
     upstream_plannerd.main()
@@ -321,3 +323,11 @@ def test_plannerd_registers_and_publishes_the_companion_while_the_port_is_on(mon
   assert hold.driveStartMonoTime == drive_now
   assert hold.modelMonoTime == model_now
   assert hold.sourcePlanMonoTime == companion.logMonoTime == plan_msg.logMonoTime
+
+
+@pytest.mark.parametrize('e2e', (True, False))
+def test_plannerd_hands_the_saved_mode_to_the_planner(monkeypatch, e2e):
+  planner = bare_planner(plan())
+  planner.e2e = not e2e
+  _run_main(monkeypatch, force_stop=None, e2e=e2e, planner=planner)
+  assert planner.e2e is e2e

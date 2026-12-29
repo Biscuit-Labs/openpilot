@@ -16,7 +16,7 @@ from openpilot.starpilot.conditional_mode.policy import ModeChoice
 from openpilot.starpilot.conditional_mode.preferences import CEMOptions, SavedPreferences, encode_preferences
 from openpilot.starpilot.conditional_mode.runtime_settings import (
   DOCUMENT_KEY, REFRESH_NS, SAFE_MODE_KEY, ConditionalSettingsOwner,
-  DocumentState, SafeModeState, experimental_requested, read_mode_sources,
+  DocumentState, SafeModeState, e2e_selected, experimental_requested, read_mode_sources,
 )
 
 
@@ -32,6 +32,18 @@ class ConditionalRuntimeSettingsTest(unittest.TestCase):
 
   def saved(self, mode: ModeChoice = ModeChoice.CEM) -> SavedPreferences:
     return SavedPreferences(mode=mode, cem=replace(CEMOptions(), speed_mps=10.0))
+
+  def test_end_to_end_is_off_only_for_safe_mode_or_an_unsupported_car(self):
+    cp = SimpleNamespace(openpilotLongitudinalControl=True, passive=False)
+    self.assertTrue(e2e_selected(self.params, cp))
+    self.params.put_bool("ExperimentalMode", False, block=True)
+    self.params.put_bool("SafeMode", False, block=True)
+    self.assertTrue(e2e_selected(self.params, cp))
+    self.assertFalse(e2e_selected(self.params, SimpleNamespace(openpilotLongitudinalControl=False, passive=False)))
+    self.params.put_bool("SafeMode", True, block=True)
+    self.assertFalse(e2e_selected(self.params, cp))
+    self.path(SAFE_MODE_KEY).write_bytes(b"x")
+    self.assertFalse(e2e_selected(self.params, cp))
 
   def test_mode_reader_excludes_inflight_pair_and_rejects_invalid_baseline(self):
     self.params.put_bool("ExperimentalMode", True, block=True)

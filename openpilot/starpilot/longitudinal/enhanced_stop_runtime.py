@@ -261,7 +261,7 @@ class EnhancedStopRuntime:
                         vision_source_ns=int(vision_sign) if vision_fresh else 0,
                         acceleration_ns=int(sm.logMonoTime['carState']), sample_ns=now_ns,
                         secondary_lead=bool(sm['radarState'].leadTwo.present),
-                        follow_model_stop=bool(state.experimentalMode and self.offset == 0),
+                        follow_model_stop=self.offset == 0,
                         moving_preview=bool(perception_available and not model.action.shouldStop and
                                             len(model.velocity.x) == len(model.position.x) and
                                             math.isfinite(model.velocity.x[-1])))
@@ -279,7 +279,7 @@ class EnhancedStopRuntime:
             not model_accel < 0.):
           slow_point = None
         frame = replace(frame, model_sign_waypoint=True, slow_point_m=slow_point,
-                        model_acceleration_mps2=model_accel if state.experimentalMode else 0.)
+                        model_acceleration_mps2=model_accel)
       offset_ft = self.offset
       model_stop = frame.light or (self.policy.forcing and self.policy.from_light)
       if (offset_ft == 0 and cp.carFingerprint == GM.CHEVROLET_BOLT_ACC_2022_2023 and is_bolt_euv_longitudinal(cp) and

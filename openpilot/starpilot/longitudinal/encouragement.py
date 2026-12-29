@@ -146,7 +146,7 @@ class Encouragement:
         target_speed = recovery_speed
       eligible = (not blocked and fresh and cp.openpilotLongitudinalControl and
                   not cp.passive and not cp.dashcamOnly and not cp.notCar and
-                  sm['selfdriveState'].experimentalMode and sm['selfdriveState'].enabled and
+                  sm['selfdriveState'].enabled and
                   sm['carControl'].longActive and car.canValid and not car.canTimeout and
                   not car.gasPressed and not car.brakePressed and not car.standstill and
                   not sm['controlsState'].forceDecel and not model.action.shouldStop and

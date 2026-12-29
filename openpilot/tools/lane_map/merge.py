@@ -29,6 +29,7 @@ from openpilot.starpilot.lane_map.geometry import (DECIMALS, FUSE_SPACING, MAX_S
 
 REF_COVER_M = 12.0
 HEADING_TOL = math.radians(30)
+HEADING_R = 50.0        # m per unit heading vector in the 4D matching tree
 LOOP_M = 200.0
 MIN_REF_M = 40.0
 ASSIGN_M = 20.0
@@ -58,8 +59,13 @@ def load(path: str) -> Drive:
   apath = os.path.join(path, 'alignment.npz')
   if os.path.exists(apath):
     a = np.load(apath)
-    xy += np.c_[np.interp(o.s, a['knots'], a['dxy'][:, 0]), np.interp(o.s, a['knots'], a['dxy'][:, 1])]
-  ok = (np.interp(o.t, tr.t, tr.v) > 3.0) & np.all(np.isfinite(xy), axis=1) & np.isfinite(o.s) & np.isfinite(o.psi)
+    knots = a['knots']
+    if len(knots) > 0 and abs(float(knots[-1]) - float(tr.s[-1])) <= 100.0:
+      xy += np.c_[np.interp(o.s, knots, a['dxy'][:, 0]), np.interp(o.s, knots, a['dxy'][:, 1])]
+  in_bounds = (o.t >= tr.t[0]) & (o.t <= tr.t[-1])
+  in_gap = np.interp(o.t, tr.t, tr.gap.astype(float)) > 0.0
+  xy[~in_bounds | in_gap] = np.nan
+  ok = (np.interp(o.t, tr.t, tr.v) > 3.0) & in_bounds & ~in_gap & np.all(np.isfinite(xy), axis=1) & np.isfinite(o.s) & np.isfinite(o.psi)
   prof = road_profiles(d, tr)
   slope = np.interp(o.s, prof['s'], prof['slope'])
   return Drive(os.path.basename(os.path.normpath(path)), int(tr.epsg), xy, o.psi, o.s, ok, d, slope)
@@ -69,14 +75,30 @@ def wrap(a):
   return (a + np.pi) % (2 * np.pi) - np.pi
 
 
+def make_heading_tree(pts: np.ndarray, psi: np.ndarray) -> cKDTree:
+  """4D heading-aware tree (x, y, HEADING_R*cos(psi), HEADING_R*sin(psi)) so opposite carriageways and cross-streets
+  cannot fill all nearest-neighbour slots."""
+  return cKDTree(np.c_[pts, HEADING_R * np.cos(psi), HEADING_R * np.sin(psi)])
+
+
 def _near(tree: cKDTree, node_psi, pts, psi, radius, extra=None):
-  """For each point, the nearest node within radius whose heading is within HEADING_TOL (and passes extra(i, node)),
-  or -1."""
+  """For each point, the nearest node within radius whose heading is within HEADING_TOL (and passes extra(node)),
+  or -1. Supports both 4D heading trees (from make_heading_tree) and plain 2D trees."""
+  is_4d = tree.m == 4
+  if is_4d:
+    q = np.c_[pts, HEADING_R * np.cos(psi), HEADING_R * np.sin(psi)]
+    reach = 1.0 + math.hypot(radius, HEADING_R * math.sqrt(2.0 * (1.0 - math.cos(HEADING_TOL))))
+  else:
+    q = pts
+    reach = radius
   k = min(NEIGHBOURS, tree.n)
-  dist, idx = tree.query(pts, k=k, distance_upper_bound=radius)
+  dist, idx = tree.query(q, k=k, distance_upper_bound=reach)
   dist, idx = dist.reshape(len(pts), k), idx.reshape(len(pts), k)
   found = np.isfinite(dist)
   safe = np.where(found, idx, 0)
+  if is_4d:
+    d_xy = np.hypot(tree.data[safe, 0] - pts[:, None, 0], tree.data[safe, 1] - pts[:, None, 1])
+    found &= d_xy <= radius
   found &= np.abs(wrap(node_psi[safe] - psi[:, None])) < HEADING_TOL
   if extra is not None:
     found &= extra(safe)
@@ -95,13 +117,27 @@ def references(drives: list[Drive]) -> list[StationPath]:
     P, H, S = drv.xy[fr], drv.psi[fr], drv.s[fr]
     covered = np.zeros(len(fr), bool)
     if len(nodes):
-      covered = _near(cKDTree(nodes), node_psi, P, H, REF_COVER_M) >= 0
-    # the same drive over the same road again (a loop): only its own stations at least LOOP_M behind count
-    own = cKDTree(P)
+      covered = _near(make_heading_tree(nodes, node_psi), node_psi, P, H, REF_COVER_M) >= 0
+    # the same drive over the same road again (a loop): mark stations covered only if an earlier *uncovered* point
+    # that will actually be kept (in a run >= MIN_REF_M) is within REF_COVER_M
+    own = make_heading_tree(P, H)
     later = np.arange(len(fr))
-    covered |= _near(own, H, P, H, REF_COVER_M, extra=lambda j: (S[j] < S[later, None] - LOOP_M) & ~covered[j]) >= 0
-    # runs of uncovered stations, broken at data gaps
     jump = np.r_[False, np.hypot(*np.diff(P, axis=0).T) > MAX_STEP]
+    loop_hit = _near(own, H, P, H, REF_COVER_M, extra=lambda j: (S[j] < S[later, None] - LOOP_M) & ~covered[j])
+    # first pass: only accept loop hits whose anchor point sits in a kept run
+    keep_mask = np.zeros(len(fr), bool)
+    tentative = covered | (loop_hit >= 0)
+    start = None
+    for i in range(len(fr) + 1):
+      end = i == len(fr) or tentative[i] or (start is not None and jump[i])
+      if end and start is not None:
+        if S[i - 1] - S[start] >= MIN_REF_M:
+          keep_mask[start:i] = True
+        start = None
+      if i < len(fr) and not tentative[i] and start is None:
+        start = i
+    # recompute covered so short (< MIN_REF_M) discarded lap-1 stubs don't suppress lap-2
+    covered |= (loop_hit >= 0) & keep_mask[np.maximum(loop_hit, 0)]
     start = None
     for i in range(len(fr) + 1):
       end = i == len(fr) or covered[i] or (start is not None and jump[i])
@@ -135,7 +171,7 @@ def fuse(drives: list[Drive]) -> list[Fused]:
   node_s = np.concatenate([r.s for r in refs])
   node_xy = np.concatenate([np.c_[r.x, r.y] for r in refs])
   node_psi = np.concatenate([r.psi for r in refs])
-  tree = cKDTree(node_xy)
+  tree = make_heading_tree(node_xy, node_psi)
 
   def assign(px, py, psi):
     """(reference, station, lateral, index into the points) of points facing psi near a reference."""
@@ -165,7 +201,24 @@ def fuse(drives: list[Drive]) -> list[Fused]:
       ds = np.clip(np.gradient(drv.s), 0.0, 2.0)
       w = w * ds[:, None, None]
       smp = samples(drv.xy, drv.psi, drv.s, frames, d['mv_x'], off, w)
-      for k, st, lat, sel in assign(smp['px'], smp['py'], smp['psi_from']):
+      # Adjust heading for lookahead points on curves using local line tangent dy/dx
+      psi_smp = smp['psi_from']
+      mv_x_arr = np.asarray(d['mv_x'], dtype=np.float64)
+      if len(smp['x']) and len(mv_x_arr) > 1:
+        y_off = np.asarray(off[frames], dtype=np.float64)
+        dy_dx = np.gradient(y_off, mv_x_arr, axis=2)  # (n_f, m, nx)
+        good_s = np.isfinite(y_off) & np.isfinite(dy_dx) & (w[frames] > 0)
+        # samples() iterates in (frame, line, x) order masked by finiteness & W > 0
+        # match safely via per-sample tangent angle only when array sizes align
+        fi = np.searchsorted(drv.s[frames], smp['s_from'])
+        fi = np.clip(fi, 0, len(frames) - 1)
+        xi = np.clip(np.searchsorted(mv_x_arr, smp['x']), 0, len(mv_x_arr) - 1)
+        slope = dy_dx[fi, smp['j'], xi]
+        ok_sl = np.isfinite(slope)
+        if ok_sl.any():
+          psi_smp = psi_smp.copy()
+          psi_smp[ok_sl] -= np.arctan(np.clip(slope[ok_sl], -1.0, 1.0))
+      for k, st, lat, sel in assign(smp['px'], smp['py'], psi_smp):
         per_ref.setdefault(k, []).append((st, lat, smp['w'][sel], smp['j'][sel], np.full(len(sel), g)))
       if kind == 'line' and drv.slope is not None:
         f = frames[np.isfinite(drv.slope[frames])]

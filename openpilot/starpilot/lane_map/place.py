@@ -41,6 +41,7 @@ Q_P = 0.08                      # m / sqrt(s), sideslip and wheel speed noise, a
 Q_PSI = 0.004                   # rad / sqrt(s). At odometry's 0.0015 the filter claimed half the error it had: the map's
                                 # and the lines' own errors last tens of metres and are not new with every reading
 YAW_BIAS_SIGMA = math.radians(0.06)   # rad/s, 15 drives: 0.01-0.07 deg/s
+YAW_BIAS_TAU = 1800.0                 # s, slow random-walk relaxation so P[YB, YB] never freezes at 0
 SCALE_SIGMA = 0.0015            # what geometry.ground_speed leaves, between cars and tire pressures ...
 SCALE_TAU = 600.0               # s ... and over which it is a different one
 # lines
@@ -116,9 +117,14 @@ class Place:
   def predict(self, t: float, dt: float, v: float, yaw_rate: float):
     if self.x is None or dt <= 0.0:
       return
+    if not (math.isfinite(v) and math.isfinite(yaw_rate) and math.isfinite(dt) and np.isfinite(self.x).all() and np.isfinite(self.P).all()):
+      ref = self.ref
+      self.reset()
+      self.ref = ref
+      return
     x = self.x
     v = float(ground_speed(v)) * (1.0 + x[SC])
-    turn = (yaw_rate + x[YB]) * dt
+    turn = 0.0 if abs(v) < 0.05 else (yaw_rate + x[YB]) * dt
     mid = x[PSI] + 0.5 * turn
     c, s = math.cos(mid), math.sin(mid)
     step, side = v * dt, (LEVER - SLIP * v * v) * turn
@@ -126,35 +132,49 @@ class Place:
     x[N] += step * s + side * c
     x[PSI] += turn
     keep = math.exp(-dt / BIAS_TAU)
+    keep_yb = math.exp(-dt / YAW_BIAS_TAU)
     x[BE:BN + 1] *= keep
+    x[YB] *= keep_yb
     F = np.eye(STATES)
     F[E, PSI], F[N, PSI] = -step * s - side * c, step * c - side * s
     F[E, SC], F[N, SC] = step * c, step * s
-    F[PSI, YB] = dt
+    F[PSI, YB] = 0.0 if abs(v) < 0.05 else dt
     F[BE, BE] = F[BN, BN] = keep
+    F[YB, YB] = keep_yb
     F[SC, SC] = math.exp(-dt / SCALE_TAU)
     x[SC] *= F[SC, SC]
     self.P = F @ self.P @ F.T
-    q = Q_P ** 2 * dt * min(v / 10.0, 1.0)
+    q = Q_P ** 2 * dt * min(abs(v) / 10.0, 1.0)
     self.P[E, E] += q
     self.P[N, N] += q
-    self.P[PSI, PSI] += Q_PSI ** 2 * dt * min(v, 1.0)    # parked, the car does not turn
+    self.P[PSI, PSI] += Q_PSI ** 2 * dt * min(abs(v), 1.0)    # parked, the car does not turn
     b = (1.0 - keep * keep) * BIAS_SIGMA ** 2
     self.P[BE, BE] += b
     self.P[BN, BN] += b
+    self.P[YB, YB] += (1.0 - keep_yb * keep_yb) * YAW_BIAS_SIGMA ** 2
     self.P[SC, SC] += (1.0 - F[SC, SC] ** 2) * SCALE_SIGMA ** 2
     self.driven += step
     self.track.append((t, x[E], x[N], x[PSI]))
     while t - self.track[0][0] > 3.0:
       self.track.popleft()
 
-  def _update(self, H: np.ndarray, r: np.ndarray, R: np.ndarray, gate: float | None) -> bool:
+  def _update(self, H: np.ndarray, r: np.ndarray, R: np.ndarray, gate: float | None, state_mask: slice | None = None) -> bool:
+    if not (np.isfinite(r).all() and np.isfinite(H).all()):
+      return False
     PH = self.P @ H.T
     S = H @ PH + R
-    if gate is not None and float(r @ np.linalg.solve(S, r)) > gate * gate * len(r):
+    try:
+      maha = float(r @ np.linalg.solve(S, r))
+    except np.linalg.LinAlgError:
+      return False
+    if gate is not None and not (maha <= gate * gate * len(r)):
       return False
     K = np.linalg.solve(S, PH.T).T
     d = K @ r
+    if not np.isfinite(d).all():
+      return False
+    if state_mask is not None:
+      d = np.where(np.arange(STATES) < (state_mask.stop or STATES), d, 0.0)
     self.x = self.x + d
     A = np.eye(STATES) - K @ H
     self.P = A @ self.P @ A.T + K @ R @ K.T
@@ -170,6 +190,8 @@ class Place:
     """A GPS fix: position z (m, ENU), bearing (rad, ENU), logged at fix_t."""
     if fix_t == self.fix_t:
       return
+    if not (np.isfinite(z).all() and math.isfinite(bearing) and math.isfinite(speed) and math.isfinite(v) and math.isfinite(fix_t)):
+      return
     self.fix_t = fix_t
     if self.x is None:
       if speed < MIN_BEARING_SPEED:
@@ -184,7 +206,7 @@ class Place:
     if fix_t - GPS_POS_LAG < self.track[0][0]:
       return
     r = z - self._then(fix_t - GPS_POS_LAG)[:2]
-    if np.hypot(*r) > LOST:
+    if not (math.hypot(*r) <= LOST):
       self.lost += 1
       if self.lost >= LOST_FIXES:
         ref = self.ref
@@ -198,28 +220,30 @@ class Place:
     H[0, E] = H[1, N] = H[0, BE] = H[1, BN] = 1.0
     self._update(H, r - self.x[BE:BN + 1], np.eye(2) * FIX_SIGMA ** 2, 4.0)
     turned = [h for a, _, _, h in self.track if a >= fix_t - BEARING_LAG - 1.0]
-    if speed > MIN_BEARING_SPEED and max(turned) - min(turned) < BEARING_TURN:
+    if speed > MIN_BEARING_SPEED and turned and max(turned) - min(turned) < BEARING_TURN:
       H = np.zeros((1, STATES))
       H[0, PSI] = 1.0
       self._update(H, np.array([wrap(bearing - self._then(fix_t - BEARING_LAG)[2])]), np.array([[BEARING_SIGMA ** 2]]), GATE)
 
-  def turn(self, curvature: float, heading_error: float):
+  def turn(self, curvature: float, heading_error: float) -> bool:
     """The car is in a mapped turn, facing heading_error left of its path where that has this curvature (1/m, left-positive).
 
     How far it has turned is how far along the path it is: 1 m is 6 degrees at R = 10. It moves the place, but does not
     make it any surer, for the same car says the same wrong thing at every reading. On 20 drives, in the second half of
     turns, the place was 1.3 m off at p90 with this and 1.9 without; taken as evidence, more places were wrong yet sure."""
-    if (self.x is None or self.driven - self.turn_at < TURN_EVERY or abs(curvature) < TURN_CURV or
+    if (self.x is None or not self.track or self.driven - self.turn_at < TURN_EVERY or abs(curvature) < TURN_CURV or
         (self.x[PSI] - self.track[0][3]) * math.copysign(1.0, curvature) < TURN_BEGUN):
-      return
+      return False
     self.turn_at = self.driven
     h = self.x[PSI] - heading_error
     H = np.zeros((1, STATES))
     H[0, PSI] = 1.0
     H[0, E], H[0, N] = -curvature * math.cos(h), -curvature * math.sin(h)
     before = self.P
-    self._update(H, np.array([-heading_error]), np.array([[TURN_HEADING ** 2]]), 3.0)
+    # Restrict update to [E, N, PSI] so repeated turn updates with frozen P do not compound into bias states
+    ok = self._update(H, np.array([-heading_error]), np.array([[TURN_HEADING ** 2]]), 3.0, state_mask=slice(0, 3))
     self.P = before
+    return ok
 
   def road(self, road, project, offset: float, heading_error: float | None):
     """The lines put the device `offset` right of the matched road's axis, turned heading_error left of it.
@@ -257,3 +281,6 @@ class Place:
     if self.rejects >= REJECTS:    # sure of the wrong place: be unsure instead, and let the lines and GPS place it again
       self.rejects = 0
       self.P[:3, :3] += np.diag([BIAS_SIGMA ** 2, BIAS_SIGMA ** 2, math.radians(3) ** 2])
+      self.P[BE, BE] += 0.25 * BIAS_SIGMA ** 2
+      self.P[BN, BN] += 0.25 * BIAS_SIGMA ** 2
+      self.P[YB, YB] += 0.25 * YAW_BIAS_SIGMA ** 2

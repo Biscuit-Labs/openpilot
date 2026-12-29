@@ -77,19 +77,24 @@ class LineGuard:
     lack = HALF_WIDTH + CLEAR - float(np.nanmin(gap))
     rights = [lines[2]] if probs[2] > LINE_PROB and stds[2] < LINE_STD else []
     rights += [edges[1]] if edge_stds[1] < EDGE_STD else []
+    if not rights:
+      # Without a confirmed right boundary, do not push right if the plan is actively steering left (obstacle yield)
+      far_y = float(np.nanmean(y[-3:])) if np.isfinite(y).any() else 0.0
+      if far_y < -0.5:
+        return None
     for r in rights:
       lack = min(lack, float(np.nanmin(np.append(np.interp(at, x, r) - y, r[0]))) - HALF_WIDTH - RIGHT_CLEAR)
     return min(max(lack, 0.0), MAX_SHIFT) if math.isfinite(lack) else None
 
   def update(self, model_curvature: float, *, v: float, turned: float, steering: bool, driver: bool, plan, lines, probs, stds, edges,
-             edge_stds, x) -> float:
+             edge_stds, x, rhd: bool = False, turn_assist_active: bool = False) -> float:
     """The correction to add to model_curvature (1/m, right-positive). turned: rad the car turned left since the last frame."""
-    if not (steering and math.isfinite(model_curvature) and math.isfinite(v) and math.isfinite(turned)):
+    if not (steering and not rhd and math.isfinite(model_curvature) and math.isfinite(v) and math.isfinite(turned)):
       self.reset()
       return 0.0
     self._turning(v, turned)
     lack = None
-    if self.since_turn < AFTER and MIN_SPEED <= v < MAX_SPEED and not driver:
+    if not turn_assist_active and self.since_turn < AFTER and MIN_SPEED <= v < MAX_SPEED and not driver:
       lack = self._lack(plan, lines, probs, stds, edges, edge_stds, x)
     self.seen = self.seen + 1 if lack is not None else 0
     self.lack = lack if lack is not None and self.seen >= HOLD else 0.0
@@ -101,15 +106,29 @@ class LineGuard:
     return self.curvature
 
   def on_top_of(self, inner: Callable[[float], float], model_output: dict[str, np.ndarray], sm, *, lane_changing: bool, v: float,
-                previous: float) -> Callable[[float], float]:
+                previous: float, turn_assist_active: bool = False) -> Callable[[float], float]:
     """`inner`'s correction to the model's curvature with this one's added. previous: the curvature last asked for."""
     plan = model_output['plan'][0, :, Plan.POSITION]
+    car = sm['carState']
+    all_checks = getattr(sm, 'all_checks', None)
+    checks_ok = all_checks(['carState', 'carControl']) if callable(all_checks) else True
+    can_ok = bool(getattr(car, 'canValid', True))
+    gear = getattr(car, 'gearShifter', None)
+    gear_ok = gear is None or str(gear) in ('drive', 'low', 'sport')
+    yaw = float(getattr(car, 'yawRate', 0.0) or 0.0)
+    turned = yaw * DT if math.isfinite(yaw) and yaw != 0.0 else -previous * v * DT
+    dm = sm['driverMonitoringState'] if (hasattr(sm, '__contains__') and 'driverMonitoringState' in sm) else None
+    is_rhd = bool(getattr(dm, 'isRHD', False)) if dm is not None else False
+    near = (X_IDXS >= NEAR[0]) & (X_IDXS <= NEAR[1])
+    stds_arr = np.nanmean(model_output['lane_lines_stds'][0, :, near, 0], axis=1)
+    edge_stds_arr = np.nanmean(model_output['road_edges_stds'][0, :, near, 0], axis=1)
 
     def correct(curvature: float) -> float:
       base = inner(curvature)
-      return base + self.update(curvature + base, v=v, turned=-previous * v * DT, steering=bool(sm['carControl'].latActive) and not lane_changing,
-                                driver=bool(sm['carState'].steeringPressed), plan=(plan[:, 0], plan[:, 1]),
+      return base + self.update(curvature + base, v=v, turned=turned,
+                                steering=bool(sm['carControl'].latActive) and not lane_changing and checks_ok and can_ok and gear_ok,
+                                driver=bool(car.steeringPressed), plan=(plan[:, 0], plan[:, 1]),
                                 lines=model_output['lane_lines'][0, :, :, 0], probs=model_output['lane_lines_prob'][0, 1::2],
-                                stds=model_output['lane_lines_stds'][0, :, 0, 0], edges=model_output['road_edges'][0, :, :, 0],
-                                edge_stds=model_output['road_edges_stds'][0, :, 0, 0], x=X_IDXS)
+                                stds=stds_arr, edges=model_output['road_edges'][0, :, :, 0],
+                                edge_stds=edge_stds_arr, x=X_IDXS, rhd=is_rhd, turn_assist_active=turn_assist_active)
     return correct

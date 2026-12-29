@@ -43,7 +43,7 @@ SPREAD = (0.5, 1.2)            # m, the passes among each other
 SUPPORT = {0: 0.0, 1: 0.7, 2: 0.9}   # by passes a person steered (more: 1): the car's own ones would teach it its understeer
 OFFSET = (1.2, 2.0)            # m from the path: past that it is another way through
 HEADING = (math.radians(15), math.radians(28))
-INTENT = (0.15, 0.35)          # the model's planned curvature over the path's
+INTENT = (0.16, 0.36)          # the model's planned curvature over the path's
 INTENT_DIST = (6.0, 12.0)      # m ahead at which they are compared, 1.5 s within these
 MIN_TURN = 0.01                # 1/m, a path gentler than this over that distance has no turn to compare yet
 START = (3.0, 10.0)            # m before the turn: full from the first, none at the second
@@ -96,8 +96,12 @@ def chord_curvature(x: np.ndarray, y: np.ndarray, dist: float) -> float | None:
   far = np.flatnonzero(r >= dist)
   if not len(far):
     return None
-  k = far[0]
-  return float(2.0 * y[k] / r[k] ** 2)
+  k = int(far[0])
+  if k > 0 and r[k] > r[k - 1]:
+    frac = (dist - r[k - 1]) / (r[k] - r[k - 1])
+    yk = y[k - 1] + frac * (y[k] - y[k - 1])
+    return float(2.0 * yk / (dist * dist))
+  return float(2.0 * y[k] / max(r[k] ** 2, 1e-9))
 
 
 def path_ahead(curvature: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -118,7 +122,7 @@ class TurnAssist:
 
   def reset(self):
     self.curvature = 0.0
-    self.asked.clear()
+    self.state = TurnAssistState()
 
   def sent(self, t: float, curvature: float):
     """What the car was asked for at t, all corrections in."""
@@ -128,28 +132,40 @@ class TurnAssist:
       self.asked.popleft()
 
   def on_top_of(self, inner: Callable[[float], float], model_output: dict[str, np.ndarray], sm, *, lane_changing: bool, v: float,
-                delay: float, now: float, strength: float) -> Callable[[float], float]:
+                delay: float, now: float, strength: float, actuation_delay: float | None = None) -> Callable[[float], float]:
     """The correction `inner` (Blendful's) makes to the model's curvature, with the turn's added."""
     lane_map, car = sm[SERVICE], sm['carState']
     fresh = sm.seen[SERVICE] and sm.valid[SERVICE] and lane_map.version == VERSION
     found = [u for u in (read(t) for t in lane_map.turns) if u is not None] if fresh else []
     plan = model_output['plan'][0, :, Plan.POSITION]
+    all_checks = getattr(sm, 'all_checks', None)
+    checks_ok = all_checks(['carState', 'carControl']) if callable(all_checks) else True
+    can_ok = bool(getattr(car, 'canValid', True))
+    gear = getattr(car, 'gearShifter', None)
+    gear_ok = gear is None or str(gear) in ('drive', 'low', 'sport')
+    edge_x_arr = np.asarray(X_IDXS, dtype=np.float64) + LEVER
+    near = (edge_x_arr >= 0.0) & (edge_x_arr <= SEEN_X[1])
+    edge_stds_arr = np.nanmean(model_output['road_edges_stds'][0, :, near, 0], axis=1)
 
     def correct(curvature: float) -> float:
       base = inner(curvature)
-      return base + self.update(curvature + base, found, now=now, state_t=lane_map.modelMonoTime * 1e-9 if fresh else -math.inf, delay=delay,
+      return base + self.update(curvature + base, found, now=now, state_t=lane_map.modelMonoTime * 1e-9 if fresh else -math.inf,
+                                delay=delay, actuation_delay=actuation_delay,
                                 v=v, plan=(plan[:, 0], plan[:, 1]), edges=model_output['road_edges'][0, :, :, 0],
-                                edge_stds=model_output['road_edges_stds'][0, :, 0, 0], edge_x=X_IDXS, strength=strength,
-                                steering=bool(sm['carControl'].latActive) and not lane_changing,
-                                driver=-float(car.steeringTorque) if car.steeringPressed else 0.0)
+                                edge_stds=edge_stds_arr, edge_x=X_IDXS, strength=strength,
+                                steering=bool(sm['carControl'].latActive) and not lane_changing and checks_ok and can_ok and gear_ok,
+                                driver=-float(car.steeringTorque) if car.steeringPressed else 0.0,
+                                steering_pressed=bool(car.steeringPressed))
     return correct
 
   def update(self, model_curvature: float, turns: list[TurnState], *, now: float, state_t: float, delay: float, v: float,
              plan: tuple[np.ndarray, np.ndarray], edges: np.ndarray, edge_stds: np.ndarray, edge_x: np.ndarray,
-             steering: bool, driver: float, strength: float) -> float:
+             steering: bool, driver: float, strength: float, actuation_delay: float | None = None,
+             steering_pressed: bool = False) -> float:
     """The correction to add to model_curvature (1/m, right-positive).
 
     turns, state_t: the live state and the time (s) of the frame it is about. delay: s from asking to turning.
+    actuation_delay: s of pure actuation lag before a sent post-smoothing curvature takes effect (defaults to delay).
     plan: the model's (x, y). edges: (2, n) its road edges at edge_x. driver: the hand's torque, right-positive, 0 while
     there is none."""
     if not steering:
@@ -160,7 +176,8 @@ class TurnAssist:
     target = 0.0
     if not math.isfinite(driver):
       driver = 0.0
-    if not (math.isfinite(model_curvature) and math.isfinite(v) and math.isfinite(delay)):
+    act_delay = delay if actuation_delay is None else actuation_delay
+    if not (math.isfinite(model_curvature) and math.isfinite(v) and math.isfinite(delay) and math.isfinite(act_delay)):
       st.reason, v = 'not finite', v if math.isfinite(v) else MAX_SPEED      # lets go, at the slowest rate
     elif not 0.0 <= now - state_t <= MAX_AGE:
       st.reason = 'stale'
@@ -168,12 +185,15 @@ class TurnAssist:
       st.reason = 'speed'
     elif turns:
       best = max(((self._intent(u, plan, v), u) for u in turns), key=lambda a: a[0])
-      target = self._target(best[1], best[0], model_curvature, now - state_t + delay, state_t - delay, v, edges, edge_stds, edge_x,
-                            strength, st)
+      target = self._target(best[1], best[0], model_curvature, max(now - state_t + delay, 0.0), state_t - act_delay, v,
+                            edges, edge_stds, edge_x, strength, st)
 
     if not math.isfinite(target):
       target, st.reason = 0.0, 'not finite'
-    if driver * target < 0.0:
+    pressed = steering_pressed or driver != 0.0
+    if driver * target < 0.0 or driver * self.curvature < 0.0 or (pressed and target * self.curvature < 0.0):
+      target, st.reason = 0.0, 'driver'
+    elif pressed and driver == 0.0:
       target, st.reason = 0.0, 'driver'
     elif driver != 0.0 and target * self.curvature >= 0.0:      # with it: the driver has the turn
       target = math.copysign(min(abs(target), abs(self.curvature)), target)
@@ -195,19 +215,52 @@ class TurnAssist:
       return 0.0
     return 1.0 - ramp(model / path, INTENT)
 
+  @staticmethod
+  def _interp_ahead(arr: np.ndarray, s: float) -> float:
+    """O(1) linear interpolation on AHEAD = 0, 1, ..., len(arr)-1."""
+    n = len(arr)
+    if s <= 0.0:
+      return float(arr[0])
+    if s >= n - 1:
+      return float(arr[n - 1])
+    i = int(s)
+    f = s - i
+    return float(arr[i] + f * (arr[i + 1] - arr[i]))
+
   def _ahead(self, u: TurnState, since: float, horizon: float, v: float) -> tuple[float, float, float]:
     """(distance along the path, offset, heading), right-positive, once what is asked for now takes effect."""
     s, e, h = 0.0, u.offset, -u.heading_error
     path = -u.curvature
-    asked = np.array(self.asked) if self.asked else np.zeros((1, 2))
+    if horizon <= 0.0:
+      return s, e, h
+    asked = self.asked
+    n_asked = len(asked)
     n = max(int(math.ceil(horizon / DT)), 1)
-    step = v * horizon / n
+    dt = horizon / n
+    step = v * dt
+    idx_a = 0
     for i in range(n):
-      k = float(np.interp(since + (i + 0.5) * horizon / n, asked[:, 0], asked[:, 1]))
-      mid = h + 0.5 * step * (k - float(np.interp(s, AHEAD, path)))
+      tq = since + (i + 0.5) * dt
+      if n_asked == 0:
+        k = 0.0
+      elif tq <= asked[0][0]:
+        k = asked[0][1]
+      elif tq >= asked[-1][0]:
+        k = asked[-1][1]
+      else:
+        while idx_a + 1 < n_asked and asked[idx_a + 1][0] < tq:
+          idx_a += 1
+        t0, k0 = asked[idx_a]
+        t1, k1 = asked[idx_a + 1]
+        k = k0 + (k1 - k0) * (tq - t0) / (t1 - t0) if t1 > t0 else k0
+      k_p = self._interp_ahead(path, s)
+      mid = h + 0.5 * step * (k - k_p)
+      frenet = 1.0 / max(1.0 - k_p * e, 0.3)
+      ds = step * math.cos(mid) * frenet
+      k_mid = self._interp_ahead(path, s + 0.5 * ds)
       e += step * math.sin(mid)
-      s += step * math.cos(mid)
-      h += step * k - step * math.cos(mid) * float(np.interp(s, AHEAD, path))
+      s += ds
+      h += step * k - ds * k_mid
     return s, e, h
 
   def _target(self, u: TurnState, intent: float, model_curvature: float, horizon: float, since: float, v: float, edges: np.ndarray,
@@ -223,15 +276,14 @@ class TurnAssist:
       return 0.0
 
     # inside curb: room for the body between it and the path, over the next metres
-    k_path = float(np.interp(s, AHEAD, -u.curvature))
-    j = int(min(s, len(AHEAD) - CURB_AHEAD - 1))
+    k_path = self._interp_ahead(-u.curvature, s)
+    j = int(max(min(s, len(AHEAD) - CURB_AHEAD - 1), 0))
     inside = way * (u.right if way > 0 else u.left)[j:j + CURB_AHEAD + 1]
     outside = -way * (u.left if way > 0 else u.right)[j:j + CURB_AHEAD + 1]
     clear = HALF_WIDTH + CLEAR + u.sigma
-    room = float(np.nanmin(inside)) - clear if np.isfinite(inside).any() else math.inf
+    room_raw = float(np.nanmin(inside)) - clear if np.isfinite(inside).any() else math.inf
     room_out = float(np.nanmin(outside)) - clear - NOSE ** 2 * abs(k_path) / 2 if np.isfinite(outside).any() else math.inf
-    room = max(room, -CURB_SHIFT)
-    aim = way * min(room, 0.0)
+    aim = way * min(max(room_raw, -CURB_SHIFT), 0.0)
 
     settle = min(max(SETTLE * v, SETTLE_DIST[0]), SETTLE_DIST[1])
     off = min(max(e - aim, -MAX_OFFSET), MAX_OFFSET)
@@ -239,22 +291,22 @@ class TurnAssist:
     k = k_path - 2.0 / settle * turn - off / settle ** 2
     st.path_curvature = k
     delta = way * weight * (k - model_curvature)          # positive: further into the turn
-    if delta < 0.0 and way * e <= room and s < u.start + 4.0:
+    if delta < 0.0 and way * e <= max(room_raw, -CURB_SHIFT) and s < u.start + 4.0:
       # Drivers swing wide before a tight turn. A car already turning in then is early, not wrong: it is not straightened
       # for a bend that begins within the next metres (route 88: a right turn held at 0.008 of the 0.09 it needed)
       soon = float(np.max(way * np.interp(s + np.arange(CURB_AHEAD + 1), AHEAD, -u.curvature)))
       delta = min(delta + weight * max(soon - way * k_path, 0.0), 0.0)
     if delta > 0.0:
       limit = min(MAX_ACCEL / v ** 2, MAX_CURV, max(MAX_TOTAL / v ** 2 - way * model_curvature, 0.0))
-      if way * e > room:                                  # nearer the inside curb than CLEAR
-        limit, st.curb = limit * ramp(way * e - room, (0.0, CURB_BAND)), True
+      if way * e > room_raw:                               # nearer the inside curb than CLEAR
+        limit, st.curb = limit * ramp(way * e - room_raw, (0.0, CURB_BAND)), True
       seen = self._seen_limit(way, edges, edge_stds, edge_x)
       if seen - way * model_curvature < min(delta, limit):
         limit, st.curb = max(seen - way * model_curvature, 0.0), True
       delta = min(delta, limit)
     else:
       limit = OUT_SHARE * min(MAX_ACCEL / v ** 2, MAX_CURV, max(way * model_curvature, 0.0))
-      if -way * e > max(room_out, 0.0):
+      if -way * e > room_out:
         limit, st.curb = 0.0, True
       delta = max(delta, -limit)
     st.reason = 'used'
@@ -267,8 +319,14 @@ class TurnAssist:
     if not edge_stds[i] < SEEN_STD:
       return math.inf
     x = np.asarray(edge_x, dtype=np.float64) + LEVER
-    near = (x >= SEEN_X[0]) & (x <= SEEN_X[1])
+    near = (x >= 0.0) & (x <= SEEN_X[1])
     y = way * np.asarray(edges[i], dtype=np.float64)[near]
     if not len(y) or not np.isfinite(y).all():
       return math.inf
-    return float(np.min(2.0 * (y - HALF_WIDTH - CLEAR) / x[near] ** 2))
+    hc = HALF_WIDTH + CLEAR
+    # Exact circle clearance: (x, y) stays at least hc from the axle-centered arc of curvature k
+    den = x[near] ** 2 + y ** 2 - hc ** 2
+    valid = den > 0.5
+    if not valid.any():
+      return math.inf
+    return float(np.min(2.0 * (y[valid] - hc) / den[valid]))

@@ -251,6 +251,7 @@ class LongitudinalPlanner:
       self.manual_cruise_step_until_ns = 0
       self.model_lead_history.clear()
       self.curve_speed.reset()
+      self.map_turn_speed.reset()
     self.plan_drive_id = drive_id
     radar_state = sm['radarState']
     leads = (radar_state.leadOne, radar_state.leadTwo)
@@ -451,7 +452,11 @@ class LongitudinalPlanner:
     navigation_target = (navigation_ceiling(sm, self.CP, sample_now_ns, v_cruise, slowdown_percent=self.navigation_slowdown_percent)
                          if profile_eligible else None)
     # a mapped turn is slowed for like a navigation one, with its braking limit
-    map_turn = self.map_turn_speed.ceiling(sm, sample_now_ns, v_cruise) if profile_eligible else None
+    if profile_eligible:
+      map_turn = self.map_turn_speed.ceiling(sm, sample_now_ns, v_cruise)
+    else:
+      self.map_turn_speed.reset()
+      map_turn = None
     if map_turn is not None:
       navigation_target = map_turn if navigation_target is None else min(navigation_target, map_turn)
     if navigation_target is not None:

@@ -96,8 +96,16 @@ async function register(request, env) {
     if (saved.alg === alg && saved.public_key.trim() === pem.trim()) return json(200, { registered: true })
     return json(409, { error: "this dongle ID is registered with another key; ask the map owner to reset it" })
   }
-  await env.BUCKET.put(key, JSON.stringify({ alg, public_key: pem, registered: new Date().toISOString() }),
-    { httpMetadata: { contentType: "application/json" } })
+  const putRes = await env.BUCKET.put(key, JSON.stringify({ alg, public_key: pem, registered: new Date().toISOString() }),
+    { httpMetadata: { contentType: "application/json" }, onlyIf: { etagDoesNotMatch: "*" } })
+  if (putRes === null) {
+    const raced = await env.BUCKET.get(key)
+    if (raced) {
+      const saved = await raced.json()
+      if (saved.alg === alg && saved.public_key.trim() === pem.trim()) return json(200, { registered: true })
+    }
+    return json(409, { error: "this dongle ID is registered with another key; ask the map owner to reset it" })
+  }
   return json(201, { registered: true })
 }
 

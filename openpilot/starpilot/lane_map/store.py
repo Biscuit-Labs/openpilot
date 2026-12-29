@@ -16,6 +16,7 @@ import json
 import os
 import re
 import tempfile
+import time
 
 from openpilot.common.hardware import PC
 from openpilot.common.hardware.hw import Paths
@@ -24,7 +25,9 @@ SEGMENT_RE = re.compile(r'^(?:[0-9a-f]{8}--[0-9a-f]{10}|\d{4}-\d{2}-\d{2}--\d{2}
 TILE_RE = re.compile(r'^-?\d{1,4}_-?\d{1,4}$')
 EXTRACT_BUDGET = 512 * 1024 * 1024   # bytes of extracts kept; the oldest uploaded go first
 PREVIEW_BUDGET = 256 * 1024 * 1024
+MAP_BUDGET = 256 * 1024 * 1024       # bytes of downloaded aligned map tiles kept
 MAX_PREVIEW_BYTES = 2 * 1024 * 1024  # one segment's preview; more is not a minute of driving
+TMP_STALE_S = 3600.0                 # prune orphaned .tmp-* files older than 1 h
 
 
 def root() -> str:
@@ -41,9 +44,11 @@ def valid_segment(name: str) -> bool:
   return bool(SEGMENT_RE.match(name))
 
 
-def segment_key(name: str) -> tuple[str, int]:
+def segment_key(name: str) -> tuple[int, str, int]:
+  """Sort key ordering monotonic hex routes (1) after legacy YYYY-MM-DD--... routes (0)."""
   route, _, n = name.rpartition('--')
-  return route, int(n)
+  is_mono = 1 if len(route) >= 9 and route[8:10] == '--' else 0
+  return is_mono, route, int(n)
 
 
 def write_atomic(dest: str, data: bytes):
@@ -52,6 +57,8 @@ def write_atomic(dest: str, data: bytes):
   try:
     with os.fdopen(fd, 'wb') as f:
       f.write(data)
+      f.flush()
+      os.fsync(f.fileno())
     os.replace(tmp, dest)
   except BaseException:
     try:
@@ -184,10 +191,46 @@ def _usage(kind: str, suffix: str) -> list[tuple[str, int]]:
   return sorted(out, key=lambda e: segment_key(e[0]))
 
 
+def evicted() -> set[str]:
+  """Segments evicted by enforce_budgets so daemon.py does not re-plot them in an infinite loop."""
+  try:
+    with open(path('evicted.json')) as f:
+      items = json.load(f)
+    return {s for s in items if isinstance(s, str)} if isinstance(items, list) else set()
+  except (OSError, ValueError):
+    return set()
+
+
+def _record_evicted(names_added: set[str]):
+  if not names_added:
+    return
+  cur = evicted() | names_added
+  write_atomic(path('evicted.json'), json.dumps(sorted(cur)[-10000:]).encode())
+
+
+def _prune_tmp_files():
+  now = time.time()  # noqa: TID251  compared with file mtimes
+  base = root()
+  if not os.path.isdir(base):
+    return
+  for dirpath, _, files in os.walk(base):
+    for fn in files:
+      if not fn.startswith('.tmp-'):
+        continue
+      fp = os.path.join(dirpath, fn)
+      try:
+        if now - os.stat(fp).st_mtime > TMP_STALE_S:
+          os.unlink(fp)
+      except OSError:
+        pass
+
+
 def enforce_budgets(done: set[str] | None = None):
   """Drop the oldest files over budget: extracts in done (those the current host has) first, then any; previews
-  oldest first. Without done, an extract that any host has counts as done."""
+  oldest first. Records evicted segments so lane_mapd never re-plots them."""
+  _prune_tmp_files()
   uploaded = set(upload_hosts()) if done is None else done
+  dropped: set[str] = set()
   extracts = _usage('extracts', '.npz')
   total = sum(sz for _, sz in extracts)
   for prefer_uploaded in (True, False):
@@ -199,6 +242,7 @@ def enforce_budgets(done: set[str] | None = None):
       try:
         os.unlink(path('extracts', n + '.npz'))
         total -= sz
+        dropped.add(n)
       except OSError:
         pass
   previews = _usage('preview', '.json')
@@ -209,5 +253,30 @@ def enforce_budgets(done: set[str] | None = None):
     try:
       os.unlink(path('preview', n + '.json'))
       total -= sz
+      dropped.add(n)
     except OSError:
       pass
+  _record_evicted(dropped)
+  # Also bound downloaded map tile cache by oldest mtime
+  tiles_dir = path('map', 'tiles')
+  if os.path.isdir(tiles_dir):
+    tiles = []
+    for fn in os.listdir(tiles_dir):
+      if fn.endswith('.json'):
+        fp = os.path.join(tiles_dir, fn)
+        try:
+          st = os.stat(fp)
+          tiles.append((st.st_mtime, st.st_size, fp))
+        except OSError:
+          pass
+    mtotal = sum(sz for _, sz, _ in tiles)
+    if mtotal > MAP_BUDGET:
+      tiles.sort()
+      for _, sz, fp in tiles:
+        if mtotal <= MAP_BUDGET:
+          break
+        try:
+          os.unlink(fp)
+          mtotal -= sz
+        except OSError:
+          pass

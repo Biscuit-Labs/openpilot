@@ -18,6 +18,8 @@ AHEAD = np.arange(0.0, 25.0)   # m along the path at which it is published
 STEP = 1.0                     # m between path points (turnpaths.STEP)
 
 # being on a turn's path
+UNSTEERED = 1.0                # m of score a path no person steered must be better by
+HOLD = 0.5                     # m of score another path must be better by than the one held
 NEAR = 2.2                     # m sideways
 HEADING = math.radians(30)
 SIGMA_MAX = 1.2                # m, the place must be known this well
@@ -69,7 +71,7 @@ def fill(builder, turn: TurnState):
   for name in _SAME:
     setattr(builder, name, float(getattr(turn, name)))
   builder.headingError = float(turn.heading_error)
-  builder.passes, builder.human = min(turn.passes, 255), min(turn.human, 255)
+  builder.passes, builder.human = max(0, min(int(turn.passes), 255)), max(0, min(int(turn.human), 255))
   for name in _AHEAD:
     setattr(builder, name, [float(v) for v in getattr(turn, name)])
 
@@ -95,16 +97,20 @@ def parse(features: list[dict], ref_lat: float, ref_lon: float) -> list[TurnPath
       c = np.asarray(f['c'], dtype=np.float64)
       e = np.array([[np.nan if v is None else float(v) for v in pair] for pair in f['e']]).reshape(-1, 2)
       a, b = (int(v) for v in f['ap'])
+      ang = float(f['a'])
+      passes, human = int(f['n']), int(f['nh'])
+      spread = float(f['sd'])
       if 'o' in f:      # the line to the oncoming lane, on the way out: kept clear of like a curb on the left
         o = np.array([np.nan if v is None else float(v) for v in f['o']])
         if len(o) == len(e):
           e[:, 0] = np.fmax(e[:, 0], o)
-      if n < 10 or len(h) != n or len(c) != n or len(e) != n or not 0 <= a < b < n or not np.isfinite(p).all() or \
-         not np.isfinite(h).all() or not np.isfinite(c).all():
+      if (n < 10 or len(h) != n or len(c) != n or len(e) != n or not 0 <= a < b < n or
+          not np.isfinite(p).all() or not np.isfinite(h).all() or not np.isfinite(c).all() or
+          not (math.isfinite(ang) and math.isfinite(spread) and spread >= 0.0 and passes >= 0 and human >= 0)):
         continue
       east, north = latlon_to_enu(p[:, 0], p[:, 1], ref_lat, ref_lon)
-      out.append(TurnPath(np.c_[east, north], np.unwrap(np.radians(90.0 - h)), c, e, (a, b), math.radians(float(f['a'])),
-                          int(f['n']), int(f['nh']), float(f['sd'])))
+      out.append(TurnPath(np.c_[east, north], np.unwrap(np.radians(90.0 - h)), c, e, (a, b), math.radians(ang),
+                          passes, human, spread))
     except (KeyError, TypeError, ValueError):
       continue
   return out
@@ -113,6 +119,7 @@ def parse(features: list[dict], ref_lat: float, ref_lon: float) -> list[TurnPath
 class TurnIndex:
   def __init__(self, paths: list[TurnPath]):
     self.paths = paths
+    self.held: dict[bool, int] = {}   # by left, the path chosen last
     if paths:
       self.pts = np.concatenate([t.xy for t in paths])
       self.hdg = np.concatenate([t.heading for t in paths])
@@ -128,7 +135,7 @@ class TurnIndex:
     q = device - LEVER * fwd
     d2 = np.sum((self.pts - q) ** 2, axis=1)
     ok = np.flatnonzero((d2 < (NEAR + STEP) ** 2) & (np.cos(self.hdg - psi) > math.cos(HEADING)))
-    best: dict[bool, tuple[float, TurnState]] = {}
+    best: dict[bool, tuple[float, TurnState, int]] = {}
     for i in np.unique(self.tid[ok]):
       sel = ok[self.tid[ok] == i]
       t = self.paths[int(i)]
@@ -142,22 +149,42 @@ class TurnIndex:
       at = s + AHEAD
       n = np.arange(len(t.xy)) * STEP
       right = np.array([math.sin(path_psi), -math.cos(path_psi)])
-      st = TurnState(t.turned, offset, err, t.core[0] * STEP - s, t.core[1] * STEP - s, place.sigma_along(right), t.spread,
+      # Also account for longitudinal uncertainty rotating into cross-track error at the apex
+      apex_k = (t.core[0] + t.core[1]) // 2
+      apex_h = float(t.heading[min(apex_k, len(t.heading) - 1)])
+      right_apex = np.array([math.sin(apex_h), -math.cos(apex_h)])
+      sigma = max(place.sigma_along(right), place.sigma_along(right_apex))
+      st = TurnState(t.turned, offset, err, t.core[0] * STEP - s, t.core[1] * STEP - s, sigma, t.spread,
                      t.passes, t.human, np.interp(at, n, t.curv, right=0.0),
                      np.interp(at, n, t.edges[:, 0], right=np.nan), np.interp(at, n, t.edges[:, 1], right=np.nan))
       score = abs(offset) + 4.0 * abs(err) + 0.3 * t.spread - 0.1 * min(t.human, 3)
       left = t.turned > 0
+      if t.human == 0:
+        score += UNSTEERED
+      if self.held.get(left) == int(i):
+        score -= HOLD
       if left not in best or score < best[left][0]:
-        best[left] = (score, st)
-    return [st for _, st in best.values()]
+        best[left] = (score, st, int(i))
+    self.held = {left: i for left, (_, _, i) in best.items()}
+    return [st for _, st, _ in best.values()]
 
   @staticmethod
   def _project(t: TurnPath, k: int, q: np.ndarray) -> tuple[float, float, float]:
     """(distance along the path, offset to its right, its heading) at q, from the nearest point k."""
     s = float(k)
+    n_last = len(t.xy) - 1
+    heading, xy = t.heading, t.xy
+    ds = 0.0
+    h = float(heading[min(max(k, 0), n_last)])
+    foot = xy[min(max(k, 0), n_last)]
     for _ in range(3):
-      h = float(np.interp(s, np.arange(len(t.xy)), t.heading))
-      foot = np.array([np.interp(s, np.arange(len(t.xy)), t.xy[:, 0]), np.interp(s, np.arange(len(t.xy)), t.xy[:, 1])])
+      i = min(max(int(s), 0), max(n_last - 1, 0))
+      f = min(max(s - i, 0.0), 1.0)
+      i1 = min(i + 1, n_last)
+      h = float(heading[i] + f * (heading[i1] - heading[i]))
+      fx = float(xy[i, 0] + f * (xy[i1, 0] - xy[i, 0]))
+      fy = float(xy[i, 1] + f * (xy[i1, 1] - xy[i, 1]))
+      foot = np.array([fx, fy])
       ds = float((q - foot) @ [math.cos(h), math.sin(h)])
-      s = min(max(s + ds / STEP, 0.0), len(t.xy) - 1.0)
+      s = min(max(s + ds / STEP, 0.0), float(n_last))
     return (s * STEP if abs(ds) < 1.5 else -1.0), float((q - foot) @ [math.sin(h), -math.cos(h)]), h

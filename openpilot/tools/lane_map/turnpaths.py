@@ -51,7 +51,7 @@ EDGE_MAX_STD = 0.7          # m
 ONCOMING_COS = 0.97         # facing the other way within 14 degrees
 ONCOMING_REACH = 12.0       # m left of the path
 LINE_FROM_ONCOMING = (0.8, 3.0)  # m, the line dividing the directions from the middle of an oncoming car
-LINE_OVER = 0.0             # m a path may be over the line and it still be that one
+LINE_OVER = 0.7             # m a path may be over the line and it still be that one
 LINE_STEP = 0.3             # m it may move sideways per point; more, and it is another line
 LINE_MIN_RUN = 6            # points; of several lines the longest is kept
 LINE_MIN_PROB, LINE_MAX_STD, LINE_MAX_MAD = 0.5, 0.4, 0.3
@@ -74,8 +74,12 @@ class Pass:
   frames: np.ndarray   # model frames within it
 
   def leg(self, at_start: bool):
+    if at_start:
+      a, b = self.core[0], min(self.core[0] + 6, self.core[1])
+    else:
+      a, b = max(self.core[0], self.core[1] - 6), self.core[1]
     i = self.core[0] if at_start else self.core[1] - 1
-    return self.xy[i], self.psi[0] if at_start else self.psi[-1]
+    return self.xy[i], float(np.median(self.psi[a:b]))
 
 
 @dataclass
@@ -97,11 +101,14 @@ def wrap(a):
 
 
 def _driver(d: dict, t: np.ndarray) -> np.ndarray | None:
-  """Per frame, whether the driver was steering; None for extracts from before that was kept."""
+  """Per frame, whether the driver was steering (1.0 yes, 0.0 no, NaN unknown); None for extracts without it."""
   if 'cs_lat_active' not in d or not np.isfinite(d['cs_lat_active']).any():
     return None
   i = np.clip(np.searchsorted(d['cs_t'], t), 0, len(d['cs_t']) - 1)
-  return (d['cs_lat_active'][i] < 0.5) | (d['cs_steer_pressed'][i] > 0.5)   # NaN (part of the drive) is neither
+  la = np.asarray(d['cs_lat_active'], dtype=float)[i]
+  sp = np.asarray(d['cs_steer_pressed'], dtype=float)[i]
+  known = np.isfinite(la) & np.isfinite(sp)
+  return np.where(known, ((la < 0.5) | (sp > 0.5)).astype(float), np.nan)
 
 
 def find(drive, index: int = 0) -> list[Pass]:
@@ -109,15 +116,17 @@ def find(drive, index: int = 0) -> list[Pass]:
   d = drive.d
   t = d['mv_t']
   v = np.interp(t, d['cs_t'], d['cs_v'])
-  ok = np.flatnonzero((v > MIN_SPEED) & np.all(np.isfinite(drive.xy), axis=1) & np.isfinite(drive.s))
+  ok = np.flatnonzero((v > MIN_SPEED) & np.all(np.isfinite(drive.xy), axis=1) & np.isfinite(drive.s) & np.isfinite(drive.psi))
   if len(ok) < 10:
     return []
   s, keep = np.unique(drive.s[ok], return_index=True)
   ok = ok[keep]
   psi_f = np.unwrap(drive.psi[ok])
   driver = _driver(d, t[ok])
-  # a hole in the model frames that the car drove through; a stop is not one
-  holes = s[1:][(np.diff(t[ok]) > MAX_TIME_GAP) & (np.diff(s) > 2.0)]
+  # hole intervals (s_start, s_end) that the car drove through while moving
+  hole_idx = np.flatnonzero((np.diff(t[ok]) > MAX_TIME_GAP) & (np.diff(s) > 2.0))
+  hole_starts = s[hole_idx]
+  hole_ends = s[hole_idx + 1]
 
   g = np.arange(s[0], s[-1], GRID)
   if len(g) < 10:
@@ -135,19 +144,26 @@ def find(drive, index: int = 0) -> list[Pass]:
       a, b = int(run[0]), int(run[-1]) + 1
       turned = float(psi[b - 1] - psi[a])
       lo, hi = max(a - int(LEAD_IN / GRID), 0), min(b + int(LEAD_OUT / GRID), len(g))
-      cut = holes[(holes > g[lo]) & (holes <= g[hi - 1])]
-      before, after = cut[cut <= g[a]], cut[cut > g[b - 1]]
-      if len(before) + len(after) < len(cut) or abs(turned) < TURN_MIN:
+      hit = (hole_ends > g[lo]) & (hole_starts < g[hi - 1])
+      hs, he = hole_starts[hit], hole_ends[hit]
+      # any hole overlapping the turn core itself rejects the pass
+      if np.any((he > g[a]) & (hs < g[b - 1])) or abs(turned) < TURN_MIN:
         continue
-      if len(before):
-        lo = int(np.searchsorted(g, before[-1]))
-      if len(after):
-        hi = int(np.searchsorted(g, after[0]))
+      before_end = he[he <= g[a]]
+      after_start = hs[hs >= g[b - 1]]
+      if len(before_end):
+        lo = int(np.searchsorted(g, before_end[-1]))
+      if len(after_start):
+        hi = int(np.searchsorted(g, after_start[0]))
       if (a - lo) * GRID < MIN_LEAD or (hi - b) * GRID < MIN_LEAD:
         continue
       inside = (s >= g[a]) & (s <= g[b - 1])
-      human = driver is not None and inside.any() and bool(driver[inside].mean() > 0.15)
-      weight = UNKNOWN_WEIGHT if driver is None else HUMAN_WEIGHT if human else ENGAGED_WEIGHT
+      if driver is None or not inside.any() or not np.isfinite(driver[inside]).any():
+        human = False
+        weight = UNKNOWN_WEIGHT
+      else:
+        human = bool(np.nanmean(driver[inside]) > 0.15)
+        weight = HUMAN_WEIGHT if human else ENGAGED_WEIGHT
       out.append(Pass(index, xy[lo:hi], psi[lo:hi], (a - lo, b - lo), turned, weight, human,
                       ok[(s >= g[lo]) & (s <= g[hi - 1])]))
   return out
@@ -167,14 +183,35 @@ def _same(a: Pass, b: Pass) -> bool:
 
 def places(passes: list[Pass]) -> list[list[Pass]]:
   """Passes grouped by turn. Driver-steered passes seed the groups, being the ones the path should follow."""
+  if not passes:
+    return []
+  ordered = sorted(passes, key=lambda p: -p.weight)
   groups: list[list[Pass]] = []
-  for p in sorted(passes, key=lambda p: -p.weight):
-    for g in groups:
-      if _same(g[0], p):
-        g.append(p)
-        break
+  seeds: list[np.ndarray] = []
+  reach = float(np.hypot(PLACE_ALONG, PLACE_TOL)) + 1.0
+  tree: cKDTree | None = None
+  for p in ordered:
+    pos = p.leg(True)[0]
+    matched = None
+    if len(seeds):
+      if tree is None or len(seeds) - tree.n >= 32:
+        tree = cKDTree(np.asarray(seeds))
+      cand = tree.query_ball_point(pos, reach)
+      for gi in sorted(cand):
+        if _same(groups[gi][0], p):
+          matched = gi
+          break
+      if matched is None:
+        # also check any seeds added since the last tree rebuild
+        for gi in range(tree.n, len(seeds)):
+          if np.hypot(*(seeds[gi] - pos)) <= reach and _same(groups[gi][0], p):
+            matched = gi
+            break
+    if matched is not None:
+      groups[matched].append(p)
     else:
       groups.append([p])
+      seeds.append(pos)
   return groups
 
 
@@ -254,7 +291,7 @@ def fuse(group: list[Pass], drives: list) -> Turn | None:
   heading = np.interp(even, ds, heading)
   curv = np.gradient(heading, STEP)
   inner = np.flatnonzero(np.interp(even, ds, core.astype(float)) > 0.5)
-  if len(even) < 10 or not len(inner):
+  if len(even) < 10 or len(inner) < 2:
     return None
   spread = SINGLE_SPREAD
   if len(members) > 1:
@@ -279,6 +316,9 @@ def _edges(turn: Turn, members: list[Pass], drives: list) -> np.ndarray:
     near = x <= 10.0
     off, std = np.asarray(d['mv_edges'][f], dtype=float)[:, :, near], np.asarray(d['mv_edge_stds'][f], dtype=float)
     w = sample_weights(x[near], off, std, std < EDGE_MAX_STD)
+    # weight by distance each frame covers so slow creeping passes don't dominate curbs
+    ds_f = np.clip(np.gradient(drv.s), 0.0, 2.0)[f]
+    w = w * ds_f[:, None, None]
     c, sn = np.cos(drv.psi[f])[:, None, None], np.sin(drv.psi[f])[:, None, None]
     y = np.nan_to_num(off)
     px = drv.xy[f, 0][:, None, None] + x[near] * c + y * sn
@@ -291,7 +331,8 @@ def _edges(turn: Turn, members: list[Pass], drives: list) -> np.ndarray:
     # first guess: the nearest path point, not the frame's own station, which is wrong for a curb around the corner
     st0 = np.argmin((px[:, None] - turn.xy[None, :, 0]) ** 2 + (py[:, None] - turn.xy[None, :, 1]) ** 2, axis=1) * STEP
     st, lat = project(path, px, py, st0)
-    good = (np.abs(st - st0) < 2 * STEP) & (np.abs(lat) < EDGE_REACH) & (np.sign(lat) == np.where(side == 0, -1, 1))
+    good = ((st >= path.s[0]) & (st <= path.s[-1]) & (np.abs(st - st0) < 2 * STEP) &
+            (np.abs(lat) < EDGE_REACH) & (np.sign(lat) == np.where(side == 0, -1, 1)))
     st_all.append(st[good])
     lat_all.append(lat[good])
     w_all.append(w[good])
@@ -318,9 +359,9 @@ class Traffic:
     frames = [np.flatnonzero(d.ok & np.all(np.isfinite(d.xy), axis=1) & np.isfinite(d.psi)) for d in drives]
     self.frame = np.concatenate(frames)
     self.drive = np.concatenate([np.full(len(f), i) for i, f in enumerate(frames)])
-    self.xy = np.concatenate([d.xy[f] for d, f in zip(drives, frames, strict=True)])
-    self.psi = np.concatenate([d.psi[f] for d, f in zip(drives, frames, strict=True)])
-    self.tree = cKDTree(self.xy)
+    self.xy = np.concatenate([d.xy[f] for d, f in zip(drives, frames, strict=True)]) if len(self.frame) else np.zeros((0, 2))
+    self.psi = np.concatenate([d.psi[f] for d, f in zip(drives, frames, strict=True)]) if len(self.frame) else np.zeros(0)
+    self.tree = cKDTree(self.xy) if len(self.xy) else None
 
   def lines(self, near: np.ndarray) -> np.ndarray:
     """(k, 2) m, the lane line points up to 10 m ahead of these frames."""
@@ -347,12 +388,16 @@ def oncoming(turn: Turn, traffic: Traffic) -> np.ndarray:
   n = len(turn.xy)
   out = np.full(n, np.nan)
   exit_ = np.flatnonzero((np.arange(n) > np.mean(turn.core)) & (np.cos(turn.heading - turn.heading[-1]) > ONCOMING_COS))
-  if not len(exit_):
+  if not len(exit_) or traffic.tree is None:
     return out
   near = np.unique(np.concatenate([np.asarray(a, dtype=int) for a in traffic.tree.query_ball_point(turn.xy[exit_], ONCOMING_REACH + 3.0)]))
   if not len(near):
     return out
-  points = traffic.lines(near)
+  # only project lines from frames travelling roughly parallel to the exit road (excludes cross-street lines)
+  aligned_near = near[np.abs(np.cos(traffic.psi[near] - turn.heading[-1])) > ONCOMING_COS]
+  if not len(aligned_near):
+    return out
+  points = traffic.lines(aligned_near)
   for i in exit_:
     fwd = np.array([np.cos(turn.heading[i]), np.sin(turn.heading[i])])
     right = np.array([fwd[1], -fwd[0]])
@@ -387,14 +432,20 @@ def oncoming(turn: Turn, traffic: Traffic) -> np.ndarray:
 def keep_right(turn: Turn) -> Turn:
   """The turn with its path KEEP_CLEAR of the oncoming lane's line, as far as KEEP_SHIFT and the right curb allow."""
   short = np.clip(np.nan_to_num(turn.oncoming + KEEP_CLEAR, nan=0.0), 0.0, KEEP_SHIFT)
-  short = np.minimum(short, np.maximum(np.nan_to_num(turn.edges[:, 1] - CURB_CLEAR, nan=KEEP_SHIFT), 0.0))
+  curb_room = np.maximum(np.nan_to_num(turn.edges[:, 1] - CURB_CLEAR, nan=KEEP_SHIFT), 0.0)
+  short = np.minimum(short, curb_room)
   if not short.any():
     return turn
-  shift = gaussian_filter1d(short, KEEP_SIGMA / STEP, mode='nearest')
+  # re-clamp after smoothing so Gaussian bleed cannot push into a narrow right curb
+  shift = np.minimum(gaussian_filter1d(short, KEEP_SIGMA / STEP, mode='nearest'), curb_room)
+  if not shift.any():
+    return turn
   xy = turn.xy + shift[:, None] * np.c_[np.sin(turn.heading), -np.cos(turn.heading)]
-  heading = turn.heading - np.arctan(np.gradient(shift, STEP))
-  return replace(turn, xy=xy, heading=heading, curv=np.gradient(heading, STEP), edges=turn.edges - shift[:, None],
-                 oncoming=turn.oncoming - shift)
+  scale = np.maximum(1.0 + shift * turn.curv, 0.2)
+  heading = turn.heading - np.arctan2(np.gradient(shift, STEP), scale)
+  edges = turn.edges - shift[:, None]
+  oncoming_arr = turn.oncoming - shift
+  return replace(turn, xy=xy, heading=heading, curv=np.gradient(heading, STEP) / scale, edges=edges, oncoming=oncoming_arr)
 
 
 def build(drives: list) -> list[Turn]:
@@ -411,7 +462,7 @@ def _r(a, nd):
   return [None if not np.isfinite(v) else round(float(v), nd) for v in a]
 
 
-def features(turns: list[Turn], to_latlon) -> list[dict]:
+def features(turns: list[Turn], to_latlon, epsg: int | None = None) -> list[dict]:
   """'turn' features, a point every STEP m along the rear axle's path:
     p  latitude, longitude                         h  heading, degrees clockwise from north
     c  curvature, 1/m, left-positive               e  [left, right] road edges from the path, right-positive, m
@@ -421,10 +472,14 @@ def features(turns: list[Turn], to_latlon) -> list[dict]:
   out = []
   for t in turns:
     lat, lon = to_latlon(t.xy[:, 0], t.xy[:, 1])
+    h_enu = t.heading
+    if epsg is not None:
+      from openpilot.tools.lane_map.odometry import utm_convergence
+      h_enu = h_enu - utm_convergence(lat, lon, epsg)
     known = t.oncoming is not None and np.isfinite(t.oncoming).any()
     out.append({'k': 'turn', 'i': 0, 'n': t.n, 'nh': t.human, 'sd': round(t.spread, 2), 'a': round(float(np.degrees(t.turned)), 1),
                 'ap': [t.core[0], t.core[1] - 1],
                 'p': np.round(np.c_[lat, lon], 7).tolist(),       # 1 cm
-                'h': _r((90.0 - np.degrees(t.heading)) % 360.0, 2), 'c': _r(t.curv, 5), 'e': [_r(e, 2) for e in t.edges],
+                'h': _r((90.0 - np.degrees(h_enu)) % 360.0, 2), 'c': _r(t.curv, 5), 'e': [_r(e, 2) for e in t.edges],
                 **({'o': _r(t.oncoming, 2)} if known else {})})
   return out

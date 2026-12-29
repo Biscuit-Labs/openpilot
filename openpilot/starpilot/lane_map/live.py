@@ -38,43 +38,54 @@ class TileLoader:
     self.version = ''
     self.checked = -math.inf
     self.thread: threading.Thread | None = None
+    self.meta_thread: threading.Thread | None = None
     self.lock = threading.Lock()
 
   def _read_meta(self):
     try:
       with open(f'{self.map_dir}/index.json') as f:
         meta = json.load(f)
-      self.deg = float(meta.get('tile_deg', FALLBACK_TILE_DEG))
-      self.version = str(meta.get('version', ''))
+      deg = float(meta.get('tile_deg', FALLBACK_TILE_DEG))
+      version = str(meta.get('version', ''))
+      if not (math.isfinite(deg) and 0.001 <= deg <= 1.0):
+        deg = FALLBACK_TILE_DEG
     except (OSError, ValueError, TypeError, AttributeError):
-      self.version = ''
+      deg, version = FALLBACK_TILE_DEG, ''
+    with self.lock:
+      self.deg = deg
+      self.version = version
 
   def get(self, lat: float, lon: float, now: float) -> MapIndex | None:
-    if now - self.checked > INDEX_CHECK_S:
+    if now - self.checked > INDEX_CHECK_S and (self.meta_thread is None or not self.meta_thread.is_alive()):
       self.checked = now
-      self._read_meta()
+      self.meta_thread = threading.Thread(target=self._read_meta, daemon=True)
+      self.meta_thread.start()
     with self.lock:
-      index = self.index
-    stale = index is None or index.keys != tile_keys(lat, lon, self.deg) or index.version != self.version
+      index, deg, version = self.index, self.deg, self.version
+    stale = index is None or index.keys != tile_keys(lat, lon, deg) or index.version != version
     if stale and (self.thread is None or not self.thread.is_alive()):
-      self.thread = threading.Thread(target=self._load, args=(lat, lon), daemon=True)
+      self.thread = threading.Thread(target=self._load, args=(lat, lon, deg, version), daemon=True)
       self.thread.start()
     return index
 
-  def _load(self, lat: float, lon: float):
+  def _load(self, lat: float, lon: float, deg: float, version: str):
     try:
       index = load_index(self.map_dir, lat, lon)
     except Exception:
       cloudlog.exception('lane_map_live: tile load failed')
-      index = MapIndex([], (lat, lon), self.version, tile_keys(lat, lon, self.deg))
+      index = MapIndex([], (lat, lon), version, tile_keys(lat, lon, deg))
     if not index.keys:   # no index.json: remember where we looked so it is not retried every frame
-      index.keys, index.version = tile_keys(lat, lon, self.deg), self.version
+      index.keys, index.version = tile_keys(lat, lon, deg), version
     with self.lock:
       self.index = index
+      # sync version with what was actually loaded so a mid-poll disk update does not cause a 20 Hz reload storm
+      if index.version:
+        self.version = index.version
 
 
 def model_lines(m) -> ModelLines | None:
-  if len(m.laneLines) != 4 or len(m.roadEdges) != 2 or len(m.laneLineProbs) != 4:
+  if (len(m.laneLines) != 4 or len(m.roadEdges) != 2 or len(m.laneLineProbs) != 4 or
+      len(m.laneLineStds) != 4 or len(m.roadEdgeStds) != 2):
     return None
   lines = np.array([np.interp(X_IDXS, line.x, line.y) if len(line.x) > 1 else np.full(len(X_IDXS), np.nan) for line in m.laneLines])
   edges = np.array([np.interp(X_IDXS, e.x, e.y) if len(e.x) > 1 else np.full(len(X_IDXS), np.nan) for e in m.roadEdges])
@@ -89,18 +100,34 @@ def latest_fix(sm) -> Fix | None:
     g = sm[name]
     if not g.hasFix:
       continue
+    lat, lon, bear, spd, hacc = float(g.latitude), float(g.longitude), float(g.bearingDeg), float(g.speed), float(g.horizontalAccuracy)
+    if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(bear) and math.isfinite(spd) and
+            math.isfinite(hacc) and hacc > 0.0 and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+      continue
     t = sm.logMonoTime[name] * 1e-9
     if best is None or t > best.t:
-      best = Fix(g.latitude, g.longitude, g.bearingDeg, g.speed, g.horizontalAccuracy, t)
+      best = Fix(lat, lon, bear, spd, hacc, t)
   return best
 
 
+_has_cs_yaw = False
+
+
 def yaw_rate(sm) -> float:
-  """carState's (calibrated VSA on Hondas) when the car reports one, else deviceMotion's (device z is down)."""
-  cs = sm['carState'].yawRate
-  if cs != 0.0 or not sm.seen['deviceMotion']:
-    return float(cs)
-  return float(-sm['deviceMotion'].angularVelocityDevice.z)
+  """carState's (calibrated VSA on Hondas) when the car reports one, else livePose/deviceMotion's (z is down)."""
+  global _has_cs_yaw
+  cs = float(sm['carState'].yawRate)
+  if not math.isfinite(cs):
+    cs = 0.0
+  if cs != 0.0:
+    _has_cs_yaw = True
+  if _has_cs_yaw:
+    return cs
+  if sm.seen.get('deviceMotion', False) if isinstance(sm.seen, dict) else bool(sm.seen['deviceMotion']):
+    dm = float(-sm['deviceMotion'].angularVelocityDevice.z)
+    if math.isfinite(dm):
+      return dm
+  return cs
 
 
 def _line(builder, y: np.ndarray):
@@ -156,9 +183,19 @@ def main():
   loc = Localizer()
   opts = settings.read(params)
   opts_at = time.monotonic()
-  shadow_name = time.strftime('%Y-%m-%d--%H-%M-%S')
+  shadow_name = time.strftime('%Y-%m-%d--%H-%M-%S') if time.time() >= 1.7e9 else f'unsynced-{int(time.monotonic_ns())}'
   shadow_at = time.monotonic()
+  shadow_thread: threading.Thread | None = None
   counts: dict[str, int] = {}
+
+  def _save_shadow_bg(snapshot_stats: tuple, name: str, snap_counts: dict, version: str):
+    try:
+      n, mean, p90 = snapshot_stats
+      body = {'samples': n, 'mean_abs': None if not n else round(mean, 3), 'p90': None if not n else round(p90, 3),
+              'status': snap_counts, 'map_version': version, 'updated': int(time.time())}  # noqa: TID251  shown as a date
+      store.write_atomic(store.path('shadow', name + '.json'), json.dumps(body).encode())
+    except OSError as e:
+      cloudlog.warning(f'lane_map_live: shadow save failed: {e}')
 
   while True:
     sm.update()
@@ -171,20 +208,23 @@ def main():
     fix = latest_fix(sm)
     t = sm.logMonoTime['modelV2'] * 1e-9
     index = loader.get(fix.lat, fix.lon, now) if fix is not None else None
-    if lines is None:
+    v_ego = float(sm['carState'].vEgo)
+    if lines is None or not math.isfinite(v_ego):
       res = Result('searching')
     else:
-      res = loc.update(t, max(float(sm['carState'].vEgo), 0.0), yaw_rate(sm), fix, lines, index)
+      res = loc.update(t, max(v_ego, 0.0), yaw_rate(sm), fix, lines, index)
     counts[res.status] = counts.get(res.status, 0) + 1
     gps_mono = 0 if fix is None else int(fix.t * 1e9)
     pm.send(SERVICE, build_message(res, loc, sm.logMonoTime['modelV2'], gps_mono, loader.version,
                                    valid_inputs=sm.all_checks(['modelV2', 'carState'])))
-    if opts.shadow and now - shadow_at > SHADOW_SAVE_S:
+    if opts.shadow and now - shadow_at > SHADOW_SAVE_S and (shadow_thread is None or not shadow_thread.is_alive()):
       shadow_at = now
-      try:
-        save_shadow(loc, shadow_name, counts, loader.version)
-      except OSError as e:
-        cloudlog.warning(f'lane_map_live: shadow save failed: {e}')
+      shadow_thread = threading.Thread(
+        target=_save_shadow_bg,
+        args=(loc.shadow_stats(), shadow_name, dict(counts), loader.version),
+        daemon=True,
+      )
+      shadow_thread.start()
 
 
 if __name__ == '__main__':

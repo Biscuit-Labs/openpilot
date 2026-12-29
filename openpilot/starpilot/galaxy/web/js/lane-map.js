@@ -8,6 +8,7 @@ import { markRaw } from "../vendor/vue/vue.esm-browser.js"
 // Below this zoom only where lanes were plotted is drawn (each segment's coarse path); from it, the lane lines.
 export const DETAIL_ZOOM = 15
 const MAX_LOADED = 80          // segments kept in memory with full geometry
+const MAX_ALIGNED_TILES = 32   // aligned map tiles kept in memory (LRU)
 const MAX_PARALLEL = 4
 const POLL_MS = 10000
 const RETRY_MS = 15000         // a segment or tile that failed to load is tried again this much later
@@ -36,7 +37,10 @@ export function validStatus(value) {
 }
 
 export function intersects(bbox, view) {
-  return bbox[0] <= view[2] && bbox[2] >= view[0] && bbox[1] <= view[3] && bbox[3] >= view[1]
+  if (bbox[0] > view[2] || bbox[2] < view[0]) return false
+  if (view[1] <= view[3]) return bbox[1] <= view[3] && bbox[3] >= view[1]
+  // Viewport wraps across the antimeridian (view[1] > view[3])
+  return bbox[1] <= 180 && bbox[3] >= view[1] || bbox[1] <= view[3] && bbox[3] >= -180
 }
 
 // Lines of one route, as drawn: grouped so a drive can be framed or listed as a whole.
@@ -72,13 +76,22 @@ export class LaneLayers {
   setStatus(status) {
     this.segments = status.segments
     const index = status.aligned
-    if (index?.version !== this.alignedIndex?.version) this.aligned.clear()
+    if (index?.version !== this.alignedIndex?.version || index?.host !== this.alignedIndex?.host) {
+      this.aligned.clear()
+      this.failed.clear()
+    }
     this.alignedIndex = index && Array.isArray(index.tiles) ? index : null
   }
   view(map) {
     const w = map.canvas.clientWidth, h = map.canvas.clientHeight
+    const world = 512 * 2 ** map.zoom
     const a = map.pointAt(0, h), b = map.pointAt(w, 0)
+    if (w >= world) return [a.latitude, -180, b.latitude, 180]
     return [a.latitude, a.longitude, b.latitude, b.longitude]
+  }
+  close() {
+    this.closed = true
+    if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null }
   }
   async load(name) {
     this.loading.add(name)
@@ -103,6 +116,7 @@ export class LaneLayers {
       const data = await this.fetcher(`./api/lane-map/aligned/${key}.json`)
       if (this.closed || version !== this.alignedIndex?.version) return   // the shared map changed while it loaded
       this.aligned.set(key, Array.isArray(data?.features) ? data.features : [])
+      while (this.aligned.size > MAX_ALIGNED_TILES) this.aligned.delete(this.aligned.keys().next().value)
     } catch {
       this.failed.set("tile:" + key, Date.now())
     } finally {
@@ -114,7 +128,7 @@ export class LaneLayers {
     if (this.loading.has(key) || this.loading.size >= MAX_PARALLEL) return false
     const failed = this.failed.get(key)
     if (failed === undefined) return true
-    if (Date.now() - failed < RETRY_MS) {
+    if (Date.now() - failed < RETRY_MS - 100) {
       if (!this.retryTimer) this.retryTimer = setTimeout(() => { this.retryTimer = null; if (!this.closed) this.redraw() }, RETRY_MS)
       return false
     }
@@ -192,13 +206,18 @@ export class LaneLayers {
           if (this.wanted("tile:" + key)) this.loadTile(key)
           continue
         }
-        for (const f of features) if (f.k === "path") stroke(f.p, palette.aligned, 1.5, [4, 6])
+        this.aligned.delete(key); this.aligned.set(key, features)   // LRU refresh
+        if (this.show.paths !== false) {
+          for (const f of features) if (f.k === "path") stroke(f.p, palette.aligned, 1.5, [4, 6])
+        }
         // merged lines carry n, the drives behind them: one drive's line is drawn fainter than a line several agree on.
         // 'road' features (the road axis with its attributes, for the planner) are not drawn.
-        for (const n of [1, 2, 3]) {
-          ctx.globalAlpha = supportAlpha(n)
-          cased(features.filter((f) => (f.k === "line" || f.k === "edge") && Math.min(3, number(f.n) ? f.n : 3) === n)
-            .map((f) => [f.p, palette.aligned, width(WIDTH.aligned) * (f.k === "edge" ? 1.4 : 1)]))
+        if (this.show.lanes !== false) {
+          for (const n of [0, 1, 2, 3]) {
+            ctx.globalAlpha = supportAlpha(n)
+            cased(features.filter((f) => (f.k === "line" || f.k === "edge") && Math.min(3, Math.max(0, number(f.n) ? f.n : 3)) === n)
+              .map((f) => [f.p, palette.aligned, width(WIDTH.aligned) * (f.k === "edge" ? 1.4 : 1)]))
+          }
         }
         ctx.globalAlpha = 1
       }
@@ -227,8 +246,10 @@ export const LaneMapPage = {
       const d = this.daemon
       if (!d) return this.status?.plotting || this.status?.upload ? "Waiting for the device to park" : "Off"
       if (d.state === "plotting") return `Plotting ${d.current || ""}`
+      if (d.state === "replotting") return `Redrawing ${d.current || ""}`
       if (d.state === "uploading") return `Uploading ${d.current || ""}`
-      return "Idle"
+      if (d.state === "starting") return "Starting"
+      return d.replot_pending ? `Idle · ${d.replot_pending} to redraw` : "Idle"
     },
     detailed() { return this.zoom >= DETAIL_ZOOM },
     tailscale() { return this.status?.tailscale || null },
@@ -257,12 +278,15 @@ export const LaneMapPage = {
   mounted() {
     if (this.mode !== "local") return
     this.layers = markRaw(new LaneLayers({ redraw: () => this.map?.requestDraw() }))
+    this._onVis = () => { if (!document.hidden && !this.closed) { clearTimeout(this.timer); this.poll() } }
+    document.addEventListener("visibilitychange", this._onVis)
     this.poll()
   },
   beforeUnmount() {
     clearTimeout(this.timer)
+    if (this._onVis) document.removeEventListener("visibilitychange", this._onVis)
     this.closed = true
-    if (this.layers) this.layers.closed = true
+    this.layers?.close()
     this.map?.close()
   },
   methods: {
@@ -276,10 +300,13 @@ export const LaneMapPage = {
     },
     ensureMap() {
       if (this.map || !this.$refs.canvas) return
-      this.map = markRaw(new RasterMap(this.$refs.canvas, () => { this.zoom = this.map?.zoom ?? this.zoom }))
+      this.map = markRaw(new RasterMap(this.$refs.canvas, (error) => {
+        if (error) this.error = error
+        this.zoom = this.map?.zoom ?? this.zoom
+      }))
       this.map.follow = false
       this.map.afterTiles = (ctx, pixel) => { this.zoom = this.map.zoom; this.layers.draw(this.map, ctx, pixel) }
-      this.fitAll()
+      if (this.fitAll()) this.needsFit = false
     },
     async poll() {
       try {
@@ -295,7 +322,7 @@ export const LaneMapPage = {
         await this.$nextTick()
         if (this.closed) return
         this.ensureMap()
-        if (first) this.fitAll()
+        if (first || this.needsFit) this.needsFit = !this.fitAll()
         this.map?.requestDraw()
       } catch (error) {
         if (error?.status === 401) { this.unauthorized(); return }
@@ -305,11 +332,21 @@ export const LaneMapPage = {
       if (!this.closed) this.timer = setTimeout(() => this.poll(), document.hidden ? POLL_MS * 6 : POLL_MS)
     },
     frame(bboxes) {
-      if (!this.map || !bboxes.length) return
+      if (!this.map || !bboxes.length) return false
       const pts = bboxes.flatMap((b) => [{ latitude: b[0], longitude: b[1] }, { latitude: b[2], longitude: b[3] }])
-      if (this.map.fit(pts)) this.map.draw()
+      if (this.map.fit(pts)) { this.map.draw(); return true }
+      return false
     },
-    fitAll() { this.frame((this.status?.segments || []).map((s) => s.bbox)) },
+    fitAll() {
+      const segs = (this.status?.segments || []).map((s) => s.bbox)
+      if (segs.length) return this.frame(segs)
+      const a = this.status?.aligned
+      if (a?.tile_deg && a.tiles?.length) {
+        const d = a.tile_deg
+        return this.frame(a.tiles.map((k) => { const [i, j] = k.split("_").map(Number); return [i * d, j * d, (i + 1) * d, (j + 1) * d] }))
+      }
+      return false
+    },
     focus(drive) {
       // a second tap on the selected drive clears the selection
       this.selected = this.selected === drive.route ? null : drive.route
@@ -333,7 +370,10 @@ export const LaneMapPage = {
         } })
         this.hostDraft = this.hostResult.custom ? this.hostResult.host : ""
         this.hostEdited = false
-        if (this.status) Object.assign(this.status, { host: this.hostResult.host, custom_host: this.hostResult.custom })
+        if (this.status) Object.assign(this.status, { host: this.hostResult.host, custom_host: this.hostResult.custom, aligned: null })
+        this.layers?.aligned.clear()
+        clearTimeout(this.timer)
+        this.poll()
       } catch (error) {
         if (error?.status === 401) { this.unauthorized(); return }
         this.hostError = error?.message || "The lane-map host could not be saved"

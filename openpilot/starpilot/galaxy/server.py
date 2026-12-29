@@ -2948,11 +2948,18 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(400, {'error': 'Expected {"action": "enable" | "disable" | "logout"}'})
           return
         try:
-          with effect_lock:
-            if self.settings_session() != identity:
-              self.json(401, {'error': 'Sign in to Galaxy'})
-              return
-            result = lane_map_owner().tailscale_action(payload['action'])
+          if payload['action'] == 'logout':
+            with effect_lock:
+              if self.settings_session() != identity:
+                self.json(401, {'error': 'Sign in to Galaxy'})
+                return
+            result = lane_map_owner().tailscale_logout()
+          else:
+            with effect_lock:
+              if self.settings_session() != identity:
+                self.json(401, {'error': 'Sign in to Galaxy'})
+                return
+              result = lane_map_owner().tailscale_action(payload['action'])
         except (OSError, ValueError):
           self.json(503, {'error': 'Tailscale could not be changed'})
         else:
@@ -2974,7 +2981,9 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
             if self.settings_session() != identity:
               self.json(401, {'error': 'Sign in to Galaxy'})
               return
-            result = lane_map_owner().set_host(payload['host'])
+            stored, effective = lane_map_owner().save_host_only(payload['host'])
+          # Run blocking network reachability probe outside global effect_lock
+          result = lane_map_owner().check_saved_host(stored, effective)
         except ValueError as error:
           self.json(400, {'error': str(error)})
         except OSError:

@@ -34,6 +34,7 @@ BEND = (1 / 400, 1 / 150)  # 1/m, curvature over which the one gives way to the 
 GRADE_SIGMA = 3.0      # bins (12 m)
 LANES_FILTER = 9       # bins (36 m), median filter on the lane count
 EDGE_SHARE = 0.34      # of the drives behind the best-seen edge there: one that fewer saw is not the road's edge
+LINE_SHARE = 0.25      # of the drives behind the best-seen line there (when >= 3 drives saw the bin)
 ROAD_STEP = 2          # bins between points of a 'road' feature (8 m); every bin (4 m) in a bend
 # per-point keys of a 'road' feature (export.split_by_tile cuts them with the points)
 PER_POINT = ('h', 'c', 'g', 'nl', 'w', 'y', 'e')
@@ -81,7 +82,7 @@ def axis_offset(nb: int, tracks: list) -> np.ndarray:
   return np.r_[0.0, np.cumsum(dy[:-1])]
 
 
-def road_center(nb: int, lines: list, edges: list) -> np.ndarray:
+def road_center(nb: int, lines: list, edges: list, edge_y: np.ndarray | None = None) -> np.ndarray:
   """Per bin, the middle of the road from the reference: between the edges, else between the outermost lines."""
   lo, hi = np.full(nb, np.inf), np.full(nb, -np.inf)
   elo, ehi = np.full(nb, np.nan), np.full(nb, np.nan)
@@ -90,10 +91,13 @@ def road_center(nb: int, lines: list, edges: list) -> np.ndarray:
     b, yy = bins[sel], y[sel]
     np.minimum.at(lo, b, yy)
     np.maximum.at(hi, b, yy)
-  for bins, y, _, index in edges:
-    sel = (bins >= 0) & (bins < nb)
-    tgt = elo if index == 0 else ehi
-    tgt[bins[sel]] = y[sel]
+  if edge_y is not None:
+    elo, ehi = edge_y[:, 0], edge_y[:, 1]
+  else:
+    for bins, y, _, index in edges:
+      sel = (bins >= 0) & (bins < nb)
+      tgt = elo if index == 0 else ehi
+      tgt[bins[sel]] = y[sel]
   out = np.full(nb, np.nan)
   seen = hi > lo
   out[seen] = 0.5 * (lo[seen] + hi[seen])
@@ -135,26 +139,8 @@ def build(fused) -> Road:
   st = (np.arange(nb) + 0.5) * FUSE_SPACING
   lines = [track_values(t) for t in fused.tracks['line']]
   edges = [track_values(t) for t in fused.tracks['edge']]
-  c = centered(axis_offset(nb, lines + edges), road_center(nb, lines, edges))
-
-  qx, qy, qp = ref.at(st)
-  xy = np.c_[qx + c * np.sin(qp), qy - c * np.cos(qp)]
-  # moving right (c growing) turns the axis clockwise, against ENU heading. From the reference's (odometry) heading
-  # rather than the axis's points: aligned positions carry the alignment's 50 m kinks (opposite directions' curvature
-  # correlates 0.86 this way, 0.77 from the points)
-  # the road's heading at the device is the car's once the rear axle gets there
-  heading = bend_smooth(ref.at(st + LEVER)[2], -np.arctan(np.gradient(c, FUSE_SPACING)))
-  curv = np.gradient(heading, FUSE_SPACING)
-
-  grade = np.full(nb, np.nan)
-  gs, gv, gw = fused.slope
-  if len(gs):
-    b = np.clip(np.floor(gs / FUSE_SPACING).astype(int), 0, nb - 1)
-    W, WY = np.bincount(b, gw, nb), np.bincount(b, gw * gv, nb)
-    sw, swy = gaussian_filter1d(W, GRADE_SIGMA), gaussian_filter1d(WY, GRADE_SIGMA)
-    grade = np.where(sw > 1e-3, np.tan(swy / np.maximum(sw, 1e-9)), np.nan)
-
-  edge_y = np.full((nb, 2), np.nan)
+  # Filter edges by EDGE_SHARE first so single-drive stray edges cannot pull road_center off the road
+  raw_edge_y = np.full((nb, 2), np.nan)
   n = np.zeros(nb, dtype=int)
   seen_by = np.zeros((nb, 2))
   for bins, _, support, index in edges:
@@ -162,27 +148,75 @@ def build(fused) -> Road:
     np.maximum.at(seen_by[:, 0 if index == 0 else 1], bins[sel], support[sel])
   for bins, y, support, index in edges:
     sel = (bins >= 0) & (bins < nb)
-    sel[sel] = support[sel] >= EDGE_SHARE * seen_by[bins[sel], 0 if index == 0 else 1]
-    b, yy = bins[sel], y[sel] - c[bins[sel]]
     side = 0 if index == 0 else 1
-    cur = edge_y[b, side]
+    sel[sel] = support[sel] >= EDGE_SHARE * seen_by[bins[sel], side]
+    b, yy = bins[sel], y[sel]
+    cur = raw_edge_y[b, side]
     # the outermost edge where several overlap (a gore), of those enough drives saw
     better = np.isnan(cur) | ((yy < cur) if side == 0 else (yy > cur))
-    edge_y[b[better], side] = yy[better]
+    raw_edge_y[b[better], side] = yy[better]
     n[b] = np.maximum(n[b], support[sel])
+
+  c = centered(axis_offset(nb, lines + edges), road_center(nb, lines, edges, edge_y=raw_edge_y))
+
+  qx, qy, qp = ref.at(st)
+  xy = np.c_[qx + c * np.sin(qp), qy - c * np.cos(qp)]
+  # moving right (c growing) turns the axis clockwise, against ENU heading. From the reference's (odometry) heading
+  # rather than the axis's points: aligned positions carry the alignment's 50 m kinks (opposite directions' curvature
+  # correlates 0.86 this way, 0.77 from the points)
+  # the road's heading at the device is the car's once the rear axle gets there
+  if nb > 1:
+    ref_psi = ref.at(st + LEVER)[2]
+    kappa_ref = np.gradient(ref_psi, FUSE_SPACING)
+    scale = np.maximum(1.0 + c * kappa_ref, 0.2)
+    heading = bend_smooth(ref_psi, -np.arctan2(np.gradient(c, FUSE_SPACING), scale))
+    curv = np.gradient(heading, FUSE_SPACING) / scale
+  else:
+    heading = ref.at(st + LEVER)[2]
+    curv = np.zeros(nb)
+
+  grade = np.full(nb, np.nan)
+  gs, gv, gw = fused.slope
+  if len(gs):
+    b = np.clip(np.floor(gs / FUSE_SPACING).astype(int), 0, nb - 1)
+    # robust bin-wise weighted median (falls back to weighted mean) before smoothing so one bad altitude spike can't pull grade
+    bin_g = np.full(nb, np.nan)
+    bin_w = np.zeros(nb)
+    for bi in np.unique(b):
+      m = b == bi
+      vals, wts = gv[m], gw[m]
+      ok = np.isfinite(vals) & (wts > 0)
+      if ok.any():
+        o = np.argsort(vals[ok])
+        x, ww = vals[ok][o], wts[ok][o]
+        bin_g[bi] = float(np.interp(0.5, (np.cumsum(ww) - 0.5 * ww) / ww.sum(), x))
+        bin_w[bi] = float(ww.sum())
+    W = np.where(np.isfinite(bin_g), bin_w, 0.0)
+    WY = np.where(np.isfinite(bin_g), bin_w * np.nan_to_num(bin_g), 0.0)
+    sw, swy = gaussian_filter1d(W, GRADE_SIGMA), gaussian_filter1d(WY, GRADE_SIGMA)
+    grade = np.where(sw > 1e-3, np.tan(swy / np.maximum(sw, 1e-9)), np.nan)
+
+  edge_y = raw_edge_y - c[:, None]
   per_bin = [[] for _ in range(nb)]
   for bins, y, support, _ in lines:
     for b, yy, sp in zip(bins, y, support, strict=True):
       if 0 <= b < nb:
-        per_bin[b].append(yy - c[b])
+        per_bin[b].append((yy - c[b], int(sp)))
         n[b] = max(n[b], sp)
   line_y = np.full((nb, MAX_LINES), np.nan)
   raw_lanes = np.zeros(nb)
-  for b, ys in enumerate(per_bin):
-    ys = np.sort(ys)
+  for b, items in enumerate(per_bin):
+    if not items:
+      continue
+    max_sp = max(sp for _, sp in items)
+    if max_sp >= 3:
+      items = [(yy, sp) for yy, sp in items if sp >= LINE_SHARE * max_sp]
     lo, hi = edge_y[b]
-    ys = ys[~((ys < lo - EDGE_MARGIN) | (ys > hi + EDGE_MARGIN))]
-    ys = ys[:MAX_LINES]
+    items = [(yy, sp) for yy, sp in items if not ((np.isfinite(lo) and yy < lo - EDGE_MARGIN) or (np.isfinite(hi) and yy > hi + EDGE_MARGIN))]
+    if len(items) > MAX_LINES:
+      items.sort(key=lambda it: -it[1])
+      items = items[:MAX_LINES]
+    ys = np.sort([yy for yy, _ in items])
     line_y[b, :len(ys)] = ys
     w = np.diff(ys)
     raw_lanes[b] = np.count_nonzero((w >= LANE_WIDTH_RANGE[0]) & (w <= LANE_WIDTH_RANGE[1]))
@@ -200,7 +234,7 @@ def _r(a, nd):
   return [None if not np.isfinite(v) else round(float(v), nd) for v in a]
 
 
-def features(rs: list[Road], to_latlon) -> list[dict]:
+def features(rs: list[Road], to_latlon, epsg: int | None = None) -> list[dict]:
   """'road' features: the axis every ROAD_STEP bins (every bin in a bend), with per point
     h  heading, degrees clockwise from north      c  curvature, 1/m, left-positive
     g  grade, rise over run (null unknown)        nl lanes (0 unknown)
@@ -214,11 +248,15 @@ def features(rs: list[Road], to_latlon) -> list[dict]:
     if len(idx) < 2:
       continue
     lat, lon = to_latlon(r.xy[idx, 0], r.xy[idx, 1])
+    h_enu = r.heading[idx]
+    if epsg is not None:
+      from openpilot.tools.lane_map.odometry import utm_convergence
+      h_enu = h_enu - utm_convergence(lat, lon, epsg)
     widths = r.widths()
     out.append({
       'k': 'road', 'i': 0, 'n': int(np.median(r.n[idx])),
       'p': np.round(np.c_[lat, lon], DECIMALS).tolist(),
-      'h': _r((90.0 - np.degrees(r.heading[idx])) % 360.0, 1),
+      'h': _r((90.0 - np.degrees(h_enu)) % 360.0, 1),
       'c': _r(r.curv[idx], 5),
       'g': _r(r.grade[idx], 4),
       'nl': [int(v) for v in r.lanes[idx]],

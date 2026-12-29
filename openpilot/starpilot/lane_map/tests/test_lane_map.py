@@ -8,7 +8,7 @@ import pytest
 
 from openpilot.starpilot.lane_map import store
 from openpilot.starpilot.lane_map.extract import MV_X, arrays, concat, pack, unpack
-from openpilot.starpilot.lane_map.geometry import latlon_to_enu, polylines, smooth, split_runs
+from openpilot.starpilot.lane_map.geometry import GPS_POS_LAG, enu_to_latlon, latlon_to_enu, polylines, smooth, split_runs
 from openpilot.starpilot.lane_map.preview import GPS_LAG, NotPlaceable, place, preview
 
 LAT0, LON0 = 41.5, -81.4
@@ -26,8 +26,8 @@ def synthetic(heading_deg=30.0, speed=20.0, seconds=60.0, t0=1000.0, gps_noise=2
   for t in t0 + np.arange(0, seconds, 1.0):
     d = speed * (t - t0 - gps_lag)
     e, n = d * math.cos(psi) + rng.normal(0, gps_noise), d * math.sin(psi) + rng.normal(0, gps_noise)
-    lat = LAT0 + math.degrees(n / 6378137.0)
-    lon = LON0 + math.degrees(e / (6378137.0 * math.cos(math.radians(LAT0))))
+    lat, lon = enu_to_latlon(e, n, LAT0, LON0)
+    lat, lon = float(lat), float(lon)
     gps.append((t, lat, lon, 200.0, speed, (90.0 - heading_deg) % 360, 2.5, 1.0, 1.7e9 + t, 0))
   dm = [(t, 0, 0, 0, 0.01, 0.01, 0) for t in t0 + np.arange(0, seconds, 0.05)]
   mv = []
@@ -102,7 +102,7 @@ def test_preview_places_lines_at_their_offsets_despite_gps_noise():
 
 def test_preview_fits_yaw_bias_and_holds_the_gps_lag():
   # a biased yaw rate would bend the path by metres over a minute; a fitted lag would slide it along the road
-  d = synthetic(yaw_bias_dps=0.05, gps_lag=GPS_LAG, gps_noise=0.3)
+  d = synthetic(yaw_bias_dps=0.05, gps_lag=GPS_POS_LAG, gps_noise=0.3)
   pose = place(d)
   assert abs(math.degrees(pose['yaw_bias']) - 0.05) <= 0.011
   ref_e, ref_n = latlon_to_enu(*pose['ref'][:1], *pose['ref'][1:], LAT0, LON0)
@@ -206,6 +206,7 @@ def test_daemon_plots_new_segments_then_idles(tmp_path, monkeypatch):
     seg = logs / f'0000000a--0123456789--{n}'
     seg.mkdir(parents=True)
     (seg / 'rlog.zst').write_bytes(b'')
+    os.utime(seg / 'rlog.zst', (1e9, 1e9))
     os.utime(seg, (1e9, 1e9))
   (logs / '0000000a--0123456789--2').mkdir()  # no rlog: ignored
   data = synthetic()
@@ -222,6 +223,7 @@ def test_daemon_plots_new_segments_then_idles(tmp_path, monkeypatch):
   params.values['LaneMapEnabled'] = False
   (logs / '0000000a--0123456789--3').mkdir()
   (logs / '0000000a--0123456789--3' / 'rlog.zst').write_bytes(b'')
+  os.utime(logs / '0000000a--0123456789--3' / 'rlog.zst', (1e9, 1e9))
   os.utime(logs / '0000000a--0123456789--3', (1e9, 1e9))
   assert not d.step()  # plotting off: nothing new
 
@@ -351,6 +353,7 @@ def test_daemon_skips_parked_segments(tmp_path, monkeypatch):
   seg = logs / '0000000a--0123456789--0'
   seg.mkdir(parents=True)
   (seg / 'rlog.zst').write_bytes(b'')
+  os.utime(seg / 'rlog.zst', (1e9, 1e9))
   os.utime(seg, (1e9, 1e9))
   monkeypatch.setattr(daemon, 'extract_events', lambda events: synthetic(speed=0.0))
   monkeypatch.setattr(daemon, 'read_events', lambda path: [])
@@ -450,3 +453,36 @@ def test_map_belongs_to_its_host(tmp_path, monkeypatch):
   params.values['LaneMapUploadUrl'] = b
   d.current_host()
   assert store.map_host() is None and os.listdir(store.path('map', 'tiles')) == []
+
+
+def test_pack_preserves_int64_gps_with_nan():
+  d = synthetic(seconds=5.0)
+  d['gps_lat'][1] = np.nan
+  d['gps_unix'][2] = np.nan
+  buf = io.BytesIO()
+  np.savez_compressed(buf, **pack(d))
+  buf.seek(0)
+  with np.load(buf) as z:
+    assert z['gps_lat@q'].dtype == np.int64
+    u = unpack(z)
+  assert np.isnan(u['gps_lat'][1]) and np.isnan(u['gps_unix'][2])
+  assert abs(u['gps_lat'][0] - d['gps_lat'][0]) < 1e-7
+  assert abs(u['gps_unix'][0] - d['gps_unix'][0]) < 0.01
+
+
+def test_evicted_segments_are_not_replotted(tmp_path, monkeypatch):
+  from openpilot.starpilot.lane_map import daemon
+  monkeypatch.setenv('LANE_MAP_ROOT', str(tmp_path / 'lane_map'))
+  monkeypatch.setattr(store, 'PREVIEW_BUDGET', 10)
+  logs = tmp_path / 'realdata'
+  seg = logs / '0000000a--0123456789--0'
+  seg.mkdir(parents=True)
+  (seg / 'rlog.zst').write_bytes(b'')
+  os.utime(seg / 'rlog.zst', (1e9, 1e9))
+  monkeypatch.setattr(daemon, 'extract_events', lambda events: synthetic())
+  monkeypatch.setattr(daemon, 'read_events', lambda path: [])
+  d = daemon.LaneMapd(params=FakeParams(LaneMapEnabled=True, LaneMapUpload=False), log_root=str(logs))
+  assert d.step()
+  assert not d.step()
+  assert '0000000a--0123456789--0' in store.evicted()
+  assert not d.step()  # must NOT re-plot the evicted segment

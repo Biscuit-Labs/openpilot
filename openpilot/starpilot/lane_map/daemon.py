@@ -11,12 +11,15 @@ Runs offroad only (the manager stops it at ignition), at low priority, one segme
      map downloaded from another host is dropped rather than shown.
 Progress goes to the LaneMapStatus param for Galaxy.
 """
+import errno
 import io
 import json
+import math
 import os
 import re
 import time
 import traceback
+import zipfile
 
 import numpy as np
 
@@ -68,13 +71,18 @@ def closed_segments(log_root: str, now: float) -> list[tuple[str, str]]:
       continue
     d = os.path.join(log_root, name)
     try:
-      if now - os.stat(d).st_mtime < SETTLE_S or any(n.endswith('.lock') for n in os.listdir(d)):
+      if any(n.endswith('.lock') for n in os.listdir(d)):
+        continue
+      rlog = rlog_of(d)
+      if rlog is None:
+        continue
+      # Check the rlog file's own mtime (directory mtime does not update while rlog grows)
+      age = now - os.stat(rlog).st_mtime
+      if 0.0 <= age < SETTLE_S:
         continue
     except OSError:
       continue
-    rlog = rlog_of(d)
-    if rlog is not None:
-      out.append((name, rlog))
+    out.append((name, rlog))
   out.sort(key=lambda e: store.segment_key(e[0]), reverse=True)
   return out[:MAX_BACKFILL]
 
@@ -94,8 +102,9 @@ def process(name: str, rlog: str) -> str:
     if len(data['mv_t']) and len(data['gps_t']):
       store.write_atomic(store.path('extracts', name + '.npz'), buf.getvalue())  # alignment may still use it
     return str(e)
-  store.write_atomic(store.path('extracts', name + '.npz'), buf.getvalue())
+  # Write preview before extract so a crash between them never orphans an extract without a preview
   store.write_atomic(store.path('preview', name + '.json'), json.dumps(p, separators=(',', ':')).encode())
+  store.write_atomic(store.path('extracts', name + '.npz'), buf.getvalue())
   return 'plotted'
 
 
@@ -103,10 +112,10 @@ def preview_version(name: str) -> int:
   """The preview's 'v', read from its first bytes ('v' is the first key written), so a scan stays cheap."""
   try:
     with open(store.path('preview', name + '.json'), 'rb') as f:
-      head = f.read(32).decode('ascii', 'replace')
+      head = f.read(64).decode('ascii', 'replace')
   except OSError:
     return VERSION
-  m = re.match(r'\{"v":(\d+)[,}]', head)
+  m = re.match(r'\s*\{\s*"v"\s*:\s*(\d+)\s*[,}]', head)
   return int(m.group(1)) if m else 0
 
 
@@ -115,7 +124,7 @@ def replot(name: str) -> str:
   try:
     with np.load(store.path('extracts', name + '.npz')) as z:
       data = unpack(z)
-  except OSError:
+  except (OSError, zipfile.BadZipFile, EOFError, ValueError):
     return 'no extract'
   try:
     p = preview(data, name)
@@ -130,16 +139,49 @@ def replot(name: str) -> str:
   return 'replotted'
 
 
+def _bbox_head(name: str) -> list[float] | None:
+  """Read a preview's bbox without parsing its full polyline JSON."""
+  try:
+    with open(store.path('preview', name + '.json'), 'rb') as f:
+      head = f.read(512).decode('ascii', 'replace')
+  except OSError:
+    return None
+  m = re.search(r'"bbox"\s*:\s*\[([^\]]+)\]', head)
+  if not m:
+    return None
+  try:
+    vals = [float(x) for x in m.group(1).split(',')]
+  except ValueError:
+    return None
+  if len(vals) == 4 and all(math.isfinite(v) for v in vals):
+    return vals
+  return None
+
+
 def area() -> list[float] | None:
   boxes = []
   for n in store.names('preview', '.json'):
-    p = store.read_preview(n)
-    if p and p.get('bbox'):
-      boxes.append(p['bbox'])
+    b = _bbox_head(n)
+    if b is not None:
+      boxes.append(b)
   if not boxes:
     return None
   a = np.asarray(boxes)
   return [float(a[:, 0].min()), float(a[:, 1].min()), float(a[:, 2].max()), float(a[:, 3].max())]
+
+
+def tile_keys_for_previews(deg: float = 0.05) -> list[str]:
+  """Union of tile keys covered by previews, ordered newest segments first so road trips cannot crowd out commute tiles."""
+  seen: dict[str, None] = {}
+  for n in sorted(store.names('preview', '.json'), key=store.segment_key, reverse=True):
+    b = _bbox_head(n)
+    if b is None:
+      continue
+    lat0, lon0, lat1, lon1 = b
+    for i in range(int(math.floor(lat0 / deg)), int(math.floor(lat1 / deg)) + 1):
+      for j in range(int(math.floor(lon0 / deg)), int(math.floor(lon1 / deg)) + 1):
+        seen.setdefault(f'{i}_{j}', None)
+  return list(seen)
 
 
 class LaneMapd:
@@ -157,9 +199,28 @@ class LaneMapd:
     self.upload_retry_at = 0.0
     self.upload_failures = 0
     self.map_sync_at = 0.0
+    self.map_failures = 0
     self.status = {'state': 'starting', 'last_error': None, 'host': None}
+    self._last_published = None
+    self._budget_dirty = True
     self.stale: list[str] | None = None  # previews to redraw, newest last; found on first use
     store.drop_legacy_upload_markers()
+
+  def _resources_ok(self) -> bool:
+    if self.sm is None:
+      return True
+    self.sm.update(0)
+    ds = self.sm['deviceState']
+    try:
+      from openpilot.cereal import log
+      if ds.thermalStatus >= log.DeviceState.ThermalStatus.yellow:
+        return False
+    except Exception:
+      pass
+    free = getattr(ds, 'freeSpacePercent', None)
+    if free is not None and free < 5:
+      return False
+    return True
 
   # ---- conditions
   def network_ok(self) -> bool:
@@ -194,7 +255,9 @@ class LaneMapd:
 
   # ---- work
   def plot_one(self) -> bool:
-    done = store.names('extracts', '.npz') | store.names('preview', '.json') | store.names('skipped')
+    if not self._resources_ok():
+      return False
+    done = store.names('extracts', '.npz') | store.names('preview', '.json') | store.names('skipped') | store.evicted()
     now = time.time()  # noqa: TID251  compared with file mtimes
     for name, rlog in closed_segments(self.log_root, now):
       if name in done:
@@ -204,18 +267,36 @@ class LaneMapd:
       self.publish()
       try:
         result = process(name, rlog)
+      except MemoryError:
+        cloudlog.warning('lane_mapd: out of memory while plotting; will retry later')
+        self.status.pop('current', None)
+        return False
+      except OSError as e:
+        if e.errno == errno.ENOSPC:
+          cloudlog.warning('lane_mapd: disk full while plotting; will retry later')
+          self.status.pop('current', None)
+          return False
+        store.mark('skipped', name, f'{type(e).__name__}: {e}'[:200])
+        cloudlog.exception('lane_mapd: plotting failed')
+        result = 'error'
       except Exception as e:  # a corrupt log must not stop the rest
         store.mark('skipped', name, f'{type(e).__name__}: {e}'[:200])
         cloudlog.exception('lane_mapd: plotting failed')
         result = 'error'
       cloudlog.event('lane_mapd_segment', segment=name, result=result)
       self.status.pop('current', None)
+      self._budget_dirty = True
       return True
     return False
 
   def replot_one(self) -> bool:
     if self.stale is None:
-      self.stale = sorted((n for n in store.names('preview', '.json') if preview_version(n) < VERSION), key=store.segment_key)
+      previews = store.names('preview', '.json')
+      extracts = store.names('extracts', '.npz')
+      skipped = store.names('skipped')
+      orphaned = (extracts - previews - skipped) - store.evicted()
+      old_ver = {n for n in previews if preview_version(n) < VERSION}
+      self.stale = sorted(old_ver | orphaned, key=store.segment_key)
     while self.stale:
       name = self.stale.pop()
       if not os.path.isfile(store.path('extracts', name + '.npz')):
@@ -230,6 +311,7 @@ class LaneMapd:
         result = f'error: {type(e).__name__}'
       cloudlog.event('lane_mapd_replot', segment=name, result=result)
       self.status.pop('current', None)
+      self._budget_dirty = True
       return True
     return False
 
@@ -239,7 +321,7 @@ class LaneMapd:
     if base != self.seen_host:
       # a new host (set in Galaxy) is tried right away, not after the old one's backoff, and the old host's map goes
       self.seen_host = base
-      self.upload_retry_at, self.upload_failures, self.map_sync_at = 0.0, 0, 0.0
+      self.upload_retry_at, self.upload_failures, self.map_sync_at, self.map_failures = 0.0, 0, 0.0, 0
       if store.map_host() != base:
         store.clear_map()
         self.status.pop('map_tiles', None)
@@ -253,7 +335,13 @@ class LaneMapd:
     pending = sorted(store.names('extracts', '.npz') - store.uploaded(base), key=store.segment_key, reverse=True)
     if not pending or not self.network_ok():
       return False
-    client = self.get_client()
+    try:
+      client = self.get_client()
+    except Exception as e:
+      self.upload_failures += 1
+      self.upload_retry_at = self.clock() + BACKOFF_S[min(self.upload_failures, len(BACKOFF_S)) - 1]
+      self.status['last_error'] = f'upload: {e}'[:300]
+      return False
     if client is None:
       return False
     name = pending[0]
@@ -297,14 +385,25 @@ class LaneMapd:
   def sync_map(self):
     if self.clock() < self.map_sync_at or not self.network_ok():
       return
-    client = self.get_client()
+    try:
+      client = self.get_client()
+    except Exception as e:
+      self.map_failures += 1
+      self.map_sync_at = self.clock() + BACKOFF_S[min(self.map_failures, len(BACKOFF_S)) - 1]
+      self.status['last_error'] = f'map: {e}'[:300]
+      return
     if client is None:
       return
-    self.map_sync_at = self.clock() + MAP_SYNC_S
     try:
-      self.status['map_tiles'] = client.sync_map(area())
+      self.status['map_tiles'] = client.sync_map(area(), tile_keys=tile_keys_for_previews())
       self.status['map_synced'] = int(time.time())  # noqa: TID251  shown as a date
+      self.map_failures = 0
+      self.map_sync_at = self.clock() + MAP_SYNC_S
+      if str(self.status.get('last_error') or '').startswith('map:'):
+        self.status['last_error'] = None
     except Exception as e:
+      self.map_failures += 1
+      self.map_sync_at = self.clock() + BACKOFF_S[min(self.map_failures, len(BACKOFF_S)) - 1]
       self.status['last_error'] = f'map: {e}'[:300]
       cloudlog.warning(f'lane_mapd: map sync failed: {e}')
 
@@ -312,14 +411,19 @@ class LaneMapd:
     previews = store.names('preview', '.json')
     extracts = store.names('extracts', '.npz')
     uploaded = store.uploaded(self.current_host())
-    self.status.update({
+    snapshot = {
+      **self.status,
       'plotting': self.params.get_bool('LaneMapEnabled'),
       'upload': self.params.get_bool('LaneMapUpload'),
       'plotted': len(previews), 'skipped': len(store.names('skipped')),
       'upload_pending': len(extracts - uploaded), 'uploaded': len(uploaded),
       'replot_pending': len(self.stale or ()),
-      'updated': int(time.time()),  # noqa: TID251  shown as a date
-    })
+    }
+    self.status.update(snapshot)
+    if snapshot == self._last_published:
+      return
+    self._last_published = dict(snapshot)
+    self.status['updated'] = int(time.time())  # noqa: TID251  shown as a date
     try:
       self.params.put('LaneMapStatus', self.status)
     except Exception:
@@ -335,7 +439,9 @@ class LaneMapd:
       if not worked:
         self.sync_map()
     if not worked:
-      store.enforce_budgets(store.uploaded(self.current_host()))
+      if self._budget_dirty:
+        store.enforce_budgets(store.uploaded(self.current_host()))
+        self._budget_dirty = False
       self.status['state'] = 'idle'
     self.publish()
     return worked

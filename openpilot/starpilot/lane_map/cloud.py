@@ -13,10 +13,12 @@ checks against the registered key. No shared secret is stored on the device or i
 A host on the user's tailnet (http://100.x.y.z:port or a *.ts.net name) is reached through tailnetd's local proxy
 (starpilot/tailnet); every other host goes the normal way.
 """
+import hashlib
 import json
 import os
 import re
 import time
+from urllib.parse import urlsplit
 
 import requests
 
@@ -46,15 +48,24 @@ HOST_RE = re.compile(rf'^https://[A-Za-z0-9.-]{{1,253}}(?::\d{{1,5}})?$|^http://
 
 
 def normalize_host(value: str) -> str:
-  """The host as stored: scheme and authority only, no trailing slash. '' means the built-in default.
+  """The host as stored: scheme and authority only (lowercased), no trailing slash. '' means the built-in default.
   Raises ValueError for anything else."""
   value = value.strip().rstrip('/')
   if value.endswith('/v1'):
     value = value[:-3].rstrip('/')
-  if value and not HOST_RE.match(value):
+  if not value:
+    return ''
+  if not HOST_RE.match(value):
     raise ValueError('Enter an https:// address with no path, like https://lane-map.example.workers.dev, '
                      'or http:// with a local network or Tailscale IP, like http://192.168.1.10:8790 or http://100.101.102.103:8790')
-  return value
+  parts = urlsplit(value)
+  port = parts.port
+  if port is not None and not (1 <= port <= 65535):
+    raise ValueError('Port must be between 1 and 65535')
+  host_l = (parts.hostname or '').lower()
+  if not host_l or '..' in host_l:
+    raise ValueError('Invalid hostname')
+  return f'{parts.scheme.lower()}://{host_l}' + (f':{port}' if port is not None else '')
 
 
 def host(params) -> str:
@@ -80,7 +91,11 @@ def session_for(base: str) -> requests.Session:
 def check_host(base: str, session=None) -> str | None:
   """None when base answers as a lane-map host, else why not."""
   try:
-    r = (session or session_for(base)).get(f'{base}/v1', timeout=8, headers={'User-Agent': 'lane_mapd'})
+    if session is not None:
+      r = session.get(f'{base}/v1', timeout=8, headers={'User-Agent': 'lane_mapd'})
+    else:
+      with session_for(base) as s:
+        r = s.get(f'{base}/v1', timeout=8, headers={'User-Agent': 'lane_mapd'})
     if r.status_code == 200 and r.json().get('service') == 'lane-map':
       return None
     return f'{base} answered HTTP {r.status_code}, not as a lane-map host'
@@ -143,6 +158,8 @@ class Client:
   def token(self) -> str:
     import jwt
     now = int(time.time())  # noqa: TID251  JWT times are wall-clock seconds
+    if now < 1_700_000_000:
+      raise HostError('device clock is not synced yet')
     return jwt.encode({'identity': self.dongle_id, 'aud': 'lane-map', 'iat': now, 'nbf': now, 'exp': now + 3600},
                       self.private, algorithm=self.alg)
 
@@ -164,19 +181,24 @@ class Client:
       raise HostError(f'upload {segment}: HTTP {r.status_code} {r.text[:200]}')
 
   def _get(self, url: str, limit: int) -> bytes:
-    r = self.session.get(url, timeout=TIMEOUT, stream=True)
-    if r.status_code == 404:
-      raise FileNotFoundError(url)
-    if r.status_code != 200:
-      raise HostError(f'GET {url}: HTTP {r.status_code}')
-    data = r.raw.read(limit + 1, decode_content=True)
-    if len(data) > limit:
-      raise HostError(f'GET {url}: larger than {limit} bytes')
-    return data
+    with self.session.get(url, timeout=TIMEOUT, stream=True) as r:
+      if r.status_code == 404:
+        raise FileNotFoundError(url)
+      if r.status_code != 200:
+        raise HostError(f'GET {url}: HTTP {r.status_code}')
+      buf = bytearray()
+      for chunk in r.iter_content(65536):
+        if not chunk:
+          continue
+        buf.extend(chunk)
+        if len(buf) > limit:
+          raise HostError(f'GET {url}: larger than {limit} bytes')
+      return bytes(buf)
 
-  def sync_map(self, area: list[float] | None) -> int:
-    """Download the aligned map's tiles that touch area [lat0, lon0, lat1, lon1]. Returns the tile count kept.
-    The local map is this host's only: a host without a map leaves none, and another host's tiles are replaced."""
+  def sync_map(self, area: list[float] | None, tile_keys: list[str] | None = None) -> int:
+    """Download the aligned map's tiles that touch `area` [lat0, lon0, lat1, lon1] or are in priority-ordered
+    `tile_keys`. Validates tile JSON, skips unchanged tiles by sha256, and swaps index.json only after all tiles
+    succeed. Returns the tile count kept."""
     try:
       raw = self._get(f'{self.base}/v1/map/index.json', MAX_INDEX_BYTES)
     except FileNotFoundError:
@@ -186,17 +208,6 @@ class Client:
     deg = float(index.get('tile_deg', 0.05))
     version = str(index.get('version', ''))
     tiles = index.get('tiles', {})
-    if area is None or not (0.001 <= deg <= 1.0):
-      return 0
-    want = []
-    for key in tiles:
-      if not store.TILE_RE.match(key):
-        continue
-      i, j = (int(v) for v in key.split('_'))
-      lat0, lon0 = i * deg, j * deg
-      if lat0 <= area[2] and lat0 + deg >= area[0] and lon0 <= area[3] and lon0 + deg >= area[1]:
-        want.append(key)
-    want = want[:MAX_TILES]
     local = store.path('map')
     try:
       with open(os.path.join(local, 'index.json')) as f:
@@ -204,17 +215,52 @@ class Client:
     except (OSError, ValueError):
       have = {}
     same_host = isinstance(have, dict) and have.get('host') == self.base
+    if (area is None and not tile_keys) or not (0.001 <= deg <= 1.0):
+      if not same_host:
+        store.clear_map()
+      return 0
+    if tile_keys:
+      want = [k for k in tile_keys if k in tiles and store.TILE_RE.match(k)]
+    else:
+      want = []
+      for key in tiles:
+        if not store.TILE_RE.match(key):
+          continue
+        i, j = (int(v) for v in key.split('_'))
+        lat0, lon0 = i * deg, j * deg
+        if lat0 <= area[2] and lat0 + deg >= area[0] and lon0 <= area[3] and lon0 + deg >= area[1]:
+          want.append(key)
+    want = want[:MAX_TILES]
     if not same_host:
       store.clear_map()
     have_version = have.get('version') if same_host else None
+    have_shas = have.get('shas', {}) if same_host and isinstance(have.get('shas'), dict) else {}
+    tiles_dir = os.path.join(local, 'tiles')
+    os.makedirs(tiles_dir, exist_ok=True)
+    # Download & validate all updated tiles before replacing existing ones so interrupted syncs never mix versions
+    staged: list[tuple[str, bytes, str]] = []
+    shas: dict[str, str] = {}
     for key in want:
-      dest = os.path.join(local, 'tiles', key + '.json')
-      if have_version == version and os.path.exists(dest):
+      dest = os.path.join(tiles_dir, key + '.json')
+      remote_sha = str(tiles.get(key, {}).get('sha256', '')) if isinstance(tiles.get(key), dict) else ''
+      if os.path.exists(dest) and ((have_version == version) or (remote_sha and have_shas.get(key) == remote_sha)):
+        shas[key] = remote_sha or have_shas.get(key, '')
         continue
-      store.write_atomic(dest, self._get(f'{self.base}/v1/map/tiles/{key}.json', MAX_TILE_BYTES))
-    for name in os.listdir(os.path.join(local, 'tiles')) if os.path.isdir(os.path.join(local, 'tiles')) else []:
+      body = self._get(f'{self.base}/v1/map/tiles/{key}.json', MAX_TILE_BYTES)
+      parsed = json.loads(body)
+      if not isinstance(parsed, dict) or not isinstance(parsed.get('features'), list):
+        raise HostError(f'tile {key}: invalid JSON format')
+      sha = remote_sha or hashlib.sha256(body).hexdigest()[:16]
+      staged.append((dest, body, sha))
+      shas[key] = sha
+    for dest, body, _ in staged:
+      store.write_atomic(dest, body)
+    for name in os.listdir(tiles_dir):
       if name.endswith('.json') and name[:-5] not in want:
-        os.unlink(os.path.join(local, 'tiles', name))
+        try:
+          os.unlink(os.path.join(tiles_dir, name))
+        except OSError:
+          pass
     store.write_atomic(os.path.join(local, 'index.json'),
-                       json.dumps({'host': self.base, 'version': version, 'tile_deg': deg, 'tiles': sorted(want)}).encode())
+                       json.dumps({'host': self.base, 'version': version, 'tile_deg': deg, 'tiles': sorted(want), 'shas': shas}).encode())
     return len(want)

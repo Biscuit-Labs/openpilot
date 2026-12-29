@@ -10,9 +10,31 @@ const LINES_ZOOM = 12          // LaneLayers draws the shared map from this zoom
 const LANE_ZOOM = 17
 const TILE_PX = 256
 const MAX_BITMAPS = 128
+const MAX_OSM_CONCURRENT = 4
 const AREA = { fill: "rgba(192, 139, 255, 0.22)", stroke: "rgba(192, 139, 255, 0.8)" }
+const TURN_DRIVER = "#38d9a9"
+const TURN_CAR_ONLY = "#ffb547"
 
 const $ = (id) => document.getElementById(id)
+
+// Semaphore to cap concurrent requests to tile.openstreetmap.org
+let osmInFlight = 0
+const osmQueue = []
+async function fetchOsmTile(url, signal) {
+  if (osmInFlight >= MAX_OSM_CONCURRENT) {
+    await new Promise((resolve) => osmQueue.push(resolve))
+  }
+  osmInFlight++
+  try {
+    if (signal.aborted) throw new Error("aborted")
+    const response = await fetch(url, { signal })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    return await createImageBitmap(await response.blob())
+  } finally {
+    osmInFlight--
+    if (osmQueue.length) osmQueue.shift()()
+  }
+}
 
 async function getJson(path, options) {
   const response = await fetch(path, options)
@@ -27,17 +49,19 @@ class StreetMap extends RasterMap {
     this.pending.set(key, controller)
     const theme = this.theme
     const timer = setTimeout(() => controller.abort("timeout"), 15000)
+    const created = []
     try {
       const [z, x, y] = key.split("/").map(Number)
       const parts = await Promise.all([[0, 0], [1, 0], [0, 1], [1, 1]].map(async ([dx, dy]) => {
-        const response = await fetch(`${BASEMAP}/${z + 1}/${2 * x + dx}/${2 * y + dy}.png`, { signal: controller.signal })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        return [await createImageBitmap(await response.blob()), dx, dy]
+        const bmp = await fetchOsmTile(`${BASEMAP}/${z + 1}/${2 * x + dx}/${2 * y + dy}.png`, controller.signal)
+        created.push(bmp)
+        return [bmp, dx, dy]
       }))
       const canvas = document.createElement("canvas")
       canvas.width = canvas.height = 2 * TILE_PX
       const ctx = canvas.getContext("2d")
       for (const [image, dx, dy] of parts) { ctx.drawImage(image, dx * TILE_PX, dy * TILE_PX); image.close() }
+      created.length = 0
       if (theme === "dark") {
         // OpenStreetMap has no dark style: invert it, then drop the colour
         for (const [mode, color] of [["difference", "#fff"], ["saturation", "#808080"]]) {
@@ -56,6 +80,7 @@ class StreetMap extends RasterMap {
       }
       this.changed("")
     } catch {
+      for (const bmp of created) { try { bmp.close() } catch {} }
       // still pending under this controller: a real failure or a timeout, not a tile that was panned away
       if (this.pending.get(key) === controller) {
         this.failed.add(key)
@@ -84,11 +109,58 @@ const map = new StreetMap($("map"), (error) => {
   if (error !== undefined) { basemapError = error; showHint() }
 })
 map.follow = false
+const layerState = { lanes: true, paths: true, turns: true }
 const layers = new LaneLayers({
   // LaneLayers asks for Galaxy's API paths; the version keeps a rebuilt map from being drawn from the browser's cache
   fetcher: (path) => getJson(`./v1/map/tiles/${path.split("/").pop()}?v=${encodeURIComponent(index.version)}`),
   redraw: () => map.requestDraw(),
 })
+layers.show.turns = true
+
+function drawTurns(ctx, pixel) {
+  if (!layerState.turns || !index || map.zoom < LINES_ZOOM) return
+  const view = layers.view(map)
+  const deg = index.tile_deg
+  ctx.save()
+  ctx.lineCap = ctx.lineJoin = "round"
+  for (const key of index.tiles) {
+    const [i, j] = key.split("_").map(Number)
+    if (i * deg > view[2] || (i + 1) * deg < view[0] || j * deg > view[3] || (j + 1) * deg < view[1]) continue
+    const features = layers.aligned.get(key)
+    if (!features) continue
+    for (const f of features) {
+      if (f.k !== "turn" || !Array.isArray(f.p) || f.p.length < 2) continue
+      const driver = (f.nh || 0) > 0
+      ctx.beginPath()
+      f.p.forEach(([latitude, longitude], k) => {
+        const xy = pixel({ latitude, longitude })
+        if (k) ctx.lineTo(xy[0], xy[1])
+        else ctx.moveTo(xy[0], xy[1])
+      })
+      ctx.setLineDash(driver ? [] : [5, 5])
+      ctx.strokeStyle = driver ? TURN_DRIVER : TURN_CAR_ONLY
+      ctx.lineWidth = map.zoom >= 15 ? 3 : 2
+      ctx.globalAlpha = 0.85
+      ctx.stroke()
+    }
+  }
+  ctx.restore()
+}
+
+function updateSummary() {
+  if (!index) return
+  let turns = 0, driverTurns = 0
+  for (const features of layers.aligned.values()) {
+    for (const f of features) {
+      if (f.k === "turn") {
+        turns++
+        if ((f.nh || 0) > 0) driverTurns++
+      }
+    }
+  }
+  const extra = turns ? ` · ${driverTurns}/${turns} driver turns loaded` : ""
+  $("summary").textContent = `${index.tiles.length} map tiles · version ${index.version}${extra}`
+}
 
 function showHint() {
   const text = mapError || basemapError || (index?.tiles.length && map.zoom < LINES_ZOOM ? "Zoom in to see lane lines" : "")
@@ -116,7 +188,10 @@ map.afterTiles = (ctx, pixel) => {
       ctx.strokeRect(a[0], b[1], b[0] - a[0], a[1] - b[1])
     }
   }
+  layers.show.aligned = layerState.lanes || layerState.paths
   layers.draw(map, ctx, pixel)
+  drawTurns(ctx, pixel)
+  updateSummary()
   showHint()
 }
 
@@ -125,7 +200,7 @@ async function poll() {
     const next = await getJson("./v1/map/index.json", { cache: "no-cache" })
     index = { version: String(next.version), tile_deg: next.tile_deg, tiles: Object.keys(next.tiles) }
     layers.setStatus({ segments: [], aligned: index })
-    $("summary").textContent = `${index.tiles.length} map tiles · version ${index.version}`
+    updateSummary()
     mapError = ""
     if (!fitted) fit()
   } catch (error) {
@@ -141,4 +216,12 @@ $("fit").addEventListener("click", fit)
 $("in").addEventListener("click", () => map.changeZoom(1))
 $("out").addEventListener("click", () => map.changeZoom(-1))
 $("lanes").addEventListener("click", () => { map.zoom = LANE_ZOOM; map.draw() })
+for (const [id, key] of [["toggle-lanes", "lanes"], ["toggle-paths", "paths"], ["toggle-turns", "turns"]]) {
+  $(id)?.addEventListener("click", (e) => {
+    layerState[key] = !layerState[key]
+    e.currentTarget.setAttribute("aria-pressed", String(layerState[key]))
+    if (layers.show) layers.show[key] = layerState[key]
+    map.requestDraw()
+  })
+}
 poll()

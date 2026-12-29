@@ -13,11 +13,16 @@ import math
 import numpy as np
 
 EARTH_R = 6378137.0
+WGS84_A = 6378137.0
+WGS84_E2 = 0.0066943799901413165
 MIN_LINE_PROB = 0.5
 MAX_EDGE_STD = 1.0      # m
 MIN_SPEED = 3.0         # m/s; lines are not plotted while creeping or stopped
 SPACING = 4.0           # m of travel between plotted points
 MAX_STEP = 15.0         # m between consecutive points of one polyline; more is a break
+MAX_PSI_JUMP = math.pi / 4
+MAX_PROJ_STEP = 12.0    # m a lookahead projection may move from its initial station guess
+MAX_PROJ_HEADING = math.pi / 3
 MIN_POINTS = 3
 DECIMALS = 6            # ~0.1 m
 # fusing lookahead samples (polylines)
@@ -25,6 +30,8 @@ FUSE_SPACING = 4.0      # m, station bin along the path; one output point per bi
 LOOKAHEAD_STD = 0.01    # m per m ahead, added to the model's std: pose heading and the model's far-field error
 FLOOR_STD = 0.05        # m, so a near-zero model std cannot outweigh everything else
 CLUSTER_GAP = 1.0       # m, laterals further apart than this in one bin are different lines
+CLUSTER_BIN = 0.1       # m, histogram bin width for density-based mode splitting
+VALLEY_RATIO = 0.35     # valley density / lower adjacent peak density required to split two nearby peaks
 LINK_STEP = 0.5         # m per bin, the most a line may move sideways from bin to bin (a lane change is ~0.15)
 MAX_BIN_GAP = 1         # empty bins a track may skip
 MIN_OBS = 3             # samples for a bin's cluster to count
@@ -59,15 +66,25 @@ def side_step(v, dpsi):
   return (LEVER - SLIP * np.square(v)) * dpsi
 
 
+def _wgs84_radii(ref_lat: float) -> tuple[float, float]:
+  """Meridional (M) and prime-vertical (N) radii of curvature on WGS84 at ref_lat (degrees)."""
+  sin_lat = math.sin(math.radians(ref_lat))
+  denom = 1.0 - WGS84_E2 * sin_lat * sin_lat
+  sqrt_d = math.sqrt(denom)
+  return WGS84_A * (1.0 - WGS84_E2) / (denom * sqrt_d), WGS84_A / sqrt_d
+
+
 def enu_to_latlon(e, n, ref_lat: float, ref_lon: float):
-  lat = ref_lat + np.degrees(np.asarray(n) / EARTH_R)
-  lon = ref_lon + np.degrees(np.asarray(e) / (EARTH_R * math.cos(math.radians(ref_lat))))
+  m_rad, n_rad = _wgs84_radii(ref_lat)
+  lat = ref_lat + np.degrees(np.asarray(n) / m_rad)
+  lon = ref_lon + np.degrees(np.asarray(e) / (n_rad * max(1e-6, math.cos(math.radians(ref_lat)))))
   return lat, lon
 
 
 def latlon_to_enu(lat, lon, ref_lat: float, ref_lon: float):
-  n = np.radians(np.asarray(lat) - ref_lat) * EARTH_R
-  e = np.radians(np.asarray(lon) - ref_lon) * EARTH_R * math.cos(math.radians(ref_lat))
+  m_rad, n_rad = _wgs84_radii(ref_lat)
+  n = np.radians(np.asarray(lat) - ref_lat) * m_rad
+  e = np.radians(np.asarray(lon) - ref_lon) * n_rad * max(1e-6, math.cos(math.radians(ref_lat)))
   return e, n
 
 
@@ -104,9 +121,13 @@ class StationPath:
     idx = np.flatnonzero(ok)
     self.s, keep = np.unique(s[idx], return_index=True)
     self.x, self.y = xy[idx][keep].T
-    self.psi = np.unwrap(psi[idx][keep])
-    # stations where the path jumps (a data gap): an observation must not be carried across one
-    jump = np.hypot(np.diff(self.x), np.diff(self.y)) > MAX_STEP
+    raw_psi = psi[idx][keep]
+    self.psi = np.unwrap(raw_psi)
+    # stations where the path jumps (a data gap or slow U-turn): an observation must not be carried across one
+    dpsi = np.abs(np.arctan2(np.sin(np.diff(raw_psi)), np.cos(np.diff(raw_psi))))
+    jump = ((np.hypot(np.diff(self.x), np.diff(self.y)) > MAX_STEP) |
+            (np.diff(self.s) > MAX_STEP) |
+            (dpsi > MAX_PSI_JUMP))
     self.gaps = self.s[1:][jump]
 
   def at(self, st):
@@ -167,8 +188,14 @@ def observe(path: StationPath, xy, psi, s, frames, mv_x, offsets, weights):
   st0 = d['s_from'] + d['x']
   inside = (st0 >= path.s[0]) & (st0 <= path.s[-1])
   d = {k: v[inside] for k, v in d.items()}
-  st, lat = project(path, d['px'], d['py'], st0[inside])
-  keep = (st >= path.s[0]) & (st <= path.s[-1]) & (path.stretch(st) == path.stretch(d['s_from']))
+  st0_in = st0[inside]
+  st, lat = project(path, d['px'], d['py'], st0_in)
+  _, _, qp = path.at(st)
+  dpsi = np.abs(np.arctan2(np.sin(qp - d['psi_from']), np.cos(qp - d['psi_from'])))
+  keep = ((st >= path.s[0]) & (st <= path.s[-1]) &
+          (path.stretch(st) == path.stretch(d['s_from'])) &
+          (np.abs(st - st0_in) <= MAX_PROJ_STEP) &
+          (dpsi <= MAX_PROJ_HEADING))
   return st[keep], lat[keep], d['w'][keep], d['j'][keep]
 
 
@@ -193,12 +220,65 @@ def consensus(cid: np.ndarray, g: np.ndarray, lat: np.ndarray, w: np.ndarray) ->
   return w * share[inv]
 
 
+def _cluster_bin_modes(lat: np.ndarray, w: np.ndarray) -> np.ndarray:
+  """Return boolean mask marking the start of each cluster in a sorted 1D lateral slice using density modes.
+
+  First splits on hard gaps > CLUSTER_GAP; within any wider span (e.g. sparse outliers bridging two lane lines
+  across hundreds of drives), builds a smoothed weighted histogram and splits at significant valleys between peaks.
+  """
+  n = len(lat)
+  first = np.zeros(n, dtype=bool)
+  if n == 0:
+    return first
+  first[0] = True
+  hard = np.flatnonzero(np.diff(lat) > CLUSTER_GAP) + 1
+  first[hard] = True
+  starts = np.flatnonzero(first)
+  ends = np.r_[starts[1:], n]
+  for a, e in zip(starts, ends, strict=True):
+    span = lat[e - 1] - lat[a]
+    if e - a < 2 * MIN_OBS or span <= 1.8 * CLUSTER_GAP:
+      continue
+    nb = int(math.ceil(span / CLUSTER_BIN)) + 1
+    if nb < 7 or nb > 2000:
+      continue
+    idx = np.clip(np.round((lat[a:e] - lat[a]) / CLUSTER_BIN).astype(np.int64), 0, nb - 1)
+    hist = np.bincount(idx, weights=w[a:e], minlength=nb)
+    # smooth with a narrow Gaussian (~0.2 m sigma) so single-sample noise does not create false valleys
+    k = np.exp(-0.5 * (np.arange(-6, 7) / 2.0) ** 2)
+    dens = np.convolve(hist, k, mode='same')
+    # find local peaks separated by at least CLUSTER_GAP
+    peaks = [i for i in range(1, nb - 1) if dens[i] > 0 and dens[i] >= dens[i - 1] and dens[i] >= dens[i + 1]]
+    if len(peaks) < 2:
+      continue
+    peaks.sort(key=lambda i: -dens[i])
+    kept = []
+    min_sep = max(1, int(round(CLUSTER_GAP / CLUSTER_BIN)))
+    for p in peaks:
+      if all(abs(p - q) >= min_sep for q in kept):
+        kept.append(p)
+    if len(kept) < 2:
+      continue
+    kept.sort()
+    splits = []
+    for p0, p1 in zip(kept[:-1], kept[1:], strict=True):
+      v = p0 + int(np.argmin(dens[p0:p1 + 1]))
+      if dens[v] <= VALLEY_RATIO * min(dens[p0], dens[p1]):
+        splits.append(lat[a] + v * CLUSTER_BIN)
+    for sv in splits:
+      pos = a + int(np.searchsorted(lat[a:e], sv))
+      if a < pos < e:
+        first[pos] = True
+  return first
+
+
 def tracks(st, lat, w, j, m: int, groups=None, spacing: float = FUSE_SPACING) -> list[tuple]:
   """Group observations into continuous lines along the path: (bins, sum of weights, weighted lateral sum, index,
   support), support being the number of distinct groups (drives) seen in each bin (all 1 without groups).
 
-  Per station bin the laterals are split into clusters wherever neighbours are more than CLUSTER_GAP apart, so a line
-  is identified by where it is on the road, not by the model's line index (which shifts by one at each lane change).
+  Per station bin the laterals are split into clusters using density modes (and hard CLUSTER_GAP breaks), so a line
+  is identified by where it is on the road, not by the model's line index (which shifts by one at each lane change),
+  and sparse outliers across many drives cannot bridge adjacent lines.
   Clusters are then linked bin to bin to the nearest open track within LINK_STEP per bin. A track's index is the
   model index that contributed most of its weight."""
   if len(st) == 0:
@@ -207,7 +287,10 @@ def tracks(st, lat, w, j, m: int, groups=None, spacing: float = FUSE_SPACING) ->
   b = np.floor(st / spacing).astype(np.int64)
   order = np.lexsort((lat, b))
   b, lat, w, j, g = b[order], lat[order], w[order], j[order], g[order]
-  first = np.r_[True, (np.diff(b) != 0) | (np.diff(lat) > CLUSTER_GAP)]
+  first = np.zeros(len(b), dtype=bool)
+  bin_starts = np.flatnonzero(np.r_[True, np.diff(b) != 0])
+  for a, e in zip(bin_starts, np.r_[bin_starts[1:], len(b)], strict=True):
+    first[a:e] = _cluster_bin_modes(lat[a:e], w[a:e])
   cid = np.cumsum(first) - 1
   nc = int(cid[-1]) + 1
   if groups is not None:
@@ -220,7 +303,7 @@ def tracks(st, lat, w, j, m: int, groups=None, spacing: float = FUSE_SPACING) ->
   pairs_cg = np.unique(cid * (int(g.max()) + 1) + g)
   support = np.bincount(pairs_cg // (int(g.max()) + 1), minlength=nc)
   cb = b[first]
-  mean = WY / W
+  mean = WY / np.maximum(W, 1e-12)
 
   open_, done = [], []    # [last bin, last lateral, member clusters]
   starts = np.flatnonzero(np.r_[True, np.diff(cb) != 0])
@@ -230,7 +313,7 @@ def tracks(st, lat, w, j, m: int, groups=None, spacing: float = FUSE_SPACING) ->
     for t in open_:
       (done if here - t[0] > MAX_BIN_GAP + 1 else keep).append(t)
     open_ = keep
-    cand = [c for c in range(a, e) if count[c] >= MIN_OBS]
+    cand = [c for c in range(a, e) if count[c] >= MIN_OBS and W[c] > 0]
     pairs = sorted((abs(mean[c] - t[1]), c, k) for c in cand for k, t in enumerate(open_))
     used_c, used_t = set(), set()
     for dist, c, k in pairs:
@@ -262,11 +345,14 @@ def smooth(bins: np.ndarray, W: np.ndarray, WY: np.ndarray, sigma: float = SMOOT
   return np.convolve(dy, k, 'full')[i + r] / np.convolve(dw, k, 'full')[i + r]
 
 
-def track_pieces(path: StationPath, bins, W, WY) -> list[tuple[np.ndarray, slice]]:
+def track_pieces(path: StationPath, bins, W, WY, ws: np.ndarray | None = None) -> list[tuple[np.ndarray, slice]]:
   """A track as world points (one per bin, smoothed), cut where it skips more than MAX_BIN_GAP bins or crosses a
   data gap of the path: [(points, slice of the track's bins)]."""
   y = smooth(bins, W, WY)
-  st = (bins + 0.5) * FUSE_SPACING
+  if ws is not None:
+    st = np.clip(ws / np.maximum(W, 1e-12), path.s[0], path.s[-1])
+  else:
+    st = np.clip((bins + 0.5) * FUSE_SPACING, path.s[0], path.s[-1])
   qx, qy, qp = path.at(st)
   pts = np.c_[qx + y * np.sin(qp), qy - y * np.cos(qp)]
   cut = np.r_[0, np.flatnonzero((np.diff(bins) > MAX_BIN_GAP + 1) | (np.diff(path.stretch(st)) != 0)) + 1, len(bins)]

@@ -802,24 +802,30 @@ def main(demo=False):
       blendful_active = desire == log.Desire.none and DH.lane_change_state == log.LaneChangeState.off
       if isinstance(model, LaboratoryPair):
         assert laboratory_action is not None
+        lane_map_assist.reset()
+        turn_assist.reset()
+        line_guard.reset()
         action = laboratory_action
       else:
         blendful_lines = model_output
         if blendful_enabled and lane_map_opts.control:
           blendful_lines = lane_map_assist.lines(model_output, sm["starpilotLaneMapState"] if sm.seen["starpilotLaneMapState"] else None,
-                                                 sm.logMonoTime["starpilotLaneMapState"], time.monotonic_ns(), lane_map_opts)
+                                                 sm.logMonoTime["starpilotLaneMapState"], time.monotonic_ns(), lane_map_opts,
+                                                 valid=bool(sm.valid["starpilotLaneMapState"]))
         correction = partial(blendful.update, blendful_lines, v_ego, blendful_active,
                              enabled=blendful_enabled, min_speed=blendful_engage_speed)
         if lane_map_opts.turn_assist:
           correction = turn_assist.on_top_of(correction, model_output, sm, v=v_ego, now=time.monotonic(),
                                              delay=lateral_delay + lat_smooth_delay + steering_smoothing,   # not the manual lookahead
+                                             actuation_delay=lateral_delay,
                                              lane_changing=DH.lane_change_state != log.LaneChangeState.off,
                                              strength=lane_map_opts.turn_strength)
         else:
           turn_assist.reset()
         if lane_map_opts.line_guard:
           correction = line_guard.on_top_of(correction, model_output, sm, v=v_ego, previous=prev_action.desiredCurvature,
-                                            lane_changing=DH.lane_change_state != log.LaneChangeState.off)
+                                            lane_changing=DH.lane_change_state != log.LaneChangeState.off,
+                                            turn_assist_active=bool(lane_map_opts.turn_assist and turn_assist.state.active))
         else:
           line_guard.reset()
         action = model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, blendful=correction)

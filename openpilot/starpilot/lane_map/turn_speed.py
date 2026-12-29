@@ -30,6 +30,7 @@ MIN_TARGET = 3.0          # m/s
 MAX_SPREAD = 1.2          # m, passes further apart than this do not agree on the shape
 MAX_OFFSET = 2.0          # m
 MAX_NEED = 4.0            # m/s^2 of braking to reach the turn's speed in time: a car needing more is not taking it
+MIN_TURN = 0.008          # 1/m: peak curvature required in the horizon before latching a turn (ignores straight lead-in)
 FORGET = 5.0              # s a turn being approached is remembered while the live match loses it
 MARGIN = 0.25             # m/s under the set speed for it to count
 
@@ -46,8 +47,13 @@ def turn_ceiling(turn: TurnState) -> float:
 
 
 def approaching(turn: TurnState, v: float) -> bool:
+  if not (0.0 < turn.start <= AHEAD[-1] - 2.0):
+    return False
+  # Require actual curve curvature to appear in AHEAD so straight lead-ins never false-latch into self.taking
+  if float(np.max(np.abs(turn.curvature))) < MIN_TURN:
+    return False
   need = (v ** 2 - speeds(turn) ** 2) / (2.0 * np.maximum(AHEAD, 1.0))
-  return turn.start > 0.0 and float(np.max(need)) <= MAX_NEED
+  return float(np.max(need)) <= MAX_NEED
 
 
 def wanted(turn: TurnState, left: bool, right: bool) -> bool:
@@ -57,44 +63,63 @@ def wanted(turn: TurnState, left: bool, right: bool) -> bool:
 
 
 def which(turn: TurnState) -> tuple:
-  return round(turn.turned, 4), round(turn.spread, 3), turn.passes
+  return round(turn.turned, 4), round(turn.end - turn.start, 1), round(turn.spread, 3), turn.passes
 
 
 class TurnSpeed:
   def __init__(self):
     self.enabled = False
-    self.released = False       # the driver took this turn's speed over
-    self.taking: dict[tuple, int] = {}   # turns approached, and when last seen (ns)
+    self.released: set[tuple] = set()       # turns the driver took over (per-turn key)
+    self.taking: dict[tuple, int] = {}      # turns approached, and when last seen (ns)
     self.target: float | None = None
+
+  def reset(self):
+    self.released.clear()
+    self.taking.clear()
+    self.target = None
 
   def ceiling(self, sm, now_ns: int, cruise_mps: float) -> float | None:
     """The speed to plan for (m/s), or None to leave it alone."""
     self.target = None
-    self.taking = {k: t for k, t in self.taking.items() if 0 <= now_ns - t <= FORGET * 1e9} if self.enabled else {}
-    self.released = self.released and bool(self.taking)
     if not self.enabled:
+      self.reset()
       return None
+    self.taking = {k: t for k, t in self.taking.items() if 0 <= now_ns - t <= FORGET * 1e9}
+    self.released = {k for k in self.released if k in self.taking}
     try:
-      state, car = sm[SERVICE], sm['carState']
-      if not sm.valid[SERVICE] or not 0 <= now_ns - sm.logMonoTime[SERVICE] <= MAX_AGE_NS or state.version != VERSION:
+      seen = getattr(sm, 'seen', None)
+      if seen is not None and not seen.get(SERVICE, False):
         return None
-      if sm['modelV2'].meta.laneChangeState in (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing):
+      state, car = sm[SERVICE], sm['carState']
+      model_mono = int(getattr(state, 'modelMonoTime', 0) or 0)
+      ref_mono = model_mono if model_mono > 0 else sm.logMonoTime[SERVICE]
+      if not sm.valid[SERVICE] or not 0 <= now_ns - ref_mono <= MAX_AGE_NS or state.version != VERSION:
+        return None
+      if sm['modelV2'].meta.laneChangeState in (log.LaneChangeState.preLaneChange,
+                                                log.LaneChangeState.laneChangeStarting,
+                                                log.LaneChangeState.laneChangeFinishing):
         return None
       turns = [t for t in (read(m) for m in state.turns) if t is not None and wanted(t, bool(car.leftBlinker), bool(car.rightBlinker))]
       v = float(car.vEgo)
       driver = bool(car.gasPressed or car.brakePressed)
     except (KeyError, AttributeError, TypeError, ValueError):
       return None
+    if not math.isfinite(v):
+      return None
     for t in turns:
-      if which(t) in self.taking or approaching(t, v):
-        self.taking[which(t)] = now_ns
+      key = which(t)
+      if key in self.taking or approaching(t, v):
+        self.taking[key] = now_ns
     turns = [t for t in turns if which(t) in self.taking]
     if not turns:
       return None
-    self.released |= driver
-    if self.released or not math.isfinite(cruise_mps):
+    if driver:
+      for t in turns:
+        self.released.add(which(t))
+    active = [t for t in turns if which(t) not in self.released]
+    if not active or not math.isfinite(cruise_mps):
       return None
-    target = min(turn_ceiling(t) for t in turns)
+    target = min(turn_ceiling(t) for t in active)
     if not math.isfinite(target) or target + MARGIN >= cruise_mps:
       return None
     self.target = target

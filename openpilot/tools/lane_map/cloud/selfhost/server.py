@@ -19,13 +19,17 @@ Environment: ADMIN_TOKEN (required for /v1/admin), ALLOW_DONGLES (comma-separate
 MAX_UPLOAD_BYTES (default 8 MiB), LANE_MAP_DATA, PORT (default 8080), GALAXY_JS (Galaxy's web/js, default web/galaxy,
 where deploy.sh copies the files the web map uses).
 """
+import gzip
 import hmac
 import json
 import os
 import re
+import signal
 import sys
 import tempfile
+import threading
 import time
+from collections import OrderedDict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -43,6 +47,11 @@ MAX_JSON_BYTES = 16 * 1024
 MAX_ADMIN_PUT_BYTES = 64 * 1024 * 1024
 LIST_PAGE = 1000
 SOCKET_TIMEOUT_S = 60
+GZIP_MIN_BYTES = 512
+GZIP_CACHE_MAX = 128
+_GZIP_TYPES = ('application/json', 'text/javascript', 'text/css', 'text/html')
+_gzip_cache: OrderedDict[tuple[str, str], bytes] = OrderedDict()
+_gzip_lock = threading.Lock()
 
 DATA = os.path.abspath(os.environ.get('LANE_MAP_DATA', '/data'))
 META = os.path.join(DATA, '.meta')
@@ -141,6 +150,33 @@ def allowed(dongle: str) -> bool:
   return ALLOW == '*' or dongle in {s.strip() for s in ALLOW.split(',')}
 
 
+def _compress_cached(path: str, tag: str, body: bytes) -> bytes:
+  key = (path, tag)
+  with _gzip_lock:
+    hit = _gzip_cache.get(key)
+    if hit is not None:
+      _gzip_cache.move_to_end(key)
+      return hit
+  gz = gzip.compress(body, compresslevel=6)
+  with _gzip_lock:
+    _gzip_cache[key] = gz
+    _gzip_cache.move_to_end(key)
+    while len(_gzip_cache) > GZIP_CACHE_MAX:
+      _gzip_cache.popitem(last=False)
+  return gz
+
+
+def _prune_empty_dirs(path: str, stop: str):
+  cur = os.path.dirname(path)
+  stop = os.path.abspath(stop)
+  while cur and cur != stop and os.path.commonpath([cur, stop]) == stop:
+    try:
+      os.rmdir(cur)
+    except OSError:
+      break
+    cur = os.path.dirname(cur)
+
+
 def list_keys(prefix: str, cursor: str | None):
   """Keys under prefix in sorted order, LIST_PAGE at a time after cursor. Returns (objects, next cursor)."""
   keys = []
@@ -150,7 +186,7 @@ def list_keys(prefix: str, cursor: str | None):
     dirs[:] = [d for d in dirs if not d.startswith('.') and ((rel + d + '/').startswith(prefix) or prefix.startswith(rel + d + '/'))]
     for name in files:
       key = rel + name
-      if not name.startswith('.') and key.startswith(prefix) and (cursor is None or key > cursor):
+      if not name.startswith('.') and not name.endswith('.gz') and key.startswith(prefix) and (cursor is None or key > cursor):
         keys.append(key)
   keys.sort()
   page = keys[:LIST_PAGE]
@@ -179,19 +215,37 @@ class Handler(BaseHTTPRequestHandler):
   # --- plumbing ---
 
   def log_message(self, fmt, *args):
+    # Silence repetitive Docker localhost healthcheck 200 logs
+    if (self.client_address[0] in ('127.0.0.1', '::1') and len(args) >= 2 and
+        str(args[0]).startswith('GET /v1 ') and str(args[1]) == '200'):
+      return
     headers = getattr(self, 'headers', None)
     client = headers.get('x-forwarded-for', self.client_address[0]) if headers else self.client_address[0]
     sys.stderr.write(f'{now_iso()} {client} {fmt % args}\n')
 
-  def send(self, status: int, body: bytes, content_type: str = 'application/json', headers: dict | None = None):
+  def _wants_gzip(self) -> bool:
+    ae = self.headers.get('accept-encoding', '') if getattr(self, 'headers', None) else ''
+    return 'gzip' in ae.lower()
+
+  def _compressible(self, content_type: str, size: int) -> bool:
+    return size >= GZIP_MIN_BYTES and any(content_type.startswith(t) for t in _GZIP_TYPES)
+
+  def send(self, status: int, body: bytes, content_type: str = 'application/json', headers: dict | None = None,
+           gzip_body: bytes | None = None):
+    hdrs = dict(headers or {})
+    out = body
+    if self._compressible(content_type, len(body)) and self._wants_gzip():
+      out = gzip_body if gzip_body is not None else gzip.compress(body, compresslevel=6)
+      hdrs['Content-Encoding'] = 'gzip'
+      hdrs['Vary'] = 'Accept-Encoding'
     self.send_response(status)
     self.send_header('Content-Type', content_type)
-    self.send_header('Content-Length', str(len(body)))
-    for k, v in (headers or {}).items():
+    self.send_header('Content-Length', str(len(out)))
+    for k, v in hdrs.items():
       self.send_header(k, v)
     self.end_headers()
     if self.command != 'HEAD':
-      self.wfile.write(body)
+      self.wfile.write(out)
 
   def send_json(self, status: int, obj, headers: dict | None = None):
     self.send(status, json.dumps(obj).encode(), headers=headers)
@@ -301,7 +355,9 @@ class Handler(BaseHTTPRequestHandler):
   def send_file(self, path: str, content_type: str, headers: dict):
     try:
       with open(path, 'rb') as f:
-        tag = f'"{etag(os.fstat(f.fileno()))}"'
+        st = os.fstat(f.fileno())
+        raw_tag = etag(st)
+        tag = f'"{raw_tag}"'
         headers = {**headers, 'ETag': tag}
         if self.headers.get('if-none-match') == tag:
           self.send_response(304)
@@ -309,6 +365,26 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(k, v)
           self.send_header('Content-Length', '0')
           return self.end_headers()
+        gz_body = None
+        if self._compressible(content_type, st.st_size) and self._wants_gzip():
+          sidecar = path + '.gz'
+          try:
+            with open(sidecar, 'rb') as gf:
+              gz_body = gf.read()
+          except FileNotFoundError:
+            body = f.read()
+            gz_body = _compress_cached(path, raw_tag, body)
+            return self.send(200, body, content_type, headers, gzip_body=gz_body)
+          hdrs = {**headers, 'Content-Encoding': 'gzip', 'Vary': 'Accept-Encoding'}
+          self.send_response(200)
+          self.send_header('Content-Type', content_type)
+          self.send_header('Content-Length', str(len(gz_body)))
+          for k, v in hdrs.items():
+            self.send_header(k, v)
+          self.end_headers()
+          if self.command != 'HEAD':
+            self.wfile.write(gz_body)
+          return
         body = f.read()
     except FileNotFoundError:
       raise HttpError(404, 'not found') from None
@@ -333,14 +409,18 @@ class Handler(BaseHTTPRequestHandler):
       if self.command == 'PUT':
         if not key.startswith('map/'):
           raise HttpError(403, 'only map/ is writable here')
-        write_atomic(path, self.read_body(MAX_ADMIN_PUT_BYTES))
+        body = self.read_body(MAX_ADMIN_PUT_BYTES)
+        write_atomic(path, body)
+        if path.endswith('.json') and len(body) >= GZIP_MIN_BYTES:
+          write_atomic(path + '.gz', gzip.compress(body, compresslevel=6))
         return self.send_json(201, {'stored': key})
       if self.command == 'DELETE':
-        for p in (path, os.path.join(META, key + '.json')):
+        for p in (path, path + '.gz', os.path.join(META, key + '.json')):
           try:
             os.unlink(p)
           except (FileNotFoundError, IsADirectoryError):
             pass
+        _prune_empty_dirs(path, DATA)
         return self.send_json(200, {'deleted': key})
     raise HttpError(404, 'not found')
 
@@ -351,8 +431,16 @@ def main():
     print('warning: ADMIN_TOKEN is not set; /v1/admin is closed and build.py cannot run', file=sys.stderr)
   server = ThreadingHTTPServer(('0.0.0.0', int(os.environ.get('PORT', 8080))), Handler)
   server.daemon_threads = True
+
+  def _stop(signum, _frame):
+    print(f'lane-map host stopping on signal {signum}', file=sys.stderr, flush=True)
+    threading.Thread(target=server.shutdown, daemon=True).start()
+
+  signal.signal(signal.SIGTERM, _stop)
+  signal.signal(signal.SIGINT, _stop)
   print(f'lane-map host on :{server.server_port}, store {DATA}, devices allowed: {ALLOW}', file=sys.stderr, flush=True)
   server.serve_forever()
+  server.server_close()
 
 
 if __name__ == '__main__':

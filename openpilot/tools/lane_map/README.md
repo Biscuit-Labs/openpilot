@@ -489,3 +489,13 @@ car's own), so Turn Assist stayed off and the model asked for 0.003-0.025 1/m wh
   engaged hours the guard adds that one activation (0.45 m/s²) and no other. The right edge was never closer than 0.3 m to the body.
 
 None of it has been driven yet.
+
+### Which path is followed
+
+Where mapped paths of one turn overlap, `TurnIndex.near` took the nearest. On route 85 that swapped a path of 23 passes, two of
+them the driver's, for a single pass of the car's own in mid-turn: Turn Assist let go and the driver took over. A path nobody
+steered must now be better by 1 m (`UNSTEERED`), and the path held is kept until another is better by 0.5 m (`HOLD`). Replayed on
+routes 81, 82, 85 and 88, path swaps fall from 73 to 26, and that turn gets 19 degrees of steering from the assist, not 4.
+
+A path's uncertainty now also counts the car's place along the road, as it will be across it at the middle of the turn. That
+fades Turn Assist: 29 % less steering from it on route 85, 8 % on 82 and 88. Whether it is worth that is not known yet.

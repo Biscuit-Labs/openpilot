@@ -143,7 +143,10 @@ def _floats(values, n=None) -> np.ndarray:
 def _piece(f: dict, ref_lat: float, ref_lon: float) -> dict | None:
   p = np.asarray(f.get('p') or [], dtype=np.float64).reshape(-1, 2)
   n = len(p)
-  if n < 2 or any(len(f.get(k) or []) != n for k in ('h', 'y')):
+  if n < 2 or any(len(f.get(k) or []) != n for k in ('h', 'y')) or not np.isfinite(p).all():
+    return None
+  h_arr = _floats(f['h'])
+  if not np.isfinite(h_arr).all():
     return None
   e, nn = latlon_to_enu(p[:, 0], p[:, 1], ref_lat, ref_lon)
   lines = np.full((n, MAX_LINES), np.nan)
@@ -153,7 +156,7 @@ def _piece(f: dict, ref_lat: float, ref_lon: float) -> dict | None:
   e_raw = f.get('e') if isinstance(f.get('e'), list) and len(f['e']) == n else [None] * n
   edges = np.array([_floats(v, 2) if isinstance(v, list) else [np.nan, np.nan] for v in e_raw])
   nl = f.get('nl') if isinstance(f.get('nl'), list) and len(f['nl']) == n else [0] * n
-  return {'xy': np.c_[e, nn], 'h': np.radians(90.0 - _floats(f['h'])), 'c': _floats(f.get('c') or [0.0] * n, n),
+  return {'xy': np.c_[e, nn], 'h': np.radians(90.0 - h_arr), 'c': _floats(f.get('c') or [0.0] * n, n),
           'lines': lines, 'edges': edges.reshape(n, 2), 'nl': np.array([int(v or 0) for v in nl])}
 
 
@@ -163,15 +166,20 @@ def join_roads(features: list[dict], ref_lat: float, ref_lon: float) -> list[Roa
   if not pieces:
     return []
   starts = np.array([pc['xy'][0] for pc in pieces])
-  nxt: dict[int, int] = {}
-  has_prev = set()
+  cands = []
   for a, pc in enumerate(pieces):
     d = np.hypot(*(starts - pc['xy'][-1]).T)
     for b in np.argsort(d)[:4]:
-      if b != a and d[b] < JOIN_DIST and b not in has_prev and abs(wrap(pieces[b]['h'][0] - pc['h'][-1])) < JOIN_HEADING:
-        nxt[a] = int(b)
-        has_prev.add(int(b))
-        break
+      if b != a and d[b] < JOIN_DIST and abs(wrap(pieces[b]['h'][0] - pc['h'][-1])) < JOIN_HEADING:
+        cands.append((float(d[b]), a, int(b)))
+  # Join closest pairs first globally so exact 0 m tile-seam joins win over near branches
+  cands.sort()
+  nxt: dict[int, int] = {}
+  has_prev = set()
+  for _, a, b in cands:
+    if a not in nxt and b not in has_prev:
+      nxt[a] = b
+      has_prev.add(b)
   roads, used = [], set()
   for first in [i for i in range(len(pieces)) if i not in has_prev] + list(range(len(pieces))):
     if first in used:
@@ -218,12 +226,23 @@ class MapIndex:
     """Roads under p heading within MATCH_HEADING of psi, nearest first."""
     if not len(self.pts):
       return []
-    d2 = np.sum((self.pts - p) ** 2, axis=1)
-    ok = (d2 < (radius + 10.0) ** 2) & (np.cos(self.hdg - psi) > math.cos(MATCH_HEADING))
+    r_pad = radius + 10.0
+    dx = np.abs(self.pts[:, 0] - p[0])
+    dy = np.abs(self.pts[:, 1] - p[1])
+    box = np.flatnonzero((dx < r_pad) & (dy < r_pad))
+    if not len(box):
+      return []
+    sub_d2 = dx[box] ** 2 + dy[box] ** 2
+    keep = (sub_d2 < r_pad * r_pad) & (np.cos(self.hdg[box] - psi) > math.cos(MATCH_HEADING))
+    idx = box[keep]
+    if not len(idx):
+      return []
+    d2 = sub_d2[keep]
+    rids = self.rid[idx]
     out = []
-    for rid in np.unique(self.rid[ok]):
-      sel = np.flatnonzero(ok & (self.rid == rid))
-      k = int(self.kid[sel[np.argmin(d2[sel])]])
+    for rid in np.unique(rids):
+      sel = np.flatnonzero(rids == rid)
+      k = int(self.kid[idx[sel[np.argmin(d2[sel])]]])
       m = self._project(int(rid), k, p)
       if m is not None and abs(m.d) < radius:
         out.append(m)
@@ -349,23 +368,49 @@ def refined_min(B: np.ndarray, cost: np.ndarray, idx: np.ndarray) -> float:
 
 
 def _tracks(lines: np.ndarray, k0: int) -> list[np.ndarray]:
-  """Map lines followed from point k0 onward: per starting line, its offset at every point (NaN after it ends)."""
+  """Map lines followed from point k0 onward: per line (including lines starting within k0..k0+2), 1-to-1 matching."""
   n = len(lines)
-  start = lines[k0][np.isfinite(lines[k0])]
-  out = np.full((len(start), n), np.nan)
-  out[:, k0] = start
-  alive = np.ones(len(start), dtype=bool)
-  for k in range(k0 + 1, n):
+  seed_end = min(k0 + 3, n)
+  tracks_out: list[np.ndarray] = []
+  alive: list[bool] = []
+  for k in range(k0, n):
     cand = lines[k][np.isfinite(lines[k])]
-    if not len(cand) or not alive.any():
+    used_c: set[int] = set()
+    if len(cand) and tracks_out:
+      # 1-to-1 greedy assignment by distance so two tracks cannot collapse onto the same candidate line
+      pairs = []
+      for ti in range(len(tracks_out)):
+        if not alive[ti]:
+          continue
+        prev = tracks_out[ti][k - 1]
+        for ci, cv in enumerate(cand):
+          dist = abs(cv - prev)
+          if dist < TRACK_STEP:
+            pairs.append((dist, ti, ci))
+      pairs.sort()
+      matched_t: set[int] = set()
+      for _, ti, ci in pairs:
+        if ti in matched_t or ci in used_c:
+          continue
+        matched_t.add(ti)
+        used_c.add(ci)
+        tracks_out[ti][k] = cand[ci]
+      for ti in range(len(tracks_out)):
+        if alive[ti] and ti not in matched_t:
+          alive[ti] = False
+    else:
+      for ti in range(len(tracks_out)):
+        alive[ti] = False
+    if k < seed_end:
+      for ci, cv in enumerate(cand):
+        if ci not in used_c:
+          row = np.full(n, np.nan)
+          row[k] = cv
+          tracks_out.append(row)
+          alive.append(True)
+    elif not any(alive):
       break
-    for t in np.flatnonzero(alive):
-      j = np.argmin(np.abs(cand - out[t, k - 1]))
-      if abs(cand[j] - out[t, k - 1]) < TRACK_STEP:
-        out[t, k] = cand[j]
-      else:
-        alive[t] = False
-  return list(out)
+  return tracks_out
 
 
 def _to_car(q: np.ndarray, p: np.ndarray, psi: float) -> tuple[np.ndarray, np.ndarray]:
@@ -415,16 +460,28 @@ class Pose:
 
   def predict(self, t: float, dt: float, v: float, yaw_rate: float, heading_fix: float) -> tuple[np.ndarray, float]:
     """One frame of motion. Returns the part of it that was GPS's trim (m, rad) and not the car's own."""
-    if self.psi is None:
+    if self.psi is None or not (math.isfinite(v) and math.isfinite(yaw_rate) and math.isfinite(dt)):
       return np.zeros(2), 0.0
-    mid = self.psi + heading_fix + 0.5 * yaw_rate * dt
-    self.psi += yaw_rate * dt
+    turn_rate = 0.0 if abs(v) < 0.05 else yaw_rate
+    mid = self.psi + heading_fix + 0.5 * turn_rate * dt
+    self.psi += turn_rate * dt
     share = min(1.0, dt / TRIM_TAU)
     dp, dpsi = self.trim_p * share, self.trim_psi * share
     self.trim_p, self.trim_psi = self.trim_p - dp, self.trim_psi - dpsi
+    # Snap tiny exponential tails to zero so _shift does not rebuild the track deque every frame
+    if abs(self.trim_p[0]) < 1e-5:
+      self.trim_p[0] = 0.0
+    if abs(self.trim_p[1]) < 1e-5:
+      self.trim_p[1] = 0.0
+    if abs(self.trim_psi) < 1e-6:
+      self.trim_psi = 0.0
+    if abs(dp[0]) < 1e-5 and abs(dp[1]) < 1e-5:
+      dp = np.zeros(2)
+    if abs(dpsi) < 1e-6:
+      dpsi = 0.0
     self.psi += dpsi
     if self.p is not None:
-      side = side_step(v, yaw_rate * dt)    # p is the device, ahead of the axle that v and the yaw rate describe
+      side = side_step(v, turn_rate * dt)    # p is the device, ahead of the axle that v and the yaw rate describe
       self.p = self.p + v * dt * np.array([math.cos(mid), math.sin(mid)]) + side * np.array([-math.sin(mid), math.cos(mid)]) + dp
       self._shift(dp, dpsi)
       self.track.append((t, self.p[0], self.p[1], self.psi))
@@ -444,6 +501,9 @@ class Pose:
   def correct(self, t: float, v: float, fix: Fix) -> bool:
     """Take in a new fix. True when the pose started over from it."""
     if fix.t == self.fix_t:
+      return False
+    if not (math.isfinite(fix.lat) and math.isfinite(fix.lon) and math.isfinite(fix.bearing_deg) and
+            math.isfinite(fix.speed) and math.isfinite(fix.hacc) and math.isfinite(v)):
       return False
     self.fix_t = fix.t
     e, n = latlon_to_enu(fix.lat, fix.lon, *self.ref)
@@ -467,7 +527,7 @@ class Pose:
       return False
     past, past_psi = self._at(fix.t - GPS_POS_LAG)[0], self._at(measured)[1]
     err = z - past - self.trim_p
-    if np.hypot(*err) > GPS_JUMP:
+    if not (math.hypot(*err) <= GPS_JUMP):
       self.jumps += 1
       if self.jumps >= JUMP_FIXES:
         self.p, self.psi, self.n_psi = None, bearing if moving else self.psi, 1
@@ -480,10 +540,11 @@ class Pose:
       self.trim_p = self.trim_p + err * max(POS_GAIN, 1.0 / self.n_pos)
       derr = wrap(bearing - past_psi - self.trim_psi)
       psis = [a[3] for a in self.track if a[0] >= measured - 1.0]
-      steady = 1.0 / (1.0 + ((max(psis) - min(psis)) / TURN_SIGMA) ** 2)
-      self.n_psi += steady
-      gain = min(max(HEADING_GAIN * abs(derr) / HEADING_ERR, HEADING_GAIN), HEADING_GAIN_MAX)
-      self.trim_psi += derr * steady * max(gain, 1.0 / self.n_psi)
+      if psis:
+        steady = 1.0 / (1.0 + ((max(psis) - min(psis)) / TURN_SIGMA) ** 2)
+        self.n_psi += steady
+        gain = min(max(HEADING_GAIN * abs(derr) / HEADING_ERR, HEADING_GAIN), HEADING_GAIN_MAX)
+        self.trim_psi += derr * steady * max(gain, 1.0 / self.n_psi)
     return False
 
   def _restart(self, t: float, v: float, fix: Fix) -> bool:
@@ -516,6 +577,8 @@ class Localizer:
     self.matched_distance = 0.0
     self.undecided = 0.0           # m since the correction was last decided
     self.held_confidence = 0.0
+    self.off_map_dist = 0.0
+    self.last_road = None
 
   def shadow_stats(self) -> tuple[int, float, float]:
     n = int(self.hist.sum())
@@ -555,6 +618,9 @@ class Localizer:
         pose.reset()
       return Result('noGps')
     if index is None or not index.roads:
+      self.off_map_dist += v * dt
+      if self.off_map_dist > 30.0:
+        self._forget()
       return Result('noMap')
 
     # GPS's trim is not the car moving: what the lines hold right now stays where it was. What they do not hold is
@@ -567,25 +633,46 @@ class Localizer:
     res = self._on_road(t, dt, v, psi, dp, model, index)
     res.place_sigma = self.place.sigma
     if v >= TURN_MIN_SPEED:
-      for turn in index.turns.near(self.place, READ_SIGMA):
+      near_turns = index.turns.near(self.place, READ_SIGMA)
+      updated = False
+      for turn in near_turns:
         if turn.human > 0 and turn.start < 1.0 < turn.end:
-          self.place.turn(float(turn.curvature[0]), turn.heading_error)
-          break
-      res.turns = index.turns.near(self.place)
+          if self.place.turn(float(turn.curvature[0]), turn.heading_error):
+            updated = True
+            break
+      if updated:
+        res.turns = index.turns.near(self.place)
+        res.place_sigma = self.place.sigma
+      else:
+        res.turns = [t_s for t_s in near_turns if t_s.sigma <= 1.2]
     return res
+
+  def _shift_cost(self, moved: float):
+    """Shift self.cost along self.B by -moved so GPS/corner trims keep cost aligned with self.bias."""
+    if abs(moved) >= LAT_STEP * 0.5 and self.terms > 0.0:
+      edge_val = float(np.max(self.cost))
+      self.cost = np.interp(self.B + moved, self.B, self.cost, left=edge_val, right=edge_val)
 
   def _on_road(self, t: float, dt: float, v: float, psi: float, dp: np.ndarray, model: ModelLines, index: MapIndex) -> Result:
     p = self.pose.p
-    if self.bias is not None and t - self.fine_t < LINES_HOLD:
-      moved = float(np.dot(dp, [math.sin(psi), -math.cos(psi)]))
-      self.bias -= moved
-      if self.fine is not None:
-        self.fine -= moved
     matches = index.match(p, psi, MATCH_RADIUS + abs(self.bias or 0.0))
     if not matches:
       self.matched_distance = 0.0
+      self.off_map_dist += v * dt
+      if self.off_map_dist > 30.0:
+        self._forget()
       return Result('offMap')
+    self.off_map_dist = 0.0
     m = min(matches, key=lambda c: abs(c.d + (self.bias or 0.0)))
+    if self.last_road is not None and m.road != self.last_road and self.across is not None and abs(wrap(m.heading - self.across)) > math.radians(15):
+      self._forget()
+    self.last_road = m.road
+    if self.bias is not None and t - self.fine_t < LINES_HOLD:
+      moved = float(np.dot(dp, [math.sin(m.heading), -math.cos(m.heading)]))
+      self.bias -= moved
+      if self.fine is not None:
+        self.fine -= moved
+      self._shift_cost(moved)
     road = index.roads[m.road]
     prior = self._turn(m.heading)
 
@@ -623,10 +710,11 @@ class Localizer:
     self._refine(res, model, dt)
     if self.fine_t == t and confidence > HOLD_CONFIDENCE:
       def project(q, rid=m.road):
-        near = np.flatnonzero(np.abs(road.s - m.s) < 25.0)
+        near = np.flatnonzero(np.abs(road.s - m.s) < 60.0)
         at = index._project(rid, int(near[np.argmin(np.sum((road.xy[near] - q) ** 2, axis=1))]), q) if len(near) else None
         return None if at is None else (at.s, at.d, at.heading)
-      self.place.road(road, project, float(offset), float(rel) if self.refined_t == t else None)
+      rel_refined = wrap(self.pose.psi + self.heading_fix - m.heading)
+      self.place.road(road, project, float(offset), float(rel_refined) if self.refined_t == t else None)
     if res.valid:
       for i in (1, 2):
         if np.isfinite(res.disagreement[i]):
@@ -650,6 +738,7 @@ class Localizer:
         self.bias += moved
         if self.fine is not None:
           self.fine += moved
+        self._shift_cost(-moved)
     self.across = heading
     return float(np.clip(c @ right, -LAT_SEARCH, LAT_SEARCH)) if known else None
 
@@ -771,10 +860,17 @@ class Localizer:
       ok = np.isfinite(r)
       near = r[ok & (X_IDXS[win] <= REFINE_NEAR)]
       if ok.sum() >= 3 and len(near) and abs(np.median(near)) < REFINE_TOL:
-        xs.append(X_IDXS[win][ok])
-        rs.append(r[ok])
+        # Center x and r per line to avoid Simpson's paradox across lines of different lengths/intercepts
+        xi = X_IDXS[win][ok]
+        ri = r[ok]
+        xs.append(xi - xi.mean())
+        rs.append(ri - ri.mean())
     if xs:
-      slope, tau = float(np.polyfit(np.concatenate(xs), np.concatenate(rs), 1)[0]), REFINE_TAU
+      xc, rc = np.concatenate(xs), np.concatenate(rs)
+      denom = float(np.dot(xc, xc))
+      if denom < 1e-6:
+        return
+      slope, tau = float(np.dot(xc, rc) / denom), REFINE_TAU
     else:
       edge = self._edge_slope(res, model)
       if edge is None:

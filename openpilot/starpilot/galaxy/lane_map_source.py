@@ -9,13 +9,14 @@
   tailscale_action  turn Tailscale on or off, or log this device out of its tailnet
 """
 import json
+import math
 import os
 import threading
 
 from openpilot.starpilot.lane_map import store
 from openpilot.starpilot.lane_map.geometry import coarse_path
 
-MAX_SUMMARY_READS = 400  # previews parsed per status call; the rest follow on the next poll
+MAX_SUMMARY_READS = 100  # previews parsed per status call; the rest follow on the next poll
 MAX_TILE_BYTES = 8 * 1024 * 1024
 
 
@@ -59,14 +60,17 @@ class LaneMapSource:
           continue
         reads += 1
         p = store.read_preview(name)
-        if not p or not isinstance(p.get('bbox'), list):
+        bbox = p.get('bbox') if isinstance(p, dict) else None
+        if (not isinstance(bbox, list) or len(bbox) != 4 or
+            not all(isinstance(v, (int, float)) and math.isfinite(v) for v in bbox)):
           continue
-        route, n = store.segment_key(name)
+        route, n = store.segment_key(name)[1:]
         self._summaries[name] = (mtime, {
-          'name': name, 'route': route, 'segment': n, 'bbox': p['bbox'], 'km': p.get('km', 0),
+          'name': name, 'route': route, 'segment': n, 'bbox': bbox, 'km': p.get('km', 0),
           'time': p.get('time'), 'gps_rms_m': p.get('gps_rms_m'), 'path': coarse_path(p.get('features', [])),
         })
-      out = [s for _, s in self._summaries.values()]
+      # Return shallow copies so callers never mutate cached dicts outside self._lock
+      out = [dict(s) for _, s in self._summaries.values()]
     out.sort(key=lambda s: (s['time'] or 0, s['route'], s['segment']), reverse=True)
     return out, complete
 
@@ -78,16 +82,28 @@ class LaneMapSource:
     except Exception as e:
       raise LaneMapUnavailable('Lane map settings are unavailable') from e
     segments, complete = self._summaries_now()
-    from openpilot.starpilot.lane_map.cloud import host
+    from openpilot.starpilot.lane_map.cloud import host, normalize_host
     base = host(params) or None
     hosts = store.upload_hosts()
     for s in segments:
-      s['hosts'] = hosts.get(s['name'], [])        # every host that has this segment
-      s['uploaded'] = base in s['hosts']            # the current host has it
-    custom = params.get('LaneMapUploadUrl')
+      s_hosts = list(hosts.get(s['name'], []))
+      s['hosts'] = s_hosts                           # every host that has this segment
+      s['uploaded'] = base in s_hosts                # the current host has it
+    raw_custom = params.get('LaneMapUploadUrl')
+    if isinstance(raw_custom, bytes):
+      raw_custom = raw_custom.decode(errors='ignore')
+    try:
+      custom_host = bool(normalize_host(raw_custom or ''))
+    except ValueError:
+      custom_host = False
+    daemon_dict = dict(daemon) if isinstance(daemon, dict) else None
+    if daemon_dict is None and base:
+      up = store.uploaded(base)
+      ext = store.names('extracts', '.npz')
+      daemon_dict = {'uploaded': len(up), 'upload_pending': len(ext - up), 'state': None}
     return {
-      'plotting': plotting, 'upload': upload, 'host': base, 'custom_host': bool(custom),
-      'daemon': daemon if isinstance(daemon, dict) else None,
+      'plotting': plotting, 'upload': upload, 'host': base, 'custom_host': custom_host,
+      'daemon': daemon_dict,
       'segments': segments, 'complete': complete,
       'km': round(sum(s['km'] or 0 for s in segments), 1),
       'aligned': self.aligned_index(base),
@@ -118,6 +134,30 @@ class LaneMapSource:
     else:
       raise ValueError('Unknown action')
     return self.tailscale()
+
+  def tailscale_logout(self) -> dict:
+    """Logout helper suitable for calling outside Galaxy's global effect_lock."""
+    from openpilot.starpilot import tailnet
+    self._tailscale_logout(tailnet.Layout())
+    return self.tailscale()
+
+  def save_host_only(self, value: str) -> tuple[str, str]:
+    """Validate and persist LaneMapUploadUrl without blocking on network check."""
+    from openpilot.starpilot.lane_map.cloud import DEFAULT_HOST, normalize_host
+    if len(value) > 300:
+      raise ValueError('Address is too long')
+    stored = normalize_host(value)
+    params = self.params()
+    if stored:
+      params.put('LaneMapUploadUrl', stored)
+    else:
+      params.remove('LaneMapUploadUrl')
+    return stored, stored or DEFAULT_HOST
+
+  def check_saved_host(self, stored: str, effective: str) -> dict:
+    from openpilot.starpilot.lane_map.cloud import check_host
+    problem = check_host(effective) if effective else 'No lane-map host is set'
+    return {'host': effective or None, 'custom': bool(stored), 'reachable': problem is None, 'problem': problem}
 
   @staticmethod
   def _tailscale_logout(layout) -> None:
@@ -167,7 +207,10 @@ class LaneMapSource:
     if not isinstance(index, dict) or not base or index.get('host') != base:
       return None
     tiles = [t for t in index.get('tiles', []) if isinstance(t, str) and store.TILE_RE.match(t)]
-    return {'host': base, 'version': str(index.get('version', '')), 'tile_deg': index.get('tile_deg'), 'tiles': tiles}
+    deg = index.get('tile_deg')
+    if deg is not None and not (isinstance(deg, (int, float)) and math.isfinite(deg) and 0.001 <= float(deg) <= 1.0):
+      deg = None
+    return {'host': base, 'version': str(index.get('version', '')), 'tile_deg': deg, 'tiles': tiles}
 
   def aligned_tile(self, key: str) -> bytes:
     if not store.TILE_RE.match(key):

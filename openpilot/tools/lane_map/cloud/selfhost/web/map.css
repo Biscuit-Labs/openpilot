@@ -6,9 +6,13 @@ html, body { height: 100%; margin: 0; overflow: hidden; font: 14px/1.4 system-ui
 canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
 canvas:active { cursor: grabbing; }
 .panel, .controls button, footer { background: var(--bg); border: 1px solid var(--border); backdrop-filter: blur(8px); }
-.panel { position: fixed; left: max(12px, env(safe-area-inset-left)); top: max(12px, env(safe-area-inset-top)); max-width: calc(100% - 92px); padding: 10px 14px; border-radius: 12px; pointer-events: none; }
+.panel { position: fixed; left: max(12px, env(safe-area-inset-left)); top: max(12px, env(safe-area-inset-top)); max-width: calc(100% - 92px); padding: 10px 14px; border-radius: 12px; }
 .panel h1 { margin: 0; font-size: 16px; }
 .panel p { margin: 2px 0 0; color: var(--muted); }
+.layers { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
+.layers button { padding: 4px 10px; border-radius: 8px; border: 1px solid var(--border); background: transparent; color: var(--muted); font: 12px/1.2 system-ui, sans-serif; cursor: pointer; }
+.layers button[aria-pressed="true"] { background: rgba(192, 139, 255, .22); border-color: rgba(192, 139, 255, .7); color: var(--fg); }
+.layers button:focus-visible { outline: 2px solid #c08bff; outline-offset: -2px; }
 .controls { position: fixed; right: max(12px, env(safe-area-inset-right)); top: max(12px, env(safe-area-inset-top)); display: grid; gap: 6px; }
 .controls button { width: 44px; height: 44px; border-radius: 10px; color: var(--fg); font-size: 20px; cursor: pointer; }
 .controls button:focus-visible, canvas:focus-visible { outline: 2px solid #c08bff; outline-offset: -2px; }

@@ -36,7 +36,7 @@ from openpilot.tools.lane_map.align import (ALONG_AGREE, ALONG_INFORM, ALONG_MAX
                                             EDGE_MAX_STD, GATE_ALONG, GATE_EDGE, GATE_LANE, HOLDOUT_BLOCK, ITERATIONS,
                                             MATCH_DIST, SAMPLE, SIG_ALONG, SIG_EDGE, SIG_LANE, Measurements, thin)
 from openpilot.tools.lane_map.lanes import MIN_LINE_PROB, MIN_SPEED
-from openpilot.tools.lane_map.merge import _near
+from openpilot.tools.lane_map.merge import _near, make_heading_tree
 from openpilot.tools.lane_map.odometry import Trajectory
 from openpilot.tools.lane_map import roadmap
 
@@ -69,16 +69,22 @@ class MapDrive:
 class MapIndex:
   def __init__(self, roads: list[roadmap.Road]):
     self.roads = roads
+    if not roads:
+      self.rid = np.zeros(0, dtype=int)
+      self.ns = np.zeros(0)
+      self.psi = np.zeros(0)
+      self.tree = None
+      return
     self.rid = np.concatenate([np.full(len(r.ref.s), k) for k, r in enumerate(roads)])
     self.ns = np.concatenate([r.ref.s for r in roads])
     self.psi = np.concatenate([r.ref.psi for r in roads])
-    self.tree = cKDTree(np.concatenate([np.c_[r.ref.x, r.ref.y] for r in roads]))
+    self.tree = make_heading_tree(np.concatenate([np.c_[r.ref.x, r.ref.y] for r in roads]), self.psi)
 
   def locate(self, pts: np.ndarray, psi: np.ndarray, radius: float = MATCH_DIST):
     """(road, station, lateral) of points travelling psi, on the nearest road facing their way; road -1 for none."""
     road = np.full(len(pts), -1)
     st, lat = np.full(len(pts), np.nan), np.full(len(pts), np.nan)
-    if len(pts) == 0:
+    if len(pts) == 0 or self.tree is None:
       return road, st, lat
     node = _near(self.tree, self.psi, pts, psi, radius)
     has = np.flatnonzero(node >= 0)
@@ -160,10 +166,22 @@ def lateral(D: align.Drive, mi: MapIndex, m: Measurements, holdout, aligned: boo
 
   search = LAT_SEARCH_ALIGNED if aligned else LAT_SEARCH
   shifts = np.arange(-search, search + LAT_STEP / 2, LAT_STEP)
-  win = np.floor(o.s[idx] / LAT_WINDOW).astype(int)
+  # split windows by road ID, distance block, AND sharp heading changes (> 30 deg) so perpendicular roads never mix
+  psi_w = np.unwrap(o.psi[idx])
+  turn_break = np.zeros(n, dtype=int)
+  if n > 1:
+    turn_break[1:] = np.cumsum((np.diff(road) != 0) | (np.abs(np.arctan2(np.sin(np.diff(o.psi[idx])), np.cos(np.diff(o.psi[idx])))) > np.radians(30)))
+  win = list(zip(road.tolist(), turn_break.tolist(), np.floor(o.s[idx] / LAT_WINDOW).astype(int).tolist(), strict=True))
+  by_win: dict[tuple, list[int]] = {}
+  for pos, wk in enumerate(win):
+    if not hold[pos]:
+      by_win.setdefault(wk, []).append(pos)
   lane_rows, edge_rows = [], []
-  for w in np.unique(win):
-    sw = np.flatnonzero((win == w) & ~hold)
+  for positions in by_win.values():
+    sw = np.array(positions, dtype=int)
+    # further split if cumulative heading change inside the window exceeds 30 deg
+    if len(sw) > 1 and np.ptp(psi_w[sw]) > np.radians(30):
+      continue
     cost, terms = window_cost(OL[sw], ML[sw], OE[sw], ME[sw], shifts)
     if terms < MIN_TERMS:
       continue
@@ -172,7 +190,11 @@ def lateral(D: align.Drive, mi: MapIndex, m: Measurements, holdout, aligned: boo
     if delta is None:
       stats['ambiguous'] = stats.get('ambiguous', 0) + 1
       continue
-    for i in sw:
+    # ramp rejection: drop windows where matched lateral offset drifts too fast relative to the road
+    win_par = align.parallel_roads(o.s[idx[sw]], np.full(len(sw), delta))
+    for i, is_par in zip(sw, win_par, strict=True):
+      if not is_par:
+        continue
       ol = OL[i][np.isfinite(OL[i])] + delta
       ml = ML[i][np.isfinite(ML[i])]
       if len(ol) and len(ml):
@@ -189,17 +211,29 @@ def lateral(D: align.Drive, mi: MapIndex, m: Measurements, holdout, aligned: boo
     if not rows:
       continue
     i, d = np.array([r[0] for r in rows]), np.array([r[1] for r in rows])
+    ok = align.parallel_roads(o.s[idx[i]], d)
     if aligned and gate:
-      ok = np.abs(d) <= gate_m
-      i, d = i[ok], d[ok]
-    m.add(kind, 0, st[i], 1, o.s[idx[i]], u[i], cur[i] + d, sig)
+      ok &= np.abs(d) <= gate_m
+    i, d = i[ok], d[ok]
+    if len(i):
+      m.add(kind, 0, st[i], 1, o.s[idx[i]], u[i], cur[i] + d, sig)
+
+
+def _nan_gaussian(arr: np.ndarray, sigma: float) -> np.ndarray:
+  """Normalized Gaussian smoothing that ignores NaNs instead of smearing them across +-4*sigma."""
+  ok = np.isfinite(arr)
+  if not ok.any():
+    return np.full_like(arr, np.nan)
+  num = gaussian_filter1d(np.where(ok, arr, 0.0), sigma, mode='nearest')
+  den = gaussian_filter1d(ok.astype(float), sigma, mode='nearest')
+  return np.where(ok & (den > 0.25), num / np.maximum(den, 1e-9), np.nan)
 
 
 def along(D: align.Drive, mi: MapIndex, m: Measurements, holdout, aligned: bool, gate: bool, stats: dict):
   p = D.prof
   xy = p['xy'] + D.offset(p['s'])
-  curv = gaussian_filter1d(p['curv'], CURV_SIGMA)
-  slope = gaussian_filter1d(p['slope'], GRADE_SIGMA)
+  curv = _nan_gaussian(p['curv'], 8.0)   # avoid over-smoothing bends (align.road_profiles already smoothed 15 m)
+  slope = _nan_gaussian(p['slope'], GRADE_SIGMA)
   half = ALONG_WINDOW // 2
   shifts = np.arange(-ALONG_MAX, ALONG_MAX + 1)
   probe = np.arange(0, ALONG_WINDOW, 10)
@@ -222,16 +256,19 @@ def along(D: align.Drive, mi: MapIndex, m: Measurements, holdout, aligned: bool,
       continue
     cost, weight, locks = np.zeros(len(shifts)), 0.0, {}
     for kind, bv, map_v in (('grade', slope[w], r.grade), ('curv', curv[w], r.curv)):
-      if np.isnan(bv).any() or not np.isfinite(map_v).all():
+      if np.isnan(bv).any():
         continue
       av = np.interp(stations, r.st, map_v)
+      if not np.isfinite(av).all():
+        continue
       if kind == 'grade':  # the window's mean grade is GPS altitude; only its shape is matched
         bv, av = bv - bv.mean(), av - av.mean(1, keepdims=True)
       errs = np.where(inside, np.mean((bv[None, :] - av) ** 2, axis=1), np.inf)
       fin = np.isfinite(errs)
-      if not fin.any() or np.median(errs[fin]) <= 0:
+      med = float(np.median(errs[fin]))
+      if not fin.any() or med <= 1e-12:
         continue  # flat: nothing to match
-      norm = errs / np.median(errs[fin])
+      norm = errs / med
       kk = int(np.argmin(norm))
       if norm[kk] <= ALONG_SHARP and 0 < kk < len(shifts) - 1:
         locks[kind] = shifts[kk]

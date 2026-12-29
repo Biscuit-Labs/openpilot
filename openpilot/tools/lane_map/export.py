@@ -18,8 +18,10 @@ With --per-drive, every drive's own lines are exported side by side instead, eac
 driven N times there are N copies.
 """
 import argparse
+import hashlib
 import json
 import os
+import tempfile
 import time
 
 import numpy as np
@@ -41,14 +43,18 @@ def drive_features(path: str) -> list[dict]:
   apath = os.path.join(path, 'alignment.npz')
   if os.path.exists(apath):
     a = np.load(apath)
-    xy += np.c_[np.interp(o.s, a['knots'], a['dxy'][:, 0]), np.interp(o.s, a['knots'], a['dxy'][:, 1])]
+    knots = a['knots']
+    if len(knots) > 0 and abs(float(knots[-1]) - float(tr.s[-1])) <= 100.0:
+      xy += np.c_[np.interp(o.s, knots, a['dxy'][:, 0]), np.interp(o.s, knots, a['dxy'][:, 1])]
+  in_bounds = (o.t >= tr.t[0]) & (o.t <= tr.t[-1])
+  in_gap = np.interp(o.t, tr.t, tr.gap.astype(float)) > 0.0
+  moving = (np.interp(o.t, tr.t, tr.v) > 3.0) & in_bounds & ~in_gap
   inv = Transformer.from_crs(f'EPSG:{tr.epsg}', 'EPSG:4326', always_xy=True)
 
   def to_latlon(e, n):
     lon, lat = inv.transform(e, n)
     return lat, lon
 
-  moving = np.interp(o.t, tr.t, tr.v) > 3.0
   return polylines(xy, o.psi, o.s, moving, d['mv_x'], d['mv_lanes'], d['mv_lane_probs'], d['mv_lane_stds'],
                    d['mv_edges'], d['mv_edge_stds'], to_latlon)
 
@@ -75,10 +81,20 @@ def merged_features(drives: list[str], roads_dir: str | None = None) -> list[dic
     fused = merge.fuse(zone)
     out += merge.merged_features(zone, to_latlon, fused)
     rs = [roadmap.build(f) for f in fused]
-    out += roadmap.features(rs, to_latlon)
-    out += turnpaths.features(turnpaths.build(zone), to_latlon)
+    out += roadmap.features(rs, to_latlon, epsg=epsg)
+    out += turnpaths.features(turnpaths.build(zone), to_latlon, epsg=epsg)
     if roads_dir is not None:
-      roadmap.save(os.path.join(roads_dir, f'roads_{epsg}.npz'), rs, epsg)
+      tmp_path = os.path.join(roads_dir, f'.tmp-roads_{epsg}.npz')
+      roadmap.save(tmp_path, rs, epsg)
+      os.replace(tmp_path, os.path.join(roads_dir, f'roads_{epsg}.npz'))
+  if roads_dir is not None:
+    keep_epsg = {f'roads_{int(d.epsg)}.npz' for d in loaded}
+    for name in os.listdir(roads_dir):
+      if name.startswith('roads_') and name.endswith('.npz') and name not in keep_epsg:
+        try:
+          os.unlink(os.path.join(roads_dir, name))
+        except OSError:
+          pass
   return out
 
 
@@ -100,11 +116,33 @@ def split_by_tile(features: list[dict]) -> dict[str, list[dict]]:
     start = 0
     for i in range(1, len(pts) + 1):
       if i == len(pts) or keys[i] != keys[start]:
-        cut = slice(start, min(i + 1, len(pts)))
+        # Include the entry crossing point (start - 1) if returning from another tile so [A, B, A] grazes stay joined
+        lo = max(start - 1, 0) if start > 0 else 0
+        hi = min(i + 1, len(pts))
+        cut = slice(lo, hi)
         if cut.stop - cut.start >= 2:
           tiles.setdefault(keys[start], []).append({**f, **{k: f[k][cut] for k in PER_POINT if k in f}, 'p': pts[cut]})
         start = i
   return tiles
+
+
+def _write_atomic(path: str, data: bytes):
+  d = os.path.dirname(path)
+  os.makedirs(d, exist_ok=True)
+  fd, tmp = tempfile.mkstemp(dir=d, prefix='.tmp-')
+  try:
+    with os.fdopen(fd, 'wb') as f:
+      f.write(data)
+      f.flush()
+      os.fsync(f.fileno())
+    os.replace(tmp, path)
+    tmp = None
+  finally:
+    if tmp is not None:
+      try:
+        os.unlink(tmp)
+      except OSError:
+        pass
 
 
 def export(drives: list[str], out: str, version: str | None = None, per_drive: bool = False) -> dict:
@@ -122,19 +160,21 @@ def export(drives: list[str], out: str, version: str | None = None, per_drive: b
       continue
     for key, fs in split_by_tile(feats).items():
       tiles.setdefault(key, []).extend({**f, 'd': name} for f in fs)
-  os.makedirs(os.path.join(out, 'tiles'), exist_ok=True)
-  for old in os.listdir(os.path.join(out, 'tiles')):
-    if old.endswith('.json') and old[:-5] not in tiles:
-      os.unlink(os.path.join(out, 'tiles', old))
+  tiles_dir = os.path.join(out, 'tiles')
+  os.makedirs(tiles_dir, exist_ok=True)
   index = {'version': version or time.strftime('%Y%m%d-%H%M%S', time.gmtime()), 'tile_deg': TILE_DEG,
            'merged': not per_drive, 'tiles': {}}
   for key, fs in tiles.items():
     body = json.dumps({'features': fs}, separators=(',', ':')).encode()
-    with open(os.path.join(out, 'tiles', key + '.json'), 'wb') as f:
-      f.write(body)
-    index['tiles'][key] = {'bytes': len(body), 'features': len(fs)}
-  with open(os.path.join(out, 'index.json'), 'w') as f:
-    json.dump(index, f, separators=(',', ':'))
+    _write_atomic(os.path.join(tiles_dir, key + '.json'), body)
+    index['tiles'][key] = {'bytes': len(body), 'features': len(fs), 'sha256': hashlib.sha256(body).hexdigest()[:16]}
+  _write_atomic(os.path.join(out, 'index.json'), json.dumps(index, separators=(',', ':')).encode())
+  for old in os.listdir(tiles_dir):
+    if old.endswith('.json') and old[:-5] not in tiles:
+      try:
+        os.unlink(os.path.join(tiles_dir, old))
+      except OSError:
+        pass
   return index
 
 

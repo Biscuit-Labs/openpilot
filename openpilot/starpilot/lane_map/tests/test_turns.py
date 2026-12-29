@@ -70,6 +70,21 @@ def test_the_best_left_and_the_best_right():
   assert sorted((u.turned > 0, u.human) for u in found) == [(False, 2), (True, 1)]
 
 
+def test_a_path_a_person_steered_wins_over_a_nearer_one_nobody_did():
+  driven = right_turn()
+  other = TurnPath(driven.xy + [0.5, 0.0], driven.heading, driven.curv, driven.edges, driven.core, driven.turned, 1, 0, 0.6)
+  state, = TurnIndex([other, driven]).near(at(other, IN - 5))
+  assert state.human == driven.human
+
+
+def test_the_path_is_held_until_another_is_clearly_better():
+  a = right_turn()
+  b = TurnPath(a.xy + [0.8, 0.0], a.heading, a.curv, a.edges, a.core, a.turned, a.passes + 1, a.human, a.spread)
+  index = TurnIndex([a, b])
+  chosen = [index.near(at(a, IN - 5, offset=x))[0].passes for x in (0.0, 0.5, 0.8, 0.5, 0.0)]
+  assert chosen == [a.passes, a.passes, b.passes, b.passes, a.passes]
+
+
 def test_tile_features_and_malformed_ones():
   path = right_turn()
   lat, lon = enu_to_latlon(path.xy[:, 0], path.xy[:, 1], 40.0, -80.0)

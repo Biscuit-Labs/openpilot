@@ -23,21 +23,38 @@ MIN_MOVED_M = 50.0              # a segment whose wheels covered less is parked:
 
 
 def read_events(path: str):
-  """Events of one rlog; a truncated file yields what was whole and stops."""
+  """Events of one rlog; streams decompression so truncated files recover all whole messages with low peak RAM."""
   from openpilot.cereal import log
-  with open(path, 'rb') as f:
-    data = f.read()
-  if path.endswith('.bz2'):
-    raw = bz2.decompress(data)
-  elif path.endswith('.zst'):
-    import zstandard as zstd
-    raw = zstd.ZstdDecompressor().stream_reader(data, read_across_frames=True).read()
-  else:
-    raw = data
+  name = f'{os.path.basename(os.path.dirname(path))}/{os.path.basename(path)}'
+  chunks = []
+  try:
+    with open(path, 'rb') as f:
+      if path.endswith('.bz2'):
+        dec = bz2.BZ2Decompressor()
+        while True:
+          buf = f.read(1024 * 1024)
+          if not buf:
+            break
+          chunks.append(dec.decompress(buf))
+          if dec.eof:
+            break
+      elif path.endswith('.zst'):
+        import zstandard as zstd
+        reader = zstd.ZstdDecompressor().stream_reader(f, read_across_frames=True)
+        while True:
+          buf = reader.read(4 * 1024 * 1024)
+          if not buf:
+            break
+          chunks.append(buf)
+      else:
+        chunks.append(f.read())
+  except Exception as e:  # truncated compressed stream: keep whatever decompressed before the error
+    print(f'  {name}: decompression stopped early ({type(e).__name__})')
+  raw = b''.join(chunks)
+  chunks.clear()
   try:
     yield from log.Event.read_multiple_bytes(raw)
   except Exception as e:  # a truncated last segment ends early; keep what was read
-    name = f'{os.path.basename(os.path.dirname(path))}/{os.path.basename(path)}'
     print(f'  {name}: truncated after the last whole message ({type(e).__name__})')
 
 
@@ -72,7 +89,8 @@ def extract_events(events) -> dict[str, np.ndarray]:
       dm.append((t, o.x, o.y, o.z, o.xStd, o.yStd, d.angularVelocityDevice.z))
     elif w == 'modelV2':
       m = e.modelV2
-      if len(m.laneLines) != 4 or len(m.roadEdges) != 2:
+      if (len(m.laneLines) != 4 or len(m.roadEdges) != 2 or
+          len(m.laneLineProbs) != 4 or len(m.laneLineStds) != 4 or len(m.roadEdgeStds) != 2):
         continue
       row = [m.timestampEof * 1e-9, t]
       for line in m.laneLines:
@@ -84,12 +102,18 @@ def extract_events(events) -> dict[str, np.ndarray]:
   return arrays(cs, gps, dm, mv)
 
 
+def _sort_by_col0(arr: np.ndarray) -> np.ndarray:
+  if len(arr) > 1:
+    return arr[np.argsort(arr[:, 0], kind='stable')]
+  return arr
+
+
 def arrays(cs, gps, dm, mv) -> dict[str, np.ndarray]:
   nx = len(MV_X)
-  cs_a = np.array(cs, dtype=np.float64).reshape(-1, 11)
-  gps_a = np.array(gps, dtype=np.float64).reshape(-1, 10)
-  dm_a = np.array(dm, dtype=np.float64).reshape(-1, 7)
-  mv_a = np.array(mv, dtype=np.float64).reshape(-1, 12 + 6 * nx)
+  cs_a = _sort_by_col0(np.array(cs, dtype=np.float64).reshape(-1, 11))
+  gps_a = _sort_by_col0(np.array(gps, dtype=np.float64).reshape(-1, 10))
+  dm_a = _sort_by_col0(np.array(dm, dtype=np.float64).reshape(-1, 7))
+  mv_a = _sort_by_col0(np.array(mv, dtype=np.float64).reshape(-1, 12 + 6 * nx))
   return {
     'mv_x': np.array(MV_X),
     'cs_t': cs_a[:, 0], 'cs_v': cs_a[:, 1], 'cs_v_filt': cs_a[:, 2], 'cs_a': cs_a[:, 3], 'cs_yaw_rate': cs_a[:, 4],
@@ -114,7 +138,8 @@ def moved_m(data: dict[str, np.ndarray]) -> float:
   t, v = np.asarray(data['cs_t'], dtype=np.float64), np.asarray(data['cs_v'], dtype=np.float64)
   if len(t) < 2:
     return 0.0
-  return float(np.nansum(np.abs(v[1:]) * np.diff(t)))
+  dt = np.clip(np.diff(t), 0.0, 1.0)
+  return float(np.nansum(np.abs(v[1:]) * dt))
 
 
 def parked(data: dict[str, np.ndarray]) -> bool:
@@ -158,6 +183,10 @@ PACK_STEPS = {
   'dm_roll_std': (1e-4, False), 'dm_pitch_std': (1e-4, False),
 }
 NAN_CODE = np.iinfo(np.int32).min
+NAN_CODE_64 = np.iinfo(np.int64).min
+_I32_MIN = np.iinfo(np.int32).min + 1
+_I32_MAX = np.iinfo(np.int32).max
+_I64_MAX_SAFE = 2 ** 52  # exact integer range inside float64
 
 
 def _step(key: str):
@@ -172,17 +201,24 @@ def pack(data: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
   out = {'format': np.array(FORMAT)}
   for k, v in data.items():
     spec = _step(k)
-    v = np.asarray(v)
+    v = np.asarray(v, dtype=np.float64) if np.asarray(v).dtype.kind == 'f' else np.asarray(v)
     if spec is None or v.size == 0:
       out[k] = v.astype(np.float32) if v.dtype.kind == 'f' and k != 'mv_x' else v
       continue
     step, delta = spec
-    finite = np.isfinite(v)
-    q = np.where(finite, np.round(np.where(finite, v, 0) / step), 0).astype(np.int64)
+    scaled = v / step
+    finite = np.isfinite(scaled) & (np.abs(scaled) < _I64_MAX_SAFE)
+    q = np.where(finite, np.round(np.where(finite, scaled, 0.0)), 0.0).astype(np.int64)
     if delta and finite.all():
-      out[f'{k}@d'] = np.r_[q[:1], np.diff(q)].astype(np.int64 if np.abs(q).max(initial=0) > 2**31 - 1 else np.int32)
+      d = np.r_[q[:1], np.diff(q)]
+      use_i64 = bool(np.any((d < _I32_MIN) | (d > _I32_MAX)) or np.any((q < _I32_MIN) | (q > _I32_MAX)))
+      out[f'{k}@d'] = d.astype(np.int64 if use_i64 else np.int32)
     else:
-      out[f'{k}@q'] = np.where(finite, q, NAN_CODE).astype(np.int32)
+      need_i64 = bool(np.any((q[finite] < _I32_MIN) | (q[finite] > _I32_MAX))) if finite.any() else False
+      if need_i64:
+        out[f'{k}@q'] = np.where(finite, q, NAN_CODE_64).astype(np.int64)
+      else:
+        out[f'{k}@q'] = np.where(finite, q, NAN_CODE).astype(np.int32)
     out[f'{k}@s'] = np.array(step)
   return out
 
@@ -198,7 +234,8 @@ def unpack(packed) -> dict[str, np.ndarray]:
       out[name] = np.cumsum(v.astype(np.int64)) * float(packed[f'{name}@s'])
     elif k.endswith('@q'):
       name = k[:-2]
-      out[name] = np.where(v == NAN_CODE, np.nan, v.astype(np.float64) * float(packed[f'{name}@s']))
+      nan_sentinel = NAN_CODE_64 if v.dtype == np.int64 else NAN_CODE
+      out[name] = np.where(v == nan_sentinel, np.nan, v.astype(np.float64) * float(packed[f'{name}@s']))
     else:
       out[k] = v.astype(np.float64) if v.dtype.kind == 'f' else v
   return out

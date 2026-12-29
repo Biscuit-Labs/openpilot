@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from openpilot.starpilot.lane_map.geometry import GPS_POS_LAG, enu_to_latlon, side_step
-from openpilot.starpilot.lane_map.localize import (X_IDXS, Fix, Localizer, MapIndex, ModelLines, Pose, join_roads, load_index,
+from openpilot.starpilot.lane_map.localize import (X_IDXS, Fix, Localizer, MapIndex, ModelLines, Pose, ego_lines, join_roads, load_index,
                                                    tile_keys)
 
 REF = (40.0, -75.0)
@@ -256,3 +256,32 @@ def test_edges_that_do_not_agree_do_not_turn_the_heading(spoil):
   else:
     seen.edges[0] -= 0.1 * X_IDXS
   assert Localizer._edge_slope(res, seen) is None
+
+
+def seen_at(y, probs):
+  """Model lines straight ahead at y (left, right), as sure as probs."""
+  lines = np.full((4, len(X_IDXS)), np.nan)
+  lines[1], lines[2] = y
+  return ModelLines(lines, np.array([0.0, *probs, 0.0]), np.full(4, 0.1), np.zeros((2, len(X_IDXS))), np.full(2, 5.0))
+
+
+@pytest.mark.parametrize('mapped, probs, expected', [
+  ([-3.3, -1.7, 0.0, 1.6], (1.0, 1.0), (-1.7, 1.6)),       # a false line in the lane (route 89 at 1181 s)
+  ([-3.3, -1.7, 0.0, 1.6], (1.0, 0.1), (-1.7, 1.6)),       # ... with the right one not seen
+  ([-1.4, 7.5], (1.0, 1.0), (-1.4, None)),                 # the right line missing: not the next lane's (1089 s)
+  ([-1.4, 7.5], (1.0, 0.1), (-1.4, None)),
+  ([-0.6, 2.6], (1.0, 0.1), (None, None)),                 # the map is not where the camera is sure the line is
+  ([-1.7, 0.0], (0.1, 0.1), (None, None)),                 # nothing to tell which is false
+  ([-1.7, 1.6], (0.1, 0.1), (-1.7, 1.6)),
+  ([-1.7], (0.1, 0.1), (-1.7, None)),
+])
+def test_the_ego_lines_are_the_lanes_own(mapped, probs, expected):
+  y = np.array(mapped)
+  got = ego_lines(y, seen_at((-1.6, 1.7), probs))
+  assert tuple(None if i is None else y[i] for i in got) == expected
+
+
+def test_a_false_line_in_the_lane_is_not_passed_on():
+  road = straight_index(lines=[-5.4, -1.8, 0.1, 1.8, 5.4]).roads[0]
+  res = Localizer()._ahead(road, 0, np.zeros(2), math.pi / 2, model_seeing(0.0))
+  assert res.lines[:, 0] == pytest.approx([-5.4, -1.8, 1.8, 5.4], abs=0.01)

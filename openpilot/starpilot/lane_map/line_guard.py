@@ -23,6 +23,7 @@ import numpy as np
 
 from openpilot.selfdrive.modeld.constants import Plan
 from openpilot.starpilot.lane_map.localize import X_IDXS
+from openpilot.starpilot.lane_map.turn_assist import inputs_live
 
 DT = 0.05
 MIN_SPEED, MAX_SPEED = 1.0, 15.0    # m/s
@@ -110,8 +111,7 @@ class LineGuard:
     """`inner`'s correction to the model's curvature with this one's added. previous: the curvature last asked for."""
     plan = model_output['plan'][0, :, Plan.POSITION]
     car = sm['carState']
-    all_checks = getattr(sm, 'all_checks', None)
-    checks_ok = all_checks(['carState', 'carControl']) if callable(all_checks) else True
+    checks_ok = inputs_live(sm)
     can_ok = bool(getattr(car, 'canValid', True))
     gear = getattr(car, 'gearShifter', None)
     gear_ok = gear is None or str(gear) in ('drive', 'low', 'sport')

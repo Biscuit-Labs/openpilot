@@ -108,6 +108,11 @@ EDGE_REFINE_NEAR = 0.8         # m
 EDGE_REFINE_MISFIT = 0.25      # m rms about the slope: past it one of them turns off (a driveway, a corner)
 EDGE_REFINE_AGREE = 0.05       # rad between what the two edges say
 EDGE_REFINE_TAU = 2.0          # s
+# which map lines are the car's own lane's. The map has false lines inside a lane (2 % of its points) and lacks real ones, so the
+# nearest line on each side is not always it
+EGO_PROB, EGO_STD = 0.7, 0.3   # a model line surer than this says where the lane's line is
+EGO_TOL = 0.6                  # m at the car: the map's line has to be this close to it
+EGO_WIDTH = (2.5, 4.8)         # m, what a lane can be where the model is not sure of both lines
 # output
 TRACK_STEP = 0.6           # m a map line may move sideways from one road point to the next
 MIN_COVERAGE = 40.0        # m of map ahead for the result to be valid
@@ -411,6 +416,39 @@ def _tracks(lines: np.ndarray, k0: int) -> list[np.ndarray]:
     elif not any(alive):
       break
   return tracks_out
+
+
+def ego_lines(y: np.ndarray, model: ModelLines) -> tuple[int | None, int | None]:
+  """Which of the map's lines (y, m from the car, right-positive) are the left and right one of the car's lane.
+
+  A line the model is sure of picks the map's at the same place, or none. The other side then has to make a lane with it. A sure
+  line the map does not have leaves nothing to go by on either side; without any, the nearest two count if they make a lane."""
+  if not len(y):
+    return None, None
+  seen = model.lines[1:3, 0]
+  sure = [bool(np.isfinite(seen[i]) and model.line_probs[i + 1] > EGO_PROB and model.line_stds[i + 1] < EGO_STD) for i in range(2)]
+  pick: list[int | None] = [None, None]
+  for i in range(2):
+    if sure[i]:
+      j = int(np.argmin(np.abs(y - seen[i])))
+      pick[i] = j if abs(y[j] - seen[i]) < EGO_TOL else None
+  if all(sure):
+    return (pick[0], pick[1]) if pick[0] is None or pick[0] != pick[1] else (None, None)
+  if any(sure):
+    i = sure.index(True)
+    if pick[i] is not None:
+      width = (y - y[pick[i]]) * (1 if i == 0 else -1)
+      fits = np.flatnonzero((width >= EGO_WIDTH[0]) & (width <= EGO_WIDTH[1]))
+      if len(fits):
+        other = seen[1 - i]
+        pick[1 - i] = int(fits[np.argmin(np.abs(y[fits] - other) if np.isfinite(other) else width[fits])])
+    return pick[0], pick[1]
+  left, right = np.flatnonzero(y < 0), np.flatnonzero(y >= 0)
+  a = int(left[np.argmax(y[left])]) if len(left) else None
+  b = int(right[np.argmin(y[right])]) if len(right) else None
+  if a is not None and b is not None and not EGO_WIDTH[0] <= y[b] - y[a] <= EGO_WIDTH[1]:
+    return None, None
+  return a, b
 
 
 def _to_car(q: np.ndarray, p: np.ndarray, psi: float) -> tuple[np.ndarray, np.ndarray]:
@@ -828,11 +866,13 @@ class Localizer:
       line = _at_x(x, y)
       if np.isfinite(line[0]):
         starts.append((line[0], line))
-    lefts = sorted([s for s in starts if s[0] < 0], key=lambda s: -s[0])
-    rights = sorted([s for s in starts if s[0] >= 0], key=lambda s: s[0])
-    for slot, group, j in ((1, lefts, 0), (0, lefts, 1), (2, rights, 0), (3, rights, 1)):
-      if len(group) > j:
-        res.lines[slot] = group[j][1]
+    y0 = np.array([s[0] for s in starts])
+    for slot, outer, way, pick in zip((1, 2), (0, 3), (-1, 1), ego_lines(y0, model), strict=True):
+      if pick is not None:
+        res.lines[slot] = starts[pick][1]
+        beyond = way * (y0 - y0[pick])
+        if (beyond >= EGO_WIDTH[0]).any():       # the next lane's far line, past any false one between
+          res.lines[outer] = starts[int(np.argmin(np.where(beyond >= EGO_WIDTH[0], beyond, np.inf)))][1]
     for i in range(2):
       x, y = _to_car(axis + right * road.edges[sl, i][:, None], p_car, psi)
       res.edges[i] = _at_x(x, y)

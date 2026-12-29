@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from openpilot.cereal import custom
+from openpilot.cereal import custom, messaging
 from openpilot.starpilot.lane_map import turn_assist as ta, turns
 from openpilot.starpilot.lane_map.localize import VERSION, X_IDXS
 from openpilot.starpilot.lane_map.settings import LaneMapSettings
@@ -239,3 +239,17 @@ def test_modeld_steers_by_it_only_behind_its_toggle():
   assert sum(len(calls(n.body)) for n in gated) == 1
   guarded = [n for n in ast.walk(tree) if isinstance(n, ast.If) and ast.unparse(n.test) == 'lane_map_opts.line_guard']
   assert not LaneMapSettings().line_guard and sum(len(calls(n.body)) for n in guarded) == 1 and len(calls([tree])) == 2
+
+
+def test_steering_is_seen_at_modelds_own_rate():
+  """modeld reads the 100 Hz services at 20 Hz, which its SubMaster's frequency check takes for too slow: routes 89 and 8a had no assist
+  at all. SIMULATION, set for tests, passes that check, so it is off here."""
+  sm = messaging.SubMaster(['carState', 'carControl', 'driverMonitoringState'])
+  sm.simulation = False
+  for i in range(200):
+    sm.update_msgs(100.0 + 0.05 * i, [messaging.new_message(s, valid=True) for s in ('carState', 'carControl')])
+  assert not sm.all_checks(['carState', 'carControl']) and ta.inputs_live(sm)
+  sm.update_msgs(111.0, [])                          # nothing for a second
+  assert not ta.inputs_live(sm)
+  sm.update_msgs(111.05, [messaging.new_message('carState', valid=False), messaging.new_message('carControl', valid=True)])
+  assert not ta.inputs_live(sm)

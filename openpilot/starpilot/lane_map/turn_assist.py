@@ -90,6 +90,12 @@ def ramp(x: float, full_none: tuple[float, float]) -> float:
   return min(max((b - x) / (b - a), 0.0), 1.0)
 
 
+def inputs_live(sm) -> bool:
+  """carState and carControl are arriving and valid. Not all_checks: modeld reads these 100 Hz services at its own 20 Hz, which its
+  SubMaster's frequency check takes for a service running slow, so in the car that is never true (routes 89 and 8a)."""
+  return all(not callable(check := getattr(sm, name, None)) or check(['carState', 'carControl']) for name in ('all_alive', 'all_valid'))
+
+
 def chord_curvature(x: np.ndarray, y: np.ndarray, dist: float) -> float | None:
   """The curvature of the circle from the origin, heading along x, to where the curve is `dist` away. None if it ends sooner."""
   r = np.hypot(x, y)
@@ -139,8 +145,7 @@ class TurnAssist:
     fresh = sm.seen[SERVICE] and sm.valid[SERVICE] and lane_map.version == VERSION
     found = [u for u in (read(t) for t in lane_map.turns) if u is not None] if fresh else []
     plan = model_output['plan'][0, :, Plan.POSITION]
-    all_checks = getattr(sm, 'all_checks', None)
-    checks_ok = all_checks(['carState', 'carControl']) if callable(all_checks) else True
+    checks_ok = inputs_live(sm)
     can_ok = bool(getattr(car, 'canValid', True))
     gear = getattr(car, 'gearShifter', None)
     gear_ok = gear is None or str(gear) in ('drive', 'low', 'sport')

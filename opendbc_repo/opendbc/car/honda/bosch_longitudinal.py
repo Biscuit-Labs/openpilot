@@ -133,6 +133,8 @@ GAS_ALPHA_WINDOW_LO = -0.5
 GAS_ALPHA_WINDOW_HI = 0.1
 GAS_ALPHA_WINDOW_HI_RDX = 0.5  # also learn while cruising gently, or the wind and gas factors absorb the offset
 GAS_ALPHA_MIN_SPEED = 1.0
+RDX_NEG_ALPHA_FADE_BP = [1.0, 5.0]  # m/s; a gas-lowering offset learned at speed must not weaken the pull-away
+RDX_LAUNCH_MAX_V = 0.3  # m/s; a brake release below this is a launch, not a rolling brake cycle
 
 # Grade fix (proposal, see WheelSpeedGrade): locationd's pose filter splits the accelerometer's forward force into
 # gravity (pitch) and acceleration with the help of the vision speed. When the vision speed runs away from the
@@ -331,6 +333,7 @@ class BoschLongitudinal:
       raise ValueError("Honda road load requires its admitted classic Bosch profile")
     self.CP = cp
     self.params = params
+    self.is_rdx = cp.carFingerprint in (CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR)
     self.pitch = 0.0
     self.hill_pitch = 0.0  # guarded pitch for the hill term (issue #305): clipped and slew limited from self.pitch
     self.hill_pitch_seeded = False
@@ -339,7 +342,7 @@ class BoschLongitudinal:
     if wind_tune is not None:
       self.wind_learn_speed = wind_tune[0]
     else:
-      self.wind_learn_speed = 100.0 if cp.carFingerprint in (CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR) else 1000.0
+      self.wind_learn_speed = 100.0 if self.is_rdx else 1000.0
     self.accel = 0.0
     self.gas = 0.0
     self.bosch_braking = False
@@ -411,7 +414,9 @@ class BoschLongitudinal:
     self.gas_alpha = self.gas_alpha_store.last_saved if self.gas_alpha_store is not None else 0.0
     self.set_factors(self.learner_start_gas, 1.0)
 
-  def _launch_release_ramp(self):
+  def _launch_release_ramp(self, v_ego):
+    if self.is_rdx and v_ego < RDX_LAUNCH_MAX_V and self.brake_edge.release_s == 0.0:
+      self.brake_edge.ramp_s = BOSCH_A_LAUNCH_GAS_RAMP_S
     if self.launch_window_open and self.launch_move_s is None and self.brake_edge.release_s == 0.0:
       # launch tune: a release at a standstill inside the launch window is a launch also when the long-control
       # state left stopping a few frames before the brake request dropped (the planner starting from a small
@@ -571,7 +576,7 @@ class BoschLongitudinal:
         if gas_error != 0.0 and gas_pedal_force > min_gas:
           if self.CP.carFingerprint == CAR.HONDA_INSIGHT:
             gas_learn_speed = 150.0
-          elif self.CP.carFingerprint in (CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR):
+          elif self.is_rdx:
             gas_learn_speed = 300.0
           else:
             gas_learn_speed = 50.0
@@ -600,7 +605,10 @@ class BoschLongitudinal:
       launch_factor = BOSCH_A_LAUNCH_FACTOR
     elif self.launch_open and self.launch_learner is not None:
       launch_factor = self.launch_learner.gain
-    gas_lookup_input = (gas_pedal_force + self.gas_alpha) * launch_factor
+    gas_alpha = self.gas_alpha
+    if self.is_rdx and gas_alpha < 0.0:
+      gas_alpha *= float(np.interp(CS.out.vEgo, RDX_NEG_ALPHA_FADE_BP, [0.0, 1.0]))
+    gas_lookup_input = (gas_pedal_force + gas_alpha) * launch_factor
     self.gas = float(np.interp(gas_lookup_input, self.params.BOSCH_GAS_LOOKUP_BP, self.params.BOSCH_GAS_LOOKUP_V))
     self._learn_gas_alpha(CC, CS, gas_pedal_force, min_gas)
     self.gas = min(self.gas, max(60.0, self.bosch_last_gas + 60.0))
@@ -685,13 +693,12 @@ class BoschLongitudinal:
             not CS.out.brakePressed and CS.out.vEgo > GAS_ALPHA_MIN_SPEED):
       return
     fp = self.CP.carFingerprint
-    rdx = fp in (CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR)
-    window_hi = GAS_ALPHA_WINDOW_HI_RDX if rdx else GAS_ALPHA_WINDOW_HI
+    window_hi = GAS_ALPHA_WINDOW_HI_RDX if self.is_rdx else GAS_ALPHA_WINDOW_HI
     if not (min_gas + GAS_ALPHA_WINDOW_LO < gas_pedal_force < min_gas + window_hi):
       return
     if fp in (CAR.HONDA_INSIGHT, CAR.HONDA_CIVIC_BOSCH):
       learn_speed = 150.0
-    elif rdx:
+    elif self.is_rdx:
       learn_speed = 300.0
     else:
       learn_speed = 50.0
@@ -756,7 +763,7 @@ class BoschLongitudinal:
       if self.coast_in or self.coast_active or self.soft_start_s or self.coast_guard_hold_s:
         self._clear_coast_band()
       braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, accel=self.accel)
-      self._launch_release_ramp()
+      self._launch_release_ramp(v_ego)
       self.gas = self.brake_edge.limit_gas(self.gas)
       return braking
     coast_force = None
@@ -765,7 +772,7 @@ class BoschLongitudinal:
       wind_factor = self.civic_learner.windfactor if self.civic_learner is not None else self.bosch_wind_factor
       coast_force = get_honda_bosch_coast_force(v_ego, wind_factor, coast_decel)
     braking = self.brake_edge.update(gas_pedal_force, stopping, long_active, coast_force, wind_force, hill_brake, self.accel)
-    self._launch_release_ramp()
+    self._launch_release_ramp(v_ego)
     self.gas = self.brake_edge.limit_gas(self.gas)
     was_coasting = self.coast_active
     self._update_coast(gas_pedal_force, stopping, long_active, v_ego, driver_pedal, braking, coast_force)

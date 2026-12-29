@@ -96,6 +96,40 @@ def test_nonzero_alpha_shifts_the_lookup_up_and_down():
   assert base.update(cc, cs, -0.05)[2] == up.update(cc, cs, -0.05)[2] == down.update(cc, cs, -0.05)[2]
 
 
+RDX = (CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR)
+
+
+@pytest.mark.parametrize("identity,speed,ramp", [(c, 0.0, 0.5) for c in RDX] + [(c, 2.0, 1.0) for c in RDX] + [(CAR.HONDA_CRV_5G, 0.0, 1.0)])
+def test_rdx_standstill_release_uses_the_launch_ramp(identity, speed, ramp):
+  c = owner(identity)
+  for state, accel, frames in (("stopping", -0.5, 100), ("pid", -0.3, 10)):
+    cc, cs = inputs(speed=speed, state=state)
+    for _ in range(frames):
+      c.update(cc, cs, accel)
+  assert c.brake_edge.braking
+  cc, cs = inputs(speed=speed)
+  c.update(cc, cs, 0.5)
+  assert not c.brake_edge.braking
+  assert c.brake_edge.ramp_s == ramp
+
+
+@pytest.mark.parametrize("identity", RDX)
+def test_rdx_negative_alpha_is_kept_out_of_the_launch(identity):
+  def gas(alpha, speed):
+    c = owner(identity)
+    c._learn_gas_alpha = lambda *args: None
+    c.gas_alpha = alpha
+    cc, cs = inputs(speed=speed)
+    for _ in range(100):
+      out = c.update(cc, cs, 0.5)[1]
+    return out
+
+  assert gas(-0.1, 0.5) == gas(0.0, 0.5)
+  assert gas(-0.1, 3.0) < gas(0.0, 3.0)
+  assert gas(-0.1, 10.0) < gas(0.0, 10.0)
+  assert gas(0.1, 0.5) > gas(0.0, 0.5)
+
+
 # ---- learner -----------------------------------------------------------------------------------------------------
 
 def test_alpha_learns_up_when_the_car_decelerates_more_than_asked_and_down_otherwise():

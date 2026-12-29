@@ -958,7 +958,8 @@ class Car(VehicleKeepalive):
     target = slc_physical.adopted_target(self.sm, now_ns, wheel_ns=wheel_ns)
     if target is not None:
       self.slc_wheel_adopt = None
-      helper.apply_slc_target(target, self.is_metric)
+      if not tesla_set_speed_card.down_only(self) or slc_target_kph(target, self.is_metric, helper.floor_kph) <= selected_kph:
+        helper.apply_slc_target(target, self.is_metric)
 
   def update_cruise_speed(self, CS, pending=None, *, wheel_context: SlcWheelContext | None = None):
     self.v_cruise_helper.update_v_cruise(CS, self.sm['carControl'].enabled, self.is_metric, pending,
@@ -972,7 +973,7 @@ class Car(VehicleKeepalive):
       target, initial = None, None
       now_ns = int(self.can_log_mono_time) if REPLAY and hasattr(self, 'can_log_mono_time') else time.monotonic_ns()
       rule = tesla_set_speed_card.rule(self)
-      if (hooks.slc_match_on_engage(self, rule) and
+      if (hooks.slc_match_on_engage(self, rule) and not tesla_set_speed_card.down_only(self) and
           CS.canValid and not CS.canTimeout and CS.cruiseState.available and
           self.sm.valid['carControl'] and self.sm.alive['carControl'] and
           0 < int(self.sm.logMonoTime['carControl']) <= now_ns and

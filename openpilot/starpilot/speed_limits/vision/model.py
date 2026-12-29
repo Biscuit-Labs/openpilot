@@ -300,6 +300,9 @@ def _primary_regulatory_panel(image):
 class VisionModelCore:
   """The frozen active detector/classifier path, with no camera or Params ownership."""
 
+  confirming = False  # a reader that wants its next look without a rest sets this
+  dark = False
+
   ASSET_DIR = Path(__file__).resolve().parent / "assets"
   DETECTOR_SHA256 = "82408b68c79c269296f0af942130c5383cace4ee06c78e2a4690e8488720116a"
   CLASSIFIER_SHA256 = "6e3c599951a62a4dd843953f06052c37c1f11705e32773ef7f2aa5ff4c3ce0ab"
@@ -714,7 +717,8 @@ class VisionModelCore:
     return predictions, ratio, pad_width, pad_height
 
 
-  def _collect_detector_classifier_proposals_from_region(self, frame_bgr, origin_x, origin_y, full_frame_width, full_frame_height, min_confidence):
+  def _collect_detector_classifier_proposals_from_region(self, frame_bgr, origin_x, origin_y, full_frame_width, full_frame_height, min_confidence,
+                                                        min_x_ratio=MODEL_PROPOSAL_MIN_X_RATIO):
     if self.net is None:
       return []
     region_height, region_width = frame_bgr.shape[:2]
@@ -753,7 +757,7 @@ class VisionModelCore:
         continue
       if box_width * box_height > full_frame_width * full_frame_height * MODEL_PROPOSAL_MAX_AREA_RATIO:
         continue
-      if (x1 + x2) / 2 < full_frame_width * MODEL_PROPOSAL_MIN_X_RATIO:
+      if (x1 + x2) / 2 < full_frame_width * min_x_ratio:
         continue
       if y1 > full_frame_height * MODEL_PROPOSAL_MAX_Y_RATIO:
         continue

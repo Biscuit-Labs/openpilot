@@ -3,24 +3,22 @@
 This branch steers an angle-capable EPS in angle mode only (EPS build 0x15, meps/angle_mode.py). The torque-mode modified-EPS
 steering stage (ModifiedEpsSteering), its override / fade / torque-scale / assist settings and the torque PTM tunes are gone:
 Angle Mode off, or no angle build announced, steers as a stock EPS (stock tune, stock maps, stock threshold). The EPS owns the
-driver-override law in angle mode, so steeringPressed keeps the car's stock threshold; the
-override detector below serves the gateway cars' tracking monitor and the Accord's Follow Wheel During Override.
+driver-override law in angle mode, so the press detector below only reports.
 
 Kept free of openpilot settings: openpilot attaches a source of ModifiedEpsSettings (starpilot/car/honda/modified_eps_settings.py)
 to the car controller; without one the defaults below apply.
 """
 from dataclasses import dataclass
 
-import numpy as np
-
 from opendbc.car import DT_CTRL
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.honda.values import HondaFlags, STEER_THRESHOLD
 
 STOCK_STEER_THRESHOLD = 1200
-# angle mode's driver-override detector (CarState.driver_override, not steeringPressed), stock-1200 units, fixed values
-ANGLE_OVERRIDE_START_TORQUE = 1560   # a press starts above this
-ANGLE_OVERRIDE_END_TORQUE = 624      # and ends once torque stays under this for RELEASE_HOLD_S
+# angle mode's press (carState.steeringPressed), stock-1200 units: it starts at the car's stock threshold and ends just above the
+# level where the EPS takes back over after a hard press (586), so a hand the EPS is still giving way to stays a press
+PRESS_START_TORQUE = 1200
+PRESS_END_TORQUE = 624   # torque under this for RELEASE_HOLD_S
 # Steering Angle Rate Limit ceiling (HondaEpsAngleRateLimit, deg/s): the Clarity EPS's own reference slew limit is about 170
 # deg/s, so a higher cap changes nothing; a saved value above it is clamped when read (starpilot/car/honda/modified_eps_settings.py)
 ANGLE_RATE_LIMIT_MAX_DEG_S = 170.0
@@ -56,34 +54,14 @@ def steering_pressed_threshold(CP, torque: int) -> float:
   return torque if stock == STOCK_STEER_THRESHOLD else stock * torque / STOCK_STEER_THRESHOLD
 
 
-# Angle mode (the EPS owns the override law; CarState runs this detector on the fixed ANGLE_OVERRIDE_* levels): both levels
-# rise in sharp turns, by ANGLE_THRESHOLD_SCALE (the levels are the straight-road values, up to 5 deg).
-# Owner's 0x05 angle-mode drive 11-19 (route 000000ea, 15 segments, lateral active,
-# no press within 2 s): |torque| max 1193 / p99.9 991 at 0-5 deg, 591 at 5-15, 1218 at 15-45, but 1601 (p99.9 1585, 21
-# frames > 1300) at 45-90 deg; real presses peaked 1500-2700. A false press in a sharp turn would yield the angle loop
-# mid-turn, so from 45 deg the levels are 1.28 x (start 1560 -> 2000, the old single setting's
-# value). These factors keep the old behaviour exactly: the single 2000 setting scaled 0.78 / 0.84 / 1.0 at 5 / 15 / 45
-# deg.
-ANGLE_THRESHOLD_BP = [5., 15., 45.]       # |steering angle| deg
-ANGLE_THRESHOLD_SCALE = [1.0, 1.08, 1.28]
-
-
-def angle_mode_threshold(threshold: float, steering_angle_deg: float) -> float:
-  return threshold * float(np.interp(abs(steering_angle_deg), ANGLE_THRESHOLD_BP, ANGLE_THRESHOLD_SCALE))
-
-
 def lane_change_nudge_torque(CP) -> float | None:
-  # With steeringPressed raised on a modified EPS, a lane-change nudge still counts at the car's stock threshold.
+  # On a modified EPS a lane-change nudge always counts at the car's stock threshold.
   return STEER_THRESHOLD.get(CP.carFingerprint, STOCK_STEER_THRESHOLD) if modified_eps(CP) else None
 
 
-# A press starts once |torque| exceeds the start level and ends once it has stayed under the end level for
-# RELEASE_HOLD_S. With one level the press flickered: the cut takes away the torque the driver leans on, their reading
-# drops under the line, the fade brings it back and they cross again (2026-11 logs, 7 cars: 58-79% of presses within
-# 1.5 s of the last). The hold is 0.1 s: 0.3 s kept openpilot off ~0.3 s after the driver let go (Clarity 11-15: 0.29 s,
-# then the 0.5 s fade), and on the CR-V A220's recorded torque 0.1 s cut the re-presses within 1.5 s as far as 0.15 s did.
-# 11-24 (owner): the end level went from 0.6 to 0.4 of the start (drivers still steering through a turn let their torque
-# sag below 60 % and openpilot took back over mid-manoeuvre). 11-26: two levels (start 1560, end 624). An end level at or above the start is taken as the start.
+# A press starts once |torque| exceeds the start level and ends once it has stayed under the end level for RELEASE_HOLD_S. With
+# one level it flickers: Clarity 0x15 drive 12-04 (6.8 min lateral), presses / under 0.15 s / again within 0.3 s: 1200 alone
+# 185 / 53 / 85, 1200 with the release 114 / 7 / 21. An end level at or above the start is taken as the start.
 RELEASE_HOLD_S = 0.1
 
 

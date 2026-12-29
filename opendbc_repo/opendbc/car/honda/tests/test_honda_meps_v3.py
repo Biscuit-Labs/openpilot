@@ -70,7 +70,6 @@ def _e4_rate(ci, lat, angle_des, measured, rate, v, pressed=False, t=[5_000_000_
   from opendbc.car import structs
   ci.CS.out = structs.CarState(vEgo=float(v), steeringAngleDeg=float(measured), steeringRateDeg=float(rate),
                                steeringPressed=bool(pressed)).as_reader()
-  ci.CS.driver_override = bool(pressed)
   cc = structs.CarControl(latActive=lat)
   cc.actuators.steeringAngleDeg = float(angle_des)
   t[0] += 10_000_000

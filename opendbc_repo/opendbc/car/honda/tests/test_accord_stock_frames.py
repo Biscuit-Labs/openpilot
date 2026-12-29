@@ -301,7 +301,7 @@ def test_tracking_stays_off_while_a_hand_rests_after_a_press():
     car.step(True, 0., pressed=True, torque=2000.)
   for i in range(2 * stock_status.TRACK_FRAMES):
     cs, _, ok, _ = car.step(True, 0., pressed=True, torque=1000.)
-    assert ok and not cs.steeringPressed and car.ci.CS.eps_cal_status.fault != "not_following", i
+    assert ok and cs.steeringPressed and car.ci.CS.eps_cal_status.fault != "not_following", i
 
 
 def test_wire_of_linear_round_trips():

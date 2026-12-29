@@ -89,7 +89,6 @@ class Car:
     # what the rest of carState would say (no wheel-speed or torque frames here); the angle is carState's own (0x6A2)
     self.ci.CS.out = structs.CarState(vEgo=self.v, steeringAngleDeg=cs.steeringAngleDeg, steeringRateDeg=self.rate,
                                       steeringPressed=bool(pressed), steeringTorque=float(torque)).as_reader()
-    self.ci.CS.driver_override = bool(pressed)
     cc = structs.CarControl(latActive=lat)
     cc.actuators.steeringAngleDeg = float(desired)
     _, sends = self.ci.apply(cc.as_reader(), self.t)
@@ -299,7 +298,7 @@ def test_tracking_stays_off_while_a_hand_rests_after_a_press():
     car.step(True, 0., pressed=True, torque=2000.)
   for i in range(2 * stock_status.TRACK_FRAMES):
     cs, _, ok, _ = car.step(True, 0., pressed=True, torque=1000.)
-    assert ok and not cs.steeringPressed and car.ci.CS.eps_cal_status.fault != "not_following", i
+    assert ok and cs.steeringPressed and car.ci.CS.eps_cal_status.fault != "not_following", i
 
 
 def test_a_loop_that_steers_never_trips_tracking():

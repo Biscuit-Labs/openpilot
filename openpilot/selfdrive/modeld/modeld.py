@@ -57,7 +57,7 @@ from openpilot.starpilot.lateral.blendful import (MIN_SPEED as BLENDFUL_MIN_SPEE
 from openpilot.starpilot.lateral.blendful_feedback import feedback_message
 from openpilot.starpilot.lane_map.assist import MapAssist
 from openpilot.starpilot.lane_map.settings import LaneMapSettings, read as read_lane_map_settings
-from openpilot.starpilot.lane_map.turn_assist import TurnAssist
+from openpilot.starpilot.lane_map.turn_assist import TurnAssist, inputs_live
 from openpilot.starpilot.lane_map.line_guard import LineGuard
 from openpilot.starpilot.lateral.lane_change_status_wire import (
   Direction as StatusDirection, LaneChangeStatus, Phase as StatusPhase, encode_optional as encode_lane_status,
@@ -125,7 +125,8 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
                                 shouldStop=bool(stop))
 
 
-def creep_turn_correction(model, speed: float, previous: float, *, departure_from: float | None = None) -> tuple[float, float]:
+def creep_turn_correction(model, speed: float, previous: float, *, departure_from: float | None = None,
+                          yielding: bool = False) -> tuple[float, float]:
   current = model.action.desiredCurvature
   if not MIN_LAT_CONTROL_SPEED < speed < 2.5 or not math.isfinite(current) or current == 0.:
     return 0., 0.
@@ -154,6 +155,8 @@ def creep_turn_correction(model, speed: float, previous: float, *, departure_fro
     gain = max(gain, .75)
   requested = min(abs(current) * gain, max(0., support - abs(current)), .016) * weight
   decay_limit = .0012 if straight else .0006
+  if yielding:  # another correction has the turn: let go of this one, without a step
+    requested, building, decay_limit = 0., False, .0012
   filtered = min(max(smooth_value(requested, prior, .12 if straight else .2), prior - decay_limit), prior + (.0012 if building else .0006))
   speed_weight = min(1., (speed - MIN_LAT_CONTROL_SPEED) / .25, (2.5 - speed) / .35)
   return float(direction * filtered * speed_weight), float(direction * filtered)
@@ -842,7 +845,7 @@ def main(demo=False):
         uses_accel_action = (type(model) is ModelState or
                              isinstance(model, CatalogModelState) and model.behavior_version in ("v15", "v16"))
         if (uses_accel_action and 'action' in model_output and
-            modelv2_send.valid and sm.all_checks(['carState', 'carControl']) and sm['carControl'].latActive and
+            modelv2_send.valid and inputs_live(sm) and sm['carControl'].latActive and
             cs.canValid and not (cs.canTimeout or cs.standstill or cs.steeringPressed or cs.steeringDisengage or
                                  cs.steerFaultTemporary or cs.steerFaultPermanent or cs.brakePressed) and
             cs.gearShifter in (car.CarState.GearShifter.drive, car.CarState.GearShifter.low)):
@@ -851,7 +854,8 @@ def main(demo=False):
           departing = (creep_departure and .5 < cs.aEgo and math.isfinite(cs.aEgo) and not (cs.leftBlinker and cs.rightBlinker) and
                        direction * modelv2_send.modelV2.action.desiredCurvature >= 0.)
           correction, creep_turn_state = creep_turn_correction(modelv2_send.modelV2, v_ego, creep_turn_state,
-                                                              departure_from=previous_curvature if departing else None)
+                                                              departure_from=previous_curvature if departing else None,
+                                                              yielding=turn_assist.state.active or line_guard.curvature != 0.)
           modelv2_send.modelV2.action.desiredCurvature += correction
         else:
           creep_turn_state = 0.

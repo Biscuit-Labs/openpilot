@@ -77,3 +77,26 @@ def test_departure_does_not_amplify_alternating_requests(correction):
     amount, state = correction(model, 1., state, departure_from=-direction * .005)
     assert (amount, state) == baseline
     assert abs(amount) <= .0006
+
+
+@pytest.mark.parametrize("direction", [-1, 1])
+def test_lets_go_smoothly_for_another_correction(correction, direction):
+  model = scene(direction)
+  model.action.desiredCurvature = direction * .01
+  assert correction(model, 1., 0., yielding=True) == (0., 0.)
+  state = direction * .016
+  for _ in range(60):
+    previous = state
+    _, state = correction(model, 1., state, departure_from=direction * .004, yielding=True)
+    assert 0. <= state * direction <= previous * direction
+    assert abs(previous - state) <= .0012 + 1e-9
+  assert abs(state) < .00003
+
+
+def test_modeld_does_not_gate_on_100hz_frequency():
+  """modeld reads carState and carControl at 20 Hz, so all_checks on them is never true in the car (only with SIMULATION)."""
+  tree = ast.parse((Path(__file__).resolve().parents[1] / "modeld.py").read_text())
+  for call in ast.walk(tree):
+    if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr in ("all_checks", "all_freq_ok"):
+      names = {n.value for n in ast.walk(call) if isinstance(n, ast.Constant)}
+      assert call.args and not names & {"carState", "carControl"}

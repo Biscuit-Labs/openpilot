@@ -59,6 +59,7 @@ from openpilot.starpilot.aol.runtime import (
   COMBINED_REFRESH_MARGIN_NS,
   axis_drop_reason,
 )
+from openpilot.starpilot.aol.late_source_hold import supported as accord_angle_mode
 from openpilot.starpilot.aol.transition_diagnostic import TransitionDiagnostic
 from openpilot.starpilot.aol.vehicle import policy_for as axis_policy_for, ordinary_axis_request_allowed, allow_lateral_onset
 from openpilot.starpilot.lateral.lane_centering import (
@@ -70,6 +71,7 @@ from openpilot.starpilot.lateral.lane_centering import (
 from openpilot.starpilot.car.toyota.prius_path import reconcile_prius_path
 from openpilot.starpilot.lateral.lane_feedback import feedback_message
 from openpilot.starpilot.lateral.lane_clearance import current_delay, interface_dimensions
+from openpilot.starpilot.lateral.lane_change_finish import LaneChangeFinish
 from openpilot.starpilot.lateral.lane_change_preferences import LiveLaneChangePolicy
 from openpilot.starpilot.lateral.lane_change_smoothing import LaneChangeSmoother, limit_rate
 from openpilot.starpilot.lateral.auto_lane_change import paired_clocks_ns
@@ -147,6 +149,7 @@ def _ioniq6_highway_damping(cp, mode: ControllerMode) -> bool:
 class Controls:
   # defaults so a Controls built without __init__ (tests that set their own state) runs the stock path
   vgr_inverse = None
+  lane_change_finish = None
 
   def __init__(self, *, predict_lane_clearance: bool = False) -> None:
     if type(predict_lane_clearance) is not bool:
@@ -257,6 +260,7 @@ class Controls:
       settings_reader=(lambda: preferences.current.lane_change) if preferences is not None else None)
     self.lane_change_policy = self.lane_change_preferences.applied
     self.lane_change_smoother = LaneChangeSmoother()
+    self.lane_change_finish = LaneChangeFinish() if accord_angle_mode(self.CP) else None
     self.lane_centering_host = LaneCenteringHost(
       self.params, settings_reader=(lambda: preferences.current.lane_centering) if preferences is not None else None,
     ) if lane_runtime_supported(self.CP) else None
@@ -912,6 +916,15 @@ class Controls:
       self.last_lane_centering_result = result
       if result.candidate_curvature is not None:
         new_desired_curvature = result.candidate_curvature
+    if self.lane_change_finish is not None:
+      # before the lane change pace and the curvature limits; only for changes the driver starts with a nudge
+      policy = self.lane_change_policy
+      push = self.lane_change_finish.update(
+        enabled=policy.enabled and policy.finish_stalled and not policy.auto_lane_change,
+        active=bool(CC.latActive and CS.canValid and not CS.canTimeout and model_checks_ok and not self.sm.valid['lateralManeuverPlan']),
+        model=model_v2, model_ns=int(self.sm.logMonoTime['modelV2']), CS=CS, curvature=self.curvature)
+      if push:
+        new_desired_curvature += push
     previous_curvature = self.desired_curvature
     turn_now_ns, turn_boot_ns, turn_skew_ns = paired_clocks_ns()
     intersection_turn = self.lane_change_smoother.turn_evidence.observe(

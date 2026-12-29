@@ -42,6 +42,7 @@ class LaneChangePolicy:
   turn_desires: bool = False
   turn_desire_speed_mps: float = DEFAULT_TURN_DESIRE_SPEED_MPS
   abort_on_blindspot: bool = False
+  finish_stalled: bool = False
 
 
 @dataclass(frozen=True)
@@ -83,7 +84,7 @@ def decode(raw: bytes, *, upgrade_only: bool = False) -> LaneChangePolicy | None
   # document (turnDesires / turnDesireSpeedMps, guidance then at its default). Version 6 is Dom's (autoRequiresCruise),
   # or our earlier version 6 (turnSignalGuidance with the turn desire fields, no autoRequiresCruise). Night Star adds the
   # turn desire fields to Dom's version 6 and to StarPilot's version 7 only when they leave their defaults, and
-  # abortOnBlindspot only when set.
+  # abortOnBlindspot and finishStalled (version 7 only) only when set.
   turn_fields = {"turnDesires", "turnDesireSpeedMps"} & set(data)
   if version == 5:
     fields |= {"turnDesires", "turnDesireSpeedMps"} if "turnDesires" in data else {"turnSignalGuidance"}
@@ -93,7 +94,7 @@ def decode(raw: bytes, *, upgrade_only: bool = False) -> LaneChangePolicy | None
     if turn_fields or "autoRequiresCruise" not in data:
       fields |= {"turnDesires", "turnDesireSpeedMps"}
   if version == DOCUMENT_VERSION:
-    fields |= {"turnSignalGuidance", "autoRequiresCruise"} | ({"abortOnBlindspot"} if "abortOnBlindspot" in data else set())
+    fields |= {"turnSignalGuidance", "autoRequiresCruise"} | ({"abortOnBlindspot", "finishStalled"} & set(data))
     if turn_fields:
       fields |= {"turnDesires", "turnDesireSpeedMps"}
   if set(data) != fields or (upgrade_only and version == DOCUMENT_VERSION):
@@ -139,13 +140,15 @@ def decode(raw: bytes, *, upgrade_only: bool = False) -> LaneChangePolicy | None
   guidance = data.get("turnSignalGuidance", True)
   requires_cruise = data.get("autoRequiresCruise", False)
   abort_blindspot = data.get("abortOnBlindspot", False)
-  if type(guidance) is not bool or type(requires_cruise) is not bool or type(abort_blindspot) is not bool:
+  finish_stalled = data.get("finishStalled", False)
+  if (type(guidance) is not bool or type(requires_cruise) is not bool or type(abort_blindspot) is not bool or
+      type(finish_stalled) is not bool):
     return None
   turn, turn_speed = data.get("turnDesires", False), data.get("turnDesireSpeedMps", DEFAULT_TURN_DESIRE_SPEED_MPS)
   if type(turn) is not bool or type(turn_speed) not in (int, float) or not valid_turn_desire_speed(turn_speed):
     return None
   return LaneChangePolicy(enabled, finite_speed, once, auto, delay, width, close_gap, seconds, float(duration), guidance,
-                          requires_cruise, turn, float(turn_speed), abort_blindspot)
+                          requires_cruise, turn, float(turn_speed), abort_blindspot, finish_stalled)
 
 
 def valid_turn_desire_speed(value) -> bool:
@@ -190,6 +193,8 @@ def to_value(policy: LaneChangePolicy) -> dict[str, int | bool | float]:
     raise ValueError("invalid turn desire policy")
   if type(policy.abort_on_blindspot) is not bool:
     raise ValueError("invalid blindspot abort policy")
+  if type(policy.finish_stalled) is not bool:
+    raise ValueError("invalid stalled lane-change policy")
   value = {"version": DOCUMENT_VERSION, "enabled": policy.enabled, "minimumSpeedMps": finite_speed,
            "onePerSignal": policy.one_per_signal, "autoLaneChange": policy.auto_lane_change,
            "autoDelayS": delay, "minimumLaneWidthM": width,
@@ -200,6 +205,8 @@ def to_value(policy: LaneChangePolicy) -> dict[str, int | bool | float]:
     value |= {"turnDesires": policy.turn_desires, "turnDesireSpeedMps": float(policy.turn_desire_speed_mps)}
   if policy.abort_on_blindspot:
     value |= {"abortOnBlindspot": True}
+  if policy.finish_stalled:
+    value |= {"finishStalled": True}
   return value
 
 
@@ -274,6 +281,8 @@ class LiveLaneChangePolicy:
       self.applied = replace(self.applied, turn_signal_guidance=False)
     if not self.requested.turn_desires:
       self.applied = replace(self.applied, turn_desires=False)
+    if not self.requested.finish_stalled:
+      self.applied = replace(self.applied, finish_stalled=False)
     if not signaling and not maneuver_active:
       self.applied = self.requested
     return self.applied

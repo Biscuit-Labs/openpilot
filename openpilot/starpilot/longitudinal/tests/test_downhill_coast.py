@@ -36,8 +36,8 @@ def test_saved_defaults_and_invalid_values(tmp_path: Path):
 
 
 def test_gravity_only_allowance_and_approach_to_limit():
-  def error(speed, pitch=-.05, accel=.3, limit=LIMIT):
-    return speed_error(SET_SPEED, speed, accel, pitch, limit=limit, delay=.25)
+  def error(speed, pitch=-.05, accel=.3, limit=LIMIT, coast=.1):
+    return speed_error(SET_SPEED, speed, accel, pitch, limit=limit, delay=.25, coast_accel=coast)
   assert error(SET_SPEED - .1) is None
   assert error(SET_SPEED + 1) == 0.
   assert error(LIMIT) == pytest.approx(-.075)
@@ -48,6 +48,10 @@ def test_gravity_only_allowance_and_approach_to_limit():
   assert error(SET_SPEED + 1, pitch=-math.atan(.01)) == 0.
   assert error(SET_SPEED + 1, pitch=math.nan) is None
   assert error(SET_SPEED + 1, limit=SET_SPEED) is None
+  # a hill too gentle to carry the car: it slows down as it would with no pedal, and past the limit the limit still wins
+  assert error(SET_SPEED + 1, coast=-.2) == -.2
+  assert error(LIMIT + 1, coast=-.2) == pytest.approx(-1.075)
+  assert error(SET_SPEED + 1, coast=math.nan) is None
 
 
 def test_live_caller_refreshes_toggle_and_slider_before_acquiring_input(tmp_path, monkeypatch):
@@ -152,6 +156,6 @@ def test_planner_only_relaxes_ordinary_cruise_braking(case, monkeypatch):
     else:
       assert snapshot(coast) == snapshot(normal)
   if case == 'clear':
-    assert normal.a_cruise < coast.a_cruise == 0.
+    assert normal.a_cruise < coast.a_cruise == pytest.approx(-.3 + 9.81 * math.sin(.015))  # coasting, not held at this speed
   elif case == 'above-limit':
     assert coast.output_a_target < 0.

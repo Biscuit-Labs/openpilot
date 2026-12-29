@@ -306,3 +306,36 @@ def test_civic_learner_is_frozen_while_coasting_and_resumes_after():
     controller.update(cc, cs, 0.3)
   assert learner.learning
   assert (learner.raw_gasfactor, learner.raw_windfactor) != before
+
+
+@pytest.mark.parametrize('decel', (0.30, 0.40, 0.44, 0.50))
+def test_a_request_the_coast_meets_ends_the_brake(decel):
+  # the brake is on (the car came down from a hard request); then the request is exactly what the closed throttle does. The release lay
+  # above the coast force there (the -0.50 floor keeps the on threshold close under it), so brake and brake lights stayed on for good.
+  wind = 0.17
+  edge = BoschABrakeEdge(0.02)
+  for _ in range(100):
+    edge.update(-1.0 + wind, False, True, -decel + wind, wind)
+  assert edge.braking
+  on = 0
+  while edge.update(-decel + wind, False, True, -decel + wind, wind) and on < 500:
+    on += 1
+  assert on * 0.02 <= BL.BOSCH_A_COAST_RELEASE_DWELL_S + 0.02
+  assert not any(edge.update(-decel + wind, False, True, -decel + wind, wind) for _ in range(500))
+
+
+def test_a_request_past_the_coast_keeps_the_brake():
+  wind, coast = 0.17, -0.44 + 0.17
+  edge = BoschABrakeEdge(0.02)
+  for _ in range(100):
+    edge.update(-1.0 + wind, False, True, coast, wind)
+  # more than the coast gives, also with short touches of the coast in between: the brake stays on
+  for i in range(1000):
+    assert edge.update(coast - (0.0 if i % 50 < 40 else 0.05), False, True, coast, wind)
+  # a stop never counts towards it, and without the coast band nothing changes
+  for _ in range(200):
+    assert edge.update(coast, True, True, coast, wind)
+  edge = BoschABrakeEdge(0.02)
+  for _ in range(100):
+    edge.update(-1.0, False, True)
+  assert all(edge.update(BOSCH_BRAKE_FORCE_RELEASE - 0.01, False, True) for _ in range(500))

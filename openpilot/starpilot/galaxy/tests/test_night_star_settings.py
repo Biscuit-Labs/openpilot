@@ -142,6 +142,21 @@ class TestNightStarSettings(unittest.TestCase):
     self.assertEqual(labels[0], 'Steering Angle Rate Limit')
     self.assertIn('Steering Prediction Time', labels)   # any angle-mode Honda, not only the Clarity
 
+  def test_every_angle_car_gets_follow_wheel_off_by_default(self):
+    from opendbc.car.honda.meps.angle_mode import apply_angle_mode
+    self.params.put_bool('HondaEpsOverrideFollow', True, block=True)   # the Accord's default, saved by the manager on every device
+    label = 'Follow Wheel During Override (Test)'
+    for car, fw in ((CAR.HONDA_CLARITY, b'39990+TRW+A020\x00\x00'), (CAR.HONDA_CIVIC_BOSCH, b'39990+TBA+C020\x00\x00'),
+                    (CAR.ACURA_RDX_3G, b'39990+TJB+A220\x00\x00')):
+      self.params.remove('HondaEpsOverrideFollowOtherCars')
+      self.use(apply_angle_mode(vehicle(car, fw), True), parked=True)
+      self.assertNotIn('Follow Wheel During Override', self.labels(), car)
+      self.assertNotIn('Quicker Unwind (Test)', self.labels(), car)
+      row = next(row for row in self.page()['rows'] if row['label'] == label)
+      self.assertEqual((row['value'], row.get('default_value', 'Off')), ('Off', 'Off'), car)
+      self.assertTrue(self.set(label, 'On'))
+      self.assertTrue(self.params.get_bool('HondaEpsOverrideFollowOtherCars'))
+
   def test_a_clarity_in_torque_mode_has_no_angle_rows(self):
     # the comma image with no angle build announced steers as a stock EPS: no rate limit, no minimum steer speed, no override rows
     self.use(vehicle(), parked=True)

@@ -39,7 +39,8 @@ RETIRED_HONDA_EPS_KEYS = (
 
 HONDA_EPS_PRESERVED_KEYS = frozenset({
   "HondaEpsAngleRateLimit", "HondaMinSteerSpeed", "HondaMepsAngleMode", "HondaAccordT2FAngleEps", "HondaAccordForceAngleMode",
-  "HondaAngleLookaheadMs", "HondaEpsOverrideFollow", "HondaEpsQuickUnwind",
+  "HondaAngleLookaheadMs", "HondaEpsOverrideFollow", "HondaEpsOverrideFollowOtherCars",
+  "HondaEpsQuickUnwind",
   "DisableSeatbeltCheck",
 })
 

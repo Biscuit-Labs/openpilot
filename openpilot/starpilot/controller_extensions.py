@@ -142,8 +142,8 @@ def configure_controller(CI, params):
   if controller is not None and cp.brand == "honda" and getattr(controller, "angle_sender", None) is not None:
     # the angle-mode settings source (Min Steer Speed, Steering Angle Rate Limit)
     from openpilot.starpilot.car.honda.modified_eps_settings import ModifiedEpsPreferences
-    # Follow Wheel During Override: validated on the Accord only, so only the Accord reads that switch
-    controller.modified_eps_settings = ModifiedEpsPreferences(params, follow_car=str(cp.carFingerprint) == "HONDA_ACCORD")
+    # Follow Wheel During Override: validated on the Accord only; every other car has its own switch, default off
+    controller.modified_eps_settings = ModifiedEpsPreferences(params, accord=str(cp.carFingerprint) == "HONDA_ACCORD")
 
   if controller is not None and cp.brand == "honda" and getattr(controller, "bcan_blinker", None) is not None:
     # one settings source for the B-CAN turn signal toggle (opendbc/car/honda/bcan_blinker.py)

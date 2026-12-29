@@ -36,7 +36,7 @@ import numpy as np
 from openpilot.starpilot.lane_map.geometry import GPS_POS_LAG, enu_to_latlon, latlon_to_enu, side_step
 from openpilot.starpilot.lane_map.place import Place
 from openpilot.starpilot.lane_map.preview import GPS_LAG
-from openpilot.starpilot.lane_map.turns import READ_SIGMA, TurnIndex, TurnPath, TurnState, parse as parse_turns
+from openpilot.starpilot.lane_map.turns import READ_SIGMA, SIGMA_MAX, TurnIndex, TurnPath, TurnState, parse as parse_turns
 
 X_IDXS = np.array([192.0 * (i / 32) ** 2 for i in range(33)])  # ModelConstants.X_IDXS
 VERSION = 1
@@ -634,17 +634,13 @@ class Localizer:
     res.place_sigma = self.place.sigma
     if v >= TURN_MIN_SPEED:
       near_turns = index.turns.near(self.place, READ_SIGMA)
-      updated = False
       for turn in near_turns:
         if turn.human > 0 and turn.start < 1.0 < turn.end:
           if self.place.turn(float(turn.curvature[0]), turn.heading_error):
-            updated = True
+            near_turns = index.turns.near(self.place, READ_SIGMA)
+            res.place_sigma = self.place.sigma
             break
-      if updated:
-        res.turns = index.turns.near(self.place)
-        res.place_sigma = self.place.sigma
-      else:
-        res.turns = [t_s for t_s in near_turns if t_s.sigma <= 1.2]
+      res.turns = [u for u in near_turns if u.sigma <= SIGMA_MAX]
     return res
 
   def _shift_cost(self, moved: float):

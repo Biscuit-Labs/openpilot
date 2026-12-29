@@ -497,5 +497,12 @@ them the driver's, for a single pass of the car's own in mid-turn: Turn Assist l
 steered must now be better by 1 m (`UNSTEERED`), and the path held is kept until another is better by 0.5 m (`HOLD`). Replayed on
 routes 81, 82, 85 and 88, path swaps fall from 73 to 26, and that turn gets 19 degrees of steering from the assist, not 4.
 
-A path's uncertainty now also counts the car's place along the road, as it will be across it at the middle of the turn. That
-fades Turn Assist: 29 % less steering from it on route 85, 8 % on 82 and 88. Whether it is worth that is not known yet.
+A path's uncertainty is the car's place across the path where the car is. For part of 2026-12-28 it also counted the place along
+the road, as it would be across the path at the middle of the turn. That was dropped: in closed loop on the 135 held-out turns it
+left 21 turns over 0.1 m worse and 6 better, and no fewer over the inside edge (10 of 100, 9 without it).
+
+Also fixed that day, before it was driven: the certainty of the camera's lines and edges was averaged over all of them, not each its
+own. The inside curb the camera was sure of went unseen in 88 % of those frames, and Turn Line Guard kept 5 of 656 frames with a sure
+left line. The held-out turns do not show it, their edges being fed in one by one; `test_each_edge_has_its_own_certainty` and
+`test_each_line_has_its_own_certainty` do. And what was asked while the driver steered is forgotten again when steering resumes:
+kept, it predicted the car's heading over the next 0.3 s worse (1.7 degrees against 1.3, median of 135 resumes in a turn).

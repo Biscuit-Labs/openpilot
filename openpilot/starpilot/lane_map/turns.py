@@ -22,7 +22,7 @@ UNSTEERED = 1.0                # m of score a path no person steered must be bet
 HOLD = 0.5                     # m of score another path must be better by than the one held
 NEAR = 2.2                     # m sideways
 HEADING = math.radians(30)
-SIGMA_MAX = 1.2                # m, the place must be known this well
+SIGMA_MAX = 1.2                # m, the place must be known this well (localize: across the path)
 READ_SIGMA = 1.8               # m, and this well for the turn to say where along it the car is (place.Place.turn)
 AFTER = 5.0                    # m past its end a turn is still published, for steering to let go of it over
 
@@ -121,10 +121,9 @@ class TurnIndex:
     self.paths = paths
     self.held: dict[bool, int] = {}   # by left, the path chosen last
     if paths:
-      self.pts = np.concatenate([t.xy for t in paths])
-      self.hdg = np.concatenate([t.heading for t in paths])
-      self.tid = np.concatenate([np.full(len(t.xy), i) for i, t in enumerate(paths)])
-      self.kid = np.concatenate([np.arange(len(t.xy)) for t in paths])
+      reach = NEAR + STEP
+      self.low = np.array([t.xy.min(axis=0) for t in paths]) - reach
+      self.high = np.array([t.xy.max(axis=0) for t in paths]) + reach
 
   def near(self, place: Place, sigma_max: float = SIGMA_MAX) -> list[TurnState]:
     """The best left and the best right turn whose path the car is on."""
@@ -133,13 +132,14 @@ class TurnIndex:
     device, psi = place.p, place.psi
     fwd = np.array([math.cos(psi), math.sin(psi)])
     q = device - LEVER * fwd
-    d2 = np.sum((self.pts - q) ** 2, axis=1)
-    ok = np.flatnonzero((d2 < (NEAR + STEP) ** 2) & (np.cos(self.hdg - psi) > math.cos(HEADING)))
     best: dict[bool, tuple[float, TurnState, int]] = {}
-    for i in np.unique(self.tid[ok]):
-      sel = ok[self.tid[ok] == i]
+    for i in np.flatnonzero(np.all((self.low < q) & (q < self.high), axis=1)):
       t = self.paths[int(i)]
-      k = int(self.kid[sel[np.argmin(d2[sel])]])
+      d2 = np.sum((t.xy - q) ** 2, axis=1)
+      ok = np.flatnonzero((d2 < (NEAR + STEP) ** 2) & (np.cos(t.heading - psi) > math.cos(HEADING)))
+      if not len(ok):
+        continue
+      k = int(ok[np.argmin(d2[ok])])
       if k > t.core[1] + AFTER / STEP:
         continue
       s, offset, path_psi = self._project(t, k, q)
@@ -149,12 +149,8 @@ class TurnIndex:
       at = s + AHEAD
       n = np.arange(len(t.xy)) * STEP
       right = np.array([math.sin(path_psi), -math.cos(path_psi)])
-      # Also account for longitudinal uncertainty rotating into cross-track error at the apex
-      apex_k = (t.core[0] + t.core[1]) // 2
-      apex_h = float(t.heading[min(apex_k, len(t.heading) - 1)])
-      right_apex = np.array([math.sin(apex_h), -math.cos(apex_h)])
-      sigma = max(place.sigma_along(right), place.sigma_along(right_apex))
-      st = TurnState(t.turned, offset, err, t.core[0] * STEP - s, t.core[1] * STEP - s, sigma, t.spread,
+      # across the path here and not at its apex too: that costs more in lost help than it saves (README, "Which path is followed")
+      st = TurnState(t.turned, offset, err, t.core[0] * STEP - s, t.core[1] * STEP - s, place.sigma_along(right), t.spread,
                      t.passes, t.human, np.interp(at, n, t.curv, right=0.0),
                      np.interp(at, n, t.edges[:, 0], right=np.nan), np.interp(at, n, t.edges[:, 1], right=np.nan))
       score = abs(offset) + 4.0 * abs(err) + 0.3 * t.spread - 0.1 * min(t.human, 3)

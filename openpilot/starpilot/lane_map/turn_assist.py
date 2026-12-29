@@ -71,7 +71,7 @@ CURB_BAND = 0.25               # m of that over which steering in fades to none
 CURB_AHEAD = 6                 # m along the path
 CURB_SHIFT = 0.5               # m the path is moved off an inside curb at most: a person drove it
 SEEN_STD = 0.4                 # m, a model road edge surer than this is believed
-SEEN_X = (3.0, 9.0)            # m ahead of the rear axle
+SEEN_X = 9.0                   # m ahead of the rear axle, as far as it is looked at
 
 
 @dataclass
@@ -122,6 +122,7 @@ class TurnAssist:
 
   def reset(self):
     self.curvature = 0.0
+    self.asked.clear()             # with the driver steering, the car does not do what was asked
     self.state = TurnAssistState()
 
   def sent(self, t: float, curvature: float):
@@ -143,16 +144,13 @@ class TurnAssist:
     can_ok = bool(getattr(car, 'canValid', True))
     gear = getattr(car, 'gearShifter', None)
     gear_ok = gear is None or str(gear) in ('drive', 'low', 'sport')
-    edge_x_arr = np.asarray(X_IDXS, dtype=np.float64) + LEVER
-    near = (edge_x_arr >= 0.0) & (edge_x_arr <= SEEN_X[1])
-    edge_stds_arr = np.nanmean(model_output['road_edges_stds'][0, :, near, 0], axis=1)
 
     def correct(curvature: float) -> float:
       base = inner(curvature)
       return base + self.update(curvature + base, found, now=now, state_t=lane_map.modelMonoTime * 1e-9 if fresh else -math.inf,
                                 delay=delay, actuation_delay=actuation_delay,
                                 v=v, plan=(plan[:, 0], plan[:, 1]), edges=model_output['road_edges'][0, :, :, 0],
-                                edge_stds=edge_stds_arr, edge_x=X_IDXS, strength=strength,
+                                edge_stds=model_output['road_edges_stds'][0, :, 0, 0], edge_x=X_IDXS, strength=strength,
                                 steering=bool(sm['carControl'].latActive) and not lane_changing and checks_ok and can_ok and gear_ok,
                                 driver=-float(car.steeringTorque) if car.steeringPressed else 0.0,
                                 steering_pressed=bool(car.steeringPressed))
@@ -319,7 +317,7 @@ class TurnAssist:
     if not edge_stds[i] < SEEN_STD:
       return math.inf
     x = np.asarray(edge_x, dtype=np.float64) + LEVER
-    near = (x >= 0.0) & (x <= SEEN_X[1])
+    near = (x >= 0.0) & (x <= SEEN_X)
     y = way * np.asarray(edges[i], dtype=np.float64)[near]
     if not len(y) or not np.isfinite(y).all():
       return math.inf

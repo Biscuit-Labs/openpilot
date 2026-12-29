@@ -1,4 +1,5 @@
 import math
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -68,3 +69,24 @@ def test_it_comes_and_goes_gradually():
   g = after_turn(prob=0.0)[1]
   outs = [step(g) for _ in range(10)]
   assert outs[0] == outs[1] == 0.0 and max(np.diff([0.0, *outs])) <= rate + 1e-9
+
+
+def test_each_line_has_its_own_certainty():
+  """From the model's outputs: a sure left line counts though the outer lines, as mostly, are not sure."""
+  n = len(X_IDXS)
+  out = {'plan': np.zeros((1, n, 15)), 'lane_lines': np.zeros((1, 4, n, 2)), 'lane_lines_stds': np.full((1, 4, n, 2), 2.0),
+         'lane_lines_prob': np.zeros((1, 8)), 'road_edges': np.zeros((1, 2, n, 2)), 'road_edges_stds': np.full((1, 2, n, 2), 2.0)}
+  out['plan'][0, :, 0] = X_IDXS
+  out['lane_lines'][0, :, :, 0] = np.array([-20.0, -0.7, 2.9, 20.0])[:, None]
+  out['road_edges'][0, :, :, 0] = np.array([-20.0, 20.0])[:, None]
+  out['lane_lines_prob'][0, 3] = 0.9
+  sm = {'carState': SimpleNamespace(steeringPressed=False, yawRate=0.0), 'carControl': SimpleNamespace(latActive=True)}
+
+  def drive():
+    _, g = after_turn(prob=0.0)
+    for _ in range(10):
+      k = g.on_top_of(lambda k: 0.0, out, sm, lane_changing=False, v=V, previous=0.0)(0.0)
+    return k
+  assert drive() == 0.0
+  out['lane_lines_stds'][0, 1] = 0.1
+  assert drive() > 0.0

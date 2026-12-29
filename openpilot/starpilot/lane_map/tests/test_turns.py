@@ -77,6 +77,14 @@ def test_a_path_a_person_steered_wins_over_a_nearer_one_nobody_did():
   assert state.human == driven.human
 
 
+def test_the_place_counts_across_the_path_only():
+  """On the way in, not knowing how far along the car is does not make its offset any less known."""
+  path = right_turn()
+  place = at(path, IN - 5)
+  place.sigma_along = lambda u: math.hypot(0.2 * u[0], 1.0 * u[1])      # 0.2 m east, 1 m north, the way it drives
+  assert TurnIndex([path]).near(place)[0].sigma == pytest.approx(0.2, abs=0.02)
+
+
 def test_the_path_is_held_until_another_is_clearly_better():
   a = right_turn()
   b = TurnPath(a.xy + [0.8, 0.0], a.heading, a.curv, a.edges, a.core, a.turned, a.passes + 1, a.human, a.spread)

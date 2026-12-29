@@ -119,9 +119,6 @@ class LineGuard:
     turned = yaw * DT if math.isfinite(yaw) and yaw != 0.0 else -previous * v * DT
     dm = sm['driverMonitoringState'] if (hasattr(sm, '__contains__') and 'driverMonitoringState' in sm) else None
     is_rhd = bool(getattr(dm, 'isRHD', False)) if dm is not None else False
-    near = (X_IDXS >= NEAR[0]) & (X_IDXS <= NEAR[1])
-    stds_arr = np.nanmean(model_output['lane_lines_stds'][0, :, near, 0], axis=1)
-    edge_stds_arr = np.nanmean(model_output['road_edges_stds'][0, :, near, 0], axis=1)
 
     def correct(curvature: float) -> float:
       base = inner(curvature)
@@ -129,6 +126,6 @@ class LineGuard:
                                 steering=bool(sm['carControl'].latActive) and not lane_changing and checks_ok and can_ok and gear_ok,
                                 driver=bool(car.steeringPressed), plan=(plan[:, 0], plan[:, 1]),
                                 lines=model_output['lane_lines'][0, :, :, 0], probs=model_output['lane_lines_prob'][0, 1::2],
-                                stds=stds_arr, edges=model_output['road_edges'][0, :, :, 0],
-                                edge_stds=edge_stds_arr, x=X_IDXS, rhd=is_rhd, turn_assist_active=turn_assist_active)
+                                stds=model_output['lane_lines_stds'][0, :, 0, 0], edges=model_output['road_edges'][0, :, :, 0],
+                                edge_stds=model_output['road_edges_stds'][0, :, 0, 0], x=X_IDXS, rhd=is_rhd, turn_assist_active=turn_assist_active)
     return correct

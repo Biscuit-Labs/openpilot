@@ -190,6 +190,37 @@ def test_on_top_of_blendful_from_the_message():
   assert TurnAssist().on_top_of(inner, out, sm, lane_changing=False, **kw)(0.04) == 0.001
 
 
+@pytest.mark.parametrize('way', [1, -1])
+def test_each_edge_has_its_own_certainty(way):
+  """The model is sure of the inside curb and not of the outside one."""
+  state = custom.StarPilotLaneMapState.new_message(version=VERSION, modelMonoTime=int(99.95e9))
+  turns.fill(state.init('turns', 1)[0], turn(way))
+  inside, (x, y) = int(way > 0), plan(way * K)
+  out = {'plan': np.zeros((1, len(x), 15)), 'road_edges': np.zeros((1, 2, len(X_IDXS), 2)), 'road_edges_stds': np.full((1, 2, len(X_IDXS), 2), 2.0)}
+  out['plan'][0, :, 0], out['plan'][0, :, 1] = x, y
+  out['road_edges'][0, :, :, 0] = FAR_EDGES
+  out['road_edges'][0, inside, :, 0] = way * (ta.HALF_WIDTH + ta.CLEAR)
+
+  class SM(dict):
+    seen, valid = {ta.SERVICE: True}, {ta.SERVICE: True}
+  sm = SM({ta.SERVICE: state.as_reader(), 'carState': SimpleNamespace(steeringTorque=0.0, steeringPressed=False),
+           'carControl': SimpleNamespace(latActive=True)})
+
+  def ask():
+    return TurnAssist().on_top_of(lambda k: 0.0, out, sm, lane_changing=False, v=V, delay=DELAY, now=100.0, strength=1.0)(way * 0.04)
+  assert way * ask() > 0.0
+  out['road_edges_stds'][0, inside] = 0.1
+  assert way * ask() <= 0.0
+
+
+def test_what_was_asked_while_the_driver_steered_is_forgotten():
+  a = TurnAssist()
+  run(0.05, [turn()], n=10, assist=a)
+  assert len(a.asked) == 10
+  run(0.05, [turn()], n=10, assist=a, steering=False)
+  assert len(a.asked) == 1
+
+
 def test_modeld_steers_by_it_only_behind_its_toggle():
   assert not LaneMapSettings().turn_assist
   tree = ast.parse((Path(__file__).resolve().parents[3] / 'selfdrive/modeld/modeld.py').read_text())

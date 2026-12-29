@@ -182,7 +182,13 @@ def prepared(piece, uops, variables):
   resolved = realize.resolve_params(call, uops)
   addresses = [resolved[i].buffer.ensure_allocated().get_buf(device.host) for i in program.arg.globals]
   runtime = realize.get_runtime(device.host, program)
-  inputs = array.array('Q', [realize._resolve(u, uops).buffer.get_buf(dev) + offset for u, dev, offset in info.inputs])
+  inputs = array.array('Q')
+  for u, dev, offset in info.inputs:
+    buffer = realize._resolve(u, uops).buffer
+    get_buf = getattr(buffer, 'get_buf', None)
+    if not callable(get_buf):
+      return as_usual  # MultiBuffer needs tinygrad's normal device selection.
+    inputs.append(get_buf(dev) + offset)
   table = call.src[1 + info.table].buffer.host.view(fmt='Q') if info.inputs else None
   others = [(Device[host].pending, Device[dev], Device[dev].timeline.host.view(fmt='Q')) for host, dev in info.host_deps]
 

@@ -341,17 +341,19 @@ class LoadTest(unittest.TestCase):
                         return_value={'detector': model}), self.assertRaises(SystemExit):
         signs = gpu_signs.load(Mock(), Mock(), self.store)
         model.run.assert_not_called()  # loading runs nothing on the chip
-        signs.gate = Mock()
+        assert signs is not None
         model.run.side_effect = SystemExit
-        signs.run(model, None)
+        with patch.object(signs.gate, 'open', return_value=True):
+          signs.run(model, None)
     with patch.object(gpu_models, 'load_models', return_value={}):
       self.assertIsNone(gpu_signs.load(Mock(), Mock(), self.store))
       (self.store / 'key/died').write_text('1')
     model.run.side_effect = None
     with patch.object(gpu_models, 'load_models', return_value={'detector': model}):
       signs = gpu_signs.load(Mock(), Mock(), self.store)
-      signs.gate = Mock()
-      signs.run(model, None)
+      assert signs is not None
+      with patch.object(signs.gate, 'open', return_value=True):
+        signs.run(model, None)
       self.assertFalse((self.store / 'key/died').exists())  # it works after all
       (self.store / 'off').touch()
       self.assertIsNone(gpu_signs.load(Mock(), Mock(), self.store))
@@ -449,8 +451,11 @@ class AttachTest(unittest.TestCase):
     signs = gpu_signs.GpuSigns(models, gate)
     for _ in range(2):  # attaching again changes nothing
       signs.attach(core)
+    assert core._speed_face_filter is not None and core._stop_face_filter is not None
     nets = (core.net.net, core.classifier_net, core.night_net, core._speed_face_filter.net, core._stop_face_filter.net)
-    self.assertEqual([net.model for net in nets], [models[n] for n in ('detector', 'classifier', 'night', 'identity', 'identity')])
+    for net, name in zip(nets, ('detector', 'classifier', 'night', 'identity', 'identity'), strict=True):
+      assert isinstance(net, gpu_signs.SwitchNet)
+      self.assertIs(net.model, models[name])
     self.assertFalse(isinstance(nets[0].net, gpu_signs.SwitchNet))
     self.assertEqual(core._collect_detector_classifier_proposals(frame), expected)
     core.set_speed_enabled(False)

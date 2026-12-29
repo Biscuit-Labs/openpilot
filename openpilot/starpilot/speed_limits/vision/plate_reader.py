@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import time
 
-from collections import Counter, deque
+from collections import defaultdict, deque
 from dataclasses import dataclass
 
 import numpy as np
@@ -139,7 +139,9 @@ def yellow_header(image, box) -> bool:
 
 
 def yellow_part(pixels, hues=(14, 40)) -> float:
-  hsv = model.cv2.cvtColor(pixels, model.cv2.COLOR_BGR2HSV)
+  cv2 = model.cv2
+  assert cv2 is not None
+  hsv = cv2.cvtColor(pixels, cv2.COLOR_BGR2HSV)
   return float(((hsv[..., 0] >= hues[0]) & (hsv[..., 0] <= hues[1]) & (hsv[..., 1] >= 90) & (hsv[..., 2] >= 40)).mean())
 
 
@@ -213,11 +215,11 @@ class PlateVotes:
     if not latest:
       return None
     everything = [r for _, r in self.recent]
-    total = Counter[int]()
+    total = defaultdict[int, float](float)
     for r in everything:
       total[r.speed] += r.confidence
     doubt = NOT_A_LIMIT_WEIGHT * sum(r.not_a_limit for r in everything)
-    for speed, _ in total.most_common():
+    for speed in sorted(total, key=total.__getitem__, reverse=True):
       if speed not in latest:
         continue
       read, same = latest[speed], [r for r in everything if r.speed == speed]
@@ -378,7 +380,8 @@ class PlateReaderCore(TrafficSignModelCore):
     seen: list[tuple[int, int, int, int]] = []
     found = []
     for confidence, kind, box in proposals:
-      x1, y1, x2, y2 = box = tuple(int(v) for v in box)
+      x1, y1, x2, y2 = map(int, box)
+      box = (x1, y1, x2, y2)
       w, h = x2 - x1, y2 - y1
       if (kind != 0 or confidence < MIN_CONFIDENCE or w < MIN_SIZE[0] or h < MIN_SIZE[1] or
           any(overlap(box, other) > SAME_PLATE * w * h for other in seen)):

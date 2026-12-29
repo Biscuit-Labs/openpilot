@@ -152,6 +152,16 @@ def test_alpha_does_not_learn_outside_its_gates(kwargs, accel):
   assert c.gas_alpha == 0.0
 
 
+@pytest.mark.parametrize("identity,accel,learns", (
+  (CAR.ACURA_RDX_3G, 0.0, True), (CAR.ACURA_RDX_3G_MMR, 0.0, True), (CAR.ACURA_RDX_3G, 0.4, False),
+  (CAR.HONDA_CIVIC_BOSCH, 0.0, False), (CAR.HONDA_CRV_5G, 0.0, False), (CAR.HONDA_INSIGHT, 0.0, False)))
+def test_only_the_rdx_learns_alpha_during_gentle_cruising(identity, accel, learns):
+  c = owner(identity)
+  cc, cs = inputs(speed=5.0, measured=accel + 0.2)
+  c.update(cc, cs, accel)
+  assert c.gas_alpha == (pytest.approx(-0.2 / 300.0 / 10.0) if learns else 0.0)
+
+
 def test_alpha_window_follows_the_gas_on_threshold():
   c = owner(CAR.HONDA_CIVIC_2022)
   assert c.params.BOSCH_GAS_LOOKUP_BP[0] == -0.2

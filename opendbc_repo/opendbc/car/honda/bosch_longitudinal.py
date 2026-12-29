@@ -131,6 +131,7 @@ BOSCH_STOPPING_DECEL_RATE = 0.1         # m/s^2 per s; MVL 0.002 per 50 Hz frame
 # Gas-alpha learner (see bosch_gas_alpha.py for the MVL mapping). Window is relative to the gas-on threshold.
 GAS_ALPHA_WINDOW_LO = -0.5
 GAS_ALPHA_WINDOW_HI = 0.1
+GAS_ALPHA_WINDOW_HI_RDX = 0.5  # also learn while cruising gently, or the wind and gas factors absorb the offset
 GAS_ALPHA_MIN_SPEED = 1.0
 
 # Grade fix (proposal, see WheelSpeedGrade): locationd's pose filter splits the accelerometer's forward force into
@@ -683,12 +684,14 @@ class BoschLongitudinal:
     if not (CC.longActive and CC.actuators.longControlState == LongCtrlState.pid and not CS.out.gasPressed and
             not CS.out.brakePressed and CS.out.vEgo > GAS_ALPHA_MIN_SPEED):
       return
-    if not (min_gas + GAS_ALPHA_WINDOW_LO < gas_pedal_force < min_gas + GAS_ALPHA_WINDOW_HI):
-      return
     fp = self.CP.carFingerprint
+    rdx = fp in (CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR)
+    window_hi = GAS_ALPHA_WINDOW_HI_RDX if rdx else GAS_ALPHA_WINDOW_HI
+    if not (min_gas + GAS_ALPHA_WINDOW_LO < gas_pedal_force < min_gas + window_hi):
+      return
     if fp in (CAR.HONDA_INSIGHT, CAR.HONDA_CIVIC_BOSCH):
       learn_speed = 150.0
-    elif fp in (CAR.ACURA_RDX_3G, CAR.ACURA_RDX_3G_MMR):
+    elif rdx:
       learn_speed = 300.0
     else:
       learn_speed = 50.0

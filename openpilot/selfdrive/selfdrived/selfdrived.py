@@ -68,8 +68,7 @@ from openpilot.starpilot.aol.runtime import (AXIS_MAX_AGE_NS, INTENT_MAX_AGE_NS,
 from openpilot.starpilot.aol.vehicle import policy_for as axis_policy_for, ordinary_axis_request_allowed
 from openpilot.starpilot.feature_capabilities import lateral_supported
 from openpilot.starpilot.controllers.mode_actions import SwitchbackStatusOwner, SwitchbackCooldown, ModeActionOwner
-from openpilot.starpilot.conditional_mode.runtime_settings import experimental_available
-from openpilot.starpilot.saved_source import read_saved
+from openpilot.starpilot.conditional_mode.runtime_settings import e2e_selected
 from openpilot.starpilot.feature_runtime import enabled as feature_enabled
 from openpilot.starpilot.car.volkswagen.aol import known_mqb_park_pause, mqb_esc_off_lateral_only, mqb_esc_state_current
 from openpilot.starpilot.nostalgia import LONGITUDINAL_ONLY_EVENTS, aol_no_entry, paddle_cancel, physical_cancel, saved_enabled as nostalgia_saved_enabled
@@ -2955,8 +2954,7 @@ class SelfdriveD:
 
   def refresh_saved_driving_mode(self, now_ns: int):
     # Safe Mode keeps the existing conservative longitudinal fallback.
-    safe, readable = read_saved(self.params, 'SafeMode', 8)
-    self.requested_experimental_mode = readable and safe in (None, b'0') and experimental_available(self.long_cp)
+    self.requested_experimental_mode = e2e_selected(self.params, self.long_cp)
 
   def _refresh_chestnut_status(self) -> None:
     self.chestnut_loading = self.params.get_bool("ChestnutLoading")

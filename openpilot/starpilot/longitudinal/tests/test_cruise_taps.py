@@ -91,7 +91,7 @@ def test_elantra_fast_takeoffs_settle_only_during_clear_cruise(case, monkeypatch
     sm = Frame()
     sm.logMonoTime = dict.fromkeys(sm, now - 5_000_000)
     sm.recv_time = dict.fromkeys(sm, (now - 5_000_000) / 1e9)
-    sm['selfdriveState'].experimentalMode = case == 'experimental'
+    candidate.e2e = original.e2e = case == 'experimental'
     sm['carState'].vEgo = speed
     sm['carState'].vCruise = 72.
     sm['carState'].canValid = True

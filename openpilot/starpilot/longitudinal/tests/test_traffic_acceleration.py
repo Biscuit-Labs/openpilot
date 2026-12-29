@@ -89,6 +89,7 @@ class TrafficAccelerationPlannerTests(unittest.TestCase):
     for case in ('lead', 'e2e'):
       with self.subTest(case=case):
         traffic = LongitudinalPlanner(self.cp, init_v=V_EGO)
+        traffic.e2e = case == 'e2e'
         for _ in range(60):
           sm, _ = messages(lead=case == 'lead', e2e=case == 'e2e')
           sm['carControl'].longActive = True

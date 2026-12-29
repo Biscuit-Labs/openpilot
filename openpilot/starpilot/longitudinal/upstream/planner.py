@@ -79,6 +79,7 @@ class LongitudinalPlanner(HondaCoastRules):
   def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL, *, developer_tuning=None, bosch_a=None, lead_takeoff=None,
                coast_to_set_speed: bool = False, lead_coast: bool = False):
     self.CP = CP
+    self.e2e = True  # plannerd clears it while Safe Mode is on
     self.downhill_surplus_mps = 0.0  # DOWNHILL PORT: plannerd refreshes it once a second (downhill_coast.read_surplus); 0 = off
     self.init_coast(CP, dt, coast_to_set_speed, lead_coast)  # COAST RULES 1/4 (honda_coast.py): StarPilot's, off = nothing below runs
     tuning = developer_tuning or {}
@@ -261,7 +262,7 @@ class LongitudinalPlanner(HondaCoastRules):
       bosch_a_mpc['follow_seconds'] = gap_follow
     if self.bosch_a_model_leads is not None:
       human_following, human_acceleration, qualified_model_leads, clock_ns = self.bosch_a_human
-      human_accel_base = ACCEL_MAX if sm['selfdriveState'].experimentalMode else get_max_accel(v_ego)
+      human_accel_base = ACCEL_MAX if self.e2e else get_max_accel(v_ego)
       model = qualified_model_leads(sm, clock_ns(), self.bosch_a_model_leads)
       bosch_a_mpc['lead_paths'] = human_following.upstream_lead_paths(model, sm['radarState'], self.mpc.x0[1])
       if human_acceleration.applies(sm['selfdriveState'].personality):
@@ -311,7 +312,7 @@ class LongitudinalPlanner(HondaCoastRules):
       a_cruise_min = max(a_cruise_min, -coast_floor)
 
     a_cruise_prev = self.a_cruise  # Set Speed Assist's floor takes last frame's cruise candidate
-    self.a_cruise = get_cruise_accel(sm['selfdriveState'].experimentalMode, v_cruise, v_ego,
+    self.a_cruise = get_cruise_accel(self.e2e, v_cruise, v_ego,
                                      self.a_cruise, steer_angle_without_offset, self.CP, self.dt,
                                      accel_coast, self.allow_throttle, faster_takeoffs=faster_takeoffs, a_min=a_cruise_min,
                                      downhill_error=downhill_error,
@@ -323,12 +324,12 @@ class LongitudinalPlanner(HondaCoastRules):
     # ahead is clear; no gas override involved. curve_offset is the Curve Speed offset already inside the e2e target.
     # With the SetSpeedAssist param on (default off) Set Speed Assist replaces Accel Boost, which then does not run. Off, and
     # with no lift left to ease out, this is exactly the Accel Boost call. is_e2e: the e2e candidate is taken below only in
-    # experimentalMode; a_mpc: the MPC candidate above at the planner's action time; v_target: v_cruise after the ceiling.
+    # e2e; a_mpc: the MPC candidate above at the planner's action time; v_target: v_cruise after the ceiling.
     unboosted_e2e = output_a_target_e2e
     output_a_target_e2e, self.set_speed_assist_active = set_speed_assist_candidate(
       self.set_speed_assist, self.accel_boost, sm, a_model=output_a_target_e2e, a_mpc=output_a_target_mpc,
       a_cruise_prev=a_cruise_prev, a_cruise=self.a_cruise, v_target=v_cruise,
-      is_e2e=bool(sm['selfdriveState'].experimentalMode), reset_state=bool(reset_state),
+      is_e2e=self.e2e, reset_state=bool(reset_state),
       lead_gate=self.boost_lead_gate, curve_offset=curve_offset)
     self.accel_boost_added = 0.0 if self.set_speed_assist_active else float(output_a_target_e2e - unboosted_e2e)
 
@@ -356,7 +357,7 @@ class LongitudinalPlanner(HondaCoastRules):
                                          stopping=bool(output_should_stop_mpc), follow_s=get_T_FOLLOW(sm['selfdriveState'].personality))
       if lead_floor is not None:
         candidates[0] = (max(lead_a, -lead_floor), self.mpc.source, output_should_stop_mpc)
-    if sm['selfdriveState'].experimentalMode:
+    if self.e2e:
       candidates.append((output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e))
     # FORCE STOP PORT 3/4: the committed stop is one more candidate; should_stop at Force Stop's handoff point
     stop_a = force_stop_port.candidate(stop, stop_room, speed=v_ego, prev_accel=float(a_prev), dt=self.dt)
@@ -374,7 +375,7 @@ class LongitudinalPlanner(HondaCoastRules):
       output_a_target, self.output_should_stop = self.lead_takeoff_port.step(
         sm, self.CP, now_ns=now_ns, drive_id=drive_id, target=output_a_target, should_stop=self.output_should_stop,
         faster_takeoffs=faster_takeoffs, v_ego=v_ego, v_cruise=v_cruise, steer_angle=steer_angle_without_offset,
-        experimental=bool(sm['selfdriveState'].experimentalMode), ceiling=takeoff_ceiling,
+        experimental=self.e2e, ceiling=takeoff_ceiling,
         base_cap=get_max_accel(v_ego), mpc_accel=output_a_target_mpc, follow_seconds=float(self.mpc.params[0, 4]),
         reset_state=bool(reset_state), fcw=bool(self.fcw), allow_throttle=bool(self.allow_throttle),
         curve_offset=curve_offset, solution_status=self.mpc.solution_status)
@@ -396,7 +397,7 @@ class LongitudinalPlanner(HondaCoastRules):
       seed = self._coast_to_set_seed(v_ego, v_cruise, selected_mps, sm['radarState'])
       if seed is not None:
         a_cruise_min = max(a_cruise_min, -seed)
-      self.a_cruise = min(self.a_cruise, get_cruise_accel(sm['selfdriveState'].experimentalMode, v_cruise, v_ego,
+      self.a_cruise = min(self.a_cruise, get_cruise_accel(self.e2e, v_cruise, v_ego,
                                                           self.a_cruise, steer_angle_without_offset, self.CP,
                                                           self.dt, accel_coast, self.allow_throttle,
                                                           faster_takeoffs=faster_takeoffs, jerk_limit=False,

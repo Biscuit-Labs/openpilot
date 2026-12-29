@@ -126,7 +126,7 @@ def test_actual_native_planner_uses_same_toggle_for_launch_budget():
     sm.logMonoTime = dict.fromkeys(sm, stamp - 5_000_000)
     sm.recv_time = dict.fromkeys(sm, (stamp - 5_000_000) / 1e9)
     sm['carState'].vEgo, sm['carState'].standstill = 0., True
-    sm['selfdriveState'].experimentalMode = False
+    off.e2e = enabled.e2e = False
     sm['carControl'].longActive = True
     sm['modelV2'].meta.disengagePredictions.gasPressProbs = [1., 1.]
     for planner, switch in ((off, False), (enabled, True)):
@@ -272,7 +272,7 @@ def test_real_planner_reaches_three_point_five_without_losing_model_stop():
     sm['carState'].vEgo=0.
     sm['carState'].standstill=True
     sm['carState'].vCruise=72.
-    sm['selfdriveState'].experimentalMode=tick<8
+    planner.e2e=tick<8
     sm['modelV2'].action.shouldStop=tick<8
     sm['modelV2'].action.desiredAcceleration=-.04 if tick<8 else 4.
     planner.update(sm,faster_lead_takeoff=True,takeoff_drive_id=DRIVE,now_ns=now,drive_id=DRIVE)

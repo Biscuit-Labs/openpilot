@@ -77,6 +77,7 @@ def test_native_terminal_bounds_through_real_planner_transitions(planner_class, 
       sm['carState'].vCruise = 55.
       for lead in (sm['radarState'].leadOne, sm['radarState'].leadTwo):
         lead.dRel, lead.vLead, lead.vRel = 150., max(0., speed - 3.), -min(3., speed)
+      planner.e2e = 50 <= tick < 60
       planner.update(sm)
       assert_bounded_terminal(planner.mpc)
       assert np.isfinite(planner.output_a_target)

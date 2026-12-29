@@ -108,15 +108,7 @@ for s in range(s0, s1):
     if w == 'modelV2' and a.radar and RADAR.get(int(t)) is not None:
       _ev = mk_radarstate(RADAR[int(t)], a.lead); sm.set('radarState', _ev, t)
     if w == 'modelV2' and planner is not None and 'carState' in sm.msgs and 'radarState' in sm.msgs and 'selfdriveState' in sm.msgs and 'carControl' in sm.msgs and 'controlsState' in sm.msgs and 'vehicleParameters' in sm.msgs:
-      if exp_override is not None:
-        # selfdriveState is a capnp reader; wrap to override experimentalMode
-        base = sm.msgs['selfdriveState']
-        sm.msgs['selfdriveState_w'] = base
-      sd = sm['selfdriveState']
-      if exp_override is not None:
-        b = sd.as_builder(); b.experimentalMode = exp_override
-        sm.msgs['selfdriveState'] = b
-        sd = b
+      planner.e2e = sm['selfdriveState'].experimentalMode if exp_override is None else exp_override
       sm.frame += 1
       sm.updated['modelV2'] = True
       try:
@@ -126,13 +118,12 @@ for s in range(s0, s1):
         if nbad < 5: print('update error', repr(ex), file=sys.stderr)
         import traceback
         if nbad == 1: traceback.print_exc()
-        sm.msgs['selfdriveState'] = sm.msgs.get('selfdriveState_w', sm.msgs['selfdriveState'])
         continue
       cs = sm['carState']; rs = sm['radarState']; l1 = rs.leadOne; l2 = rs.leadTwo
       T = float(planner.mpc.params[0, 4]); v = float(cs.vEgo)
       lp = latest_plan or (0, float('nan'), '', False, 0, False)
       rows.append(dict(t=t, seg=s, vEgo=v, aEgo=float(cs.aEgo), enabled=int(sm['selfdriveState'].enabled), longActive=int(sm['carControl'].longActive),
-        exp=int(sm['selfdriveState'].experimentalMode), pers=str(sm['selfdriveState'].personality), lead1=int(l1.present), l1d=float(l1.dRel), l1v=float(l1.vLead), l1a=float(l1.aLeadK),
+        exp=int(planner.e2e), pers=str(sm['selfdriveState'].personality), lead1=int(l1.present), l1d=float(l1.dRel), l1v=float(l1.vLead), l1a=float(l1.aLeadK),
         lead2=int(l2.present), l2d=float(l2.dRel), vCruise=float(cs.vCruise), a_target=float(planner.output_a_target), src=srcname(planner.mpc.source), a_mpc=float(get_accel_from_plan(planner.v_desired_trajectory, planner.a_desired_trajectory, CONTROL_N_T_IDX, action_t=float(CP.longitudinalActuatorDelay)+0.05)),
         stop=int(planner.output_should_stop), tfollow=T, safe_gap=float(get_safe_obstacle_distance(v, T)), a_cruise=float(planner.a_cruise),
         a_e2e=float(sm['modelV2'].action.desiredAcceleration), sol=int(planner.mpc.solution_status), fcw=int(planner.fcw),

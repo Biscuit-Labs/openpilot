@@ -74,5 +74,6 @@ class TestStingerForecastStop(unittest.TestCase):
       sm['carState'].vEgo = 1.
       sm['carControl'].longActive = True
       planner = self.planner(.4)
+      planner.e2e = e2e
       planner.update(sm, force_stop_provider=(lambda _: StopPlan(model_ns=100, should_stop=True)) if force else None)
       self.assertTrue(planner.output_should_stop)

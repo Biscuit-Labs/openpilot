@@ -191,7 +191,7 @@ def test_ramp_settling_bound_and_near_target_taper():
 
 
 @pytest.mark.parametrize('field', ['blocked', 'negative', 'curve', 'stale', 'future', 'invalid', 'dead', 'frequency',
-                                  'missing', 'radar_fault', 'lead1', 'lead2', 'stop', 'brake', 'gas', 'force', 'off', 'standard',
+                                  'missing', 'radar_fault', 'lead1', 'lead2', 'stop', 'brake', 'gas', 'force', 'off',
                                   'standstill', 'nan', 'duplicate', 'drive'])
 def test_immediate_withdrawal_and_fresh_ramp(field):
   owner = Encouragement()
@@ -235,8 +235,6 @@ def test_immediate_withdrawal_and_fresh_ramp(field):
     sm['controlsState'].forceDecel = True
   if field == 'off':
     sm['carControl'].longActive = False
-  if field == 'standard':
-    sm['selfdriveState'].experimentalMode = False
   if field == 'standstill':
     sm['carState'].standstill = True
   if field == 'nan':
@@ -309,7 +307,7 @@ def test_native_planner_limits_and_immediate_withdrawal(case):
       if case == 'throttle':
         sm['modelV2'].meta.disengagePredictions.gasPressProbs = [0.] * 6
       if case == 'standard':
-        sm['selfdriveState'].experimentalMode = False
+        original.e2e = current.e2e = False
       if case == 'brake':
         sm['carState'].brakePressed = True
       if case == 'gas':
@@ -424,7 +422,7 @@ def test_native_planner_recovers_despite_recorded_acceleration_noise(factory, ca
   for offset, (speed, accel, model_accel, set_kph, experimental) in enumerate(tape['rows']):
     sm, now = frame(offset + 40)
     sm['carState'].vEgo, sm['carState'].aEgo, sm['carState'].vCruise = speed, accel, set_kph
-    sm['selfdriveState'].experimentalMode = experimental
+    planner.e2e = experimental
     sm['modelV2'].action.desiredAcceleration = model_accel
     planner.update(sm, now_ns=now, experimental_speed_nudge=True)
     assert planner.mpc.solution_status == 0

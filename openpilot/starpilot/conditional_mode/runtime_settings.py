@@ -106,6 +106,11 @@ def experimental_available(cp: Any) -> bool:
               not getattr(cp, 'passive', False) and not getattr(cp, 'dashcamOnly', False) and not getattr(cp, 'notCar', False))
 
 
+def e2e_selected(params: Any, cp: Any) -> bool:
+  safe, readable = read_saved(params, 'SafeMode', 8)
+  return readable and safe in (None, b'0') and experimental_available(cp)
+
+
 def experimental_requested(raw: bytes | None, readable: bool, safe_raw: bytes | None, safe_readable: bool, cp: Any) -> bool:
   return bool(readable and raw == b'1' and safe_readable and safe_raw in (None, b'0') and experimental_available(cp))
 

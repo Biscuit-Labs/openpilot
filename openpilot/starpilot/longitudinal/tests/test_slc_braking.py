@@ -50,6 +50,7 @@ def test_acceleration_is_unchanged(faster):
 
 def planner_easing(*, ceiling=CAP, lead=False, e2e=False):
   planner = LongitudinalPlanner(CarInterface.get_non_essential_params(CAR.HONDA_CIVIC), init_v=V_EGO)
+  planner.e2e = e2e
   real, seen = planner_module.get_cruise_accel, []
 
   def observe(*args, **options):

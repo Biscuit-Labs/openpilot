@@ -429,3 +429,20 @@ def test_published_drel_is_never_negative_but_the_lead_stays():
     out = run(xr, [lead(d, radar=True), {'present': False}], tracks, None)[0]
     assert out['present'] and out['dRel'] >= 0.0
   assert run(xr, [lead(12.0, radar=True), {'present': False}], tracks, None)[0]['dRel'] > 0.1  # normal lead untouched by the floor
+
+
+def test_same_source_xcp_farther_jump_is_blended():
+  xr = XcpRangeAuthority()
+  tracks = {7: xcp_track(d=35.98)}
+  assert run(xr, [lead(35.98, radar=True), {'present': False}], tracks, None)[0]['dRel'] == pytest.approx(35.98)
+  out = [run(xr, [lead(41.88, radar=True), {'present': False}], tracks, None)[0]['dRel'] for _ in range(XCP_RANGE_BLEND_FRAMES)]
+  assert out[0] == pytest.approx(35.98 + (41.88 - 35.98) / XCP_RANGE_BLEND_FRAMES)
+  assert all(b > a for a, b in zip(out, out[1:], strict=False))
+  assert out[-1] == pytest.approx(41.88)
+
+
+def test_same_source_xcp_nearer_jump_is_immediate():
+  xr = XcpRangeAuthority()
+  tracks = {7: xcp_track(d=41.88)}
+  assert run(xr, [lead(41.88, radar=True), {'present': False}], tracks, None)[0]['dRel'] == pytest.approx(41.88)
+  assert run(xr, [lead(35.98, radar=True), {'present': False}], tracks, None)[0]['dRel'] == pytest.approx(35.98)

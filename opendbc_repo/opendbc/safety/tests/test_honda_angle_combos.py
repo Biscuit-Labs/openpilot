@@ -8,6 +8,7 @@ import numpy as np
 
 from opendbc.can import CANPacker
 from opendbc.car import Bus, gen_empty_fingerprint, structs
+from opendbc.car.honda.meps.angle_mode import AngleModeSender
 from opendbc.car.honda.meps.angle_profiles import ANGLE_PROFILES, CAR_ROWS, safety_param_bits, vm_angle_limit
 from opendbc.car.honda.hondacan import honda_checksum
 from opendbc.car.honda.interface import CarInterface
@@ -260,6 +261,41 @@ class TestBoschAngleWithLongitudinal(AngleComboBase):
       with self.subTest(car=car):
           self.setup_long(car)
           self.check_hard_press_latch()
+
+  def launch(self, car, spin, accel, pressed, sees_spin):
+    """openpilot's angle sender against this panda through a hard launch out of a tight turn (on the road 38 frames were refused).
+    Returns the number of (steering, refused) frames."""
+    self.setup_long(car)
+    sender = AngleModeSender(self.profile)
+    start = 0.95 * vm_angle_limit(6.0, self.profile)
+    steering = refused = 0
+    self.start(6.0, int(round(-10 * start)))
+    for k in range(400):
+      t = k * 0.01
+      v = 6.0 + accel * min(max(t - 1.0, 0.0), 1.5)
+      vx = 0.978 * v + spin * min(max(min((t - 1.1) / 0.3, (2.3 - t) / 0.3), 0.0), 1.0)
+      wheel = max(start - 100.0 * max(t - 1.1, 0.0), 0.0)
+      self.safety.set_timer(2_000_000 + 10_000 * k)
+      self.speed(vx)
+      self.lin(int(round(-10 * wheel)))
+      self.safety.set_controls_allowed(True)
+      raw, sent = sender.update(True, 20.0 if pressed else 0.9 * min(start, vm_angle_limit(v, self.profile)), wheel, v, True, 0.0, 1.25,
+                                driver_pressed=pressed, override_follow=True, transmission_speed=vx if sees_spin else 0.0)
+      ok = self.angle(raw, sent, sent)
+      steering += sent
+      refused += not ok
+    return steering, refused
+
+  def test_no_frame_refused_in_a_hard_launch(self):
+    for car in BOSCH_CARS:
+      for spin in (0.0, 1.0, 2.5):
+        for accel in (2.0, 5.0, 7.0):
+          for pressed in (False, True):
+            with self.subTest(car=car, spin=spin, accel=accel, pressed=pressed):
+              steering, refused = self.launch(car, spin, accel, pressed, True)
+              self.assertEqual(refused, 0)
+              self.assertGreater(steering, 100)
+      self.assertGreater(self.launch(car, 2.5, 5.0, True, False)[1], 0)   # without the transmission speed the same launch is refused
 
   def test_longitudinal_stays_bounded(self):
     for car in BOSCH_CARS:

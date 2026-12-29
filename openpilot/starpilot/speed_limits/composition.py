@@ -266,7 +266,7 @@ def _override_evidence(kind: sd.DomainStatus) -> ov.EvidenceKind:
 
 def _set_speed_rule(base: State, frame: Frame, selected: sel.Selection, acceptance: acc.Decision,
                     pair: sd.SpeedPair, active_path: bool) -> Result:
-  """Tesla set-speed rule: the accepted limit plus offset becomes SET through card, and a driver's own SET change
+  """Software cruise: card applies eligible targets, and a driver's own SET change
   holds until the limit changes. A cap beneath SET would hold the car under a SET the driver raised, so none is supplied."""
   if acceptance.control_target_mps is not None and acceptance.state.observation.kind is not acc.ObservationKind.VALID:
     # A source gap carries no target: SET stays where it is until a current reading returns.

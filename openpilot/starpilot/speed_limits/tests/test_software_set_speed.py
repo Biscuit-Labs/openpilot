@@ -1,19 +1,21 @@
-"""Honda set-speed rule: on the CR-V, SLC writes the software SET, and a SET the driver chooses holds until the next limit."""
+"""Optional software cruise modes: SLC writes SET, and a SET the driver chooses holds until the next limit."""
 from dataclasses import replace
 from typing import cast
 from unittest.mock import Mock, patch
 
 import pytest
 
+from opendbc.car.hyundai.interface import CarInterface as HyundaiInterface
+from opendbc.car.hyundai.values import CAR as Hyundai
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR
 from openpilot.common.constants import CV
 from openpilot.selfdrive.car import card
 from openpilot.selfdrive.car.cruise import VCruiseHelper
-from openpilot.starpilot.speed_limits import honda_set_speed, planner_host, tesla_set_speed_card
+from openpilot.starpilot.speed_limits import planner_host, tesla_set_speed_card
 from openpilot.starpilot.speed_limits.planner_host import SavedSlcLifecycle
 from openpilot.starpilot.speed_limits.runtime import Runtime
-from openpilot.starpilot.speed_limits.runtime_settings import parse
+from openpilot.starpilot.speed_limits.runtime_settings import SetSpeedMode, parse, software_set_supported
 from openpilot.starpilot.speed_limits.speed_domain import OffsetBand, OffsetSchedule
 from openpilot.starpilot.speed_limits.tests import test_runtime_replay as replay_fixture
 from openpilot.starpilot.speed_limits.tests import test_tesla_set_speed as tesla
@@ -37,13 +39,14 @@ class Loop:
     fixture = replay_fixture.RuntimeReplayTests()
     fixture.setUp()
     self.sm, self.cp = fixture.sm, cr_v()
-    settings = replace(parse({**AUTOMATIC, **saved}), set_speed_rule=True,
+    settings = replace(parse({**AUTOMATIC, 'SLCSetSpeedMode': 2, **saved}), set_speed_rule=True,
                        offsets=OffsetSchedule((OffsetBand(0., None, plus * MPH),)))
     self.runtime = Runtime(settings, is_metric=False)
     owner = self.owner = card.Car.__new__(card.Car)
     owner.CP, owner.is_metric = self.cp, False
     vars(owner)['params'] = Mock()
     owner.slc_replay = owner.slc_control_enabled = owner.slc_transport_available = True
+    owner.slc_configuration = (True, settings)
     owner.slc_producer_session, owner.slc_receipts = 'card-producer', []
     owner.v_cruise_helper = VCruiseHelper(self.cp)
     with patch.object(tesla_set_speed_card.messaging, 'sub_sock', return_value=object()):
@@ -95,11 +98,16 @@ class Loop:
     return self.tick(tesla.set_change(self.event_id, self.seconds + .05, before, self.owner.v_cruise_helper.v_cruise_kph))
 
 
-def test_only_a_cr_v_with_its_speed_and_set_on_openpilot():
-  assert honda_set_speed.selected(cr_v())
-  assert not honda_set_speed.selected(cr_v(longitudinal=False))
-  assert not honda_set_speed.selected(cr_v(CAR.HONDA_CIVIC_BOSCH))
-  assert not honda_set_speed.selected(tesla.rule_cp())
+def test_requires_software_set_and_openpilot_longitudinal():
+  assert software_set_supported(cr_v())
+  assert not software_set_supported(cr_v(longitudinal=False))
+  assert software_set_supported(cr_v(CAR.HONDA_CIVIC_BOSCH))
+  cp = cr_v()
+  cp.pcmCruise = True
+  assert not software_set_supported(cp)
+  cp.pcmCruise, cp.passive = False, True
+  assert not software_set_supported(cp)
+  assert not software_set_supported(tesla.rule_cp())
 
 
 @pytest.mark.parametrize('limit', [35, 55, 70])
@@ -124,6 +132,13 @@ def test_the_drivers_set_holds_until_the_next_limit(chosen, limit):
   loop.limit(limit)
   loop.run()
   assert loop.mph == limit + 5
+
+
+def test_a_saved_adjustment_cannot_replace_the_cap_on_factory_cruise():
+  loop = Loop()
+  loop.cp.pcmCruise = True
+  result = tesla.tick(loop.runtime, loop.sm, loop.cp, .05)
+  assert result.command is None and result.message.slcState.hasCeiling
 
 
 def test_the_same_limit_again_leaves_the_drivers_set():
@@ -178,10 +193,55 @@ def test_card_drops_commands_while_the_controller_is_off():
   assert loop.mph == 65
 
 
-@pytest.mark.parametrize('fingerprint,enabled,rule', [(CAR.HONDA_CRV_5G, True, True), (CAR.HONDA_CRV_5G, False, False),
-                                                      (CAR.HONDA_CIVIC_BOSCH, True, False)])
-def test_the_planner_uses_the_rule_exactly_while_the_controller_is_on(fingerprint, enabled, rule):
-  settings = parse({**AUTOMATIC, 'SpeedLimitController': enabled})
+@pytest.mark.parametrize('mode,expected', [(0, 80.), (1, 80.), (2, 95.)])
+def test_metric_software_cruise_on_another_brand(mode, expected):
+  cp = HyundaiInterface.get_non_essential_params(Hyundai.HYUNDAI_IONIQ_6)
+  cp.openpilotLongitudinalControl, cp.pcmCruise = True, False
+  sm, _ = tesla.scene(cp)
+  sm['carState'].vCruise = sm['carState'].vCruiseCluster = 80.
+  sm['slcDashboardObservation'].speedMps = 90 / 3.6
+  settings = replace(parse({**AUTOMATIC, 'SLCSetSpeedMode': mode}), set_speed_rule=True,
+                     offsets=OffsetSchedule((OffsetBand(0., None, 5 / 3.6),)))
+  result = tesla.tick(Runtime(settings, is_metric=True), sm, cp, .05)
+  assert result.message.slcState.hasCeiling == (mode == 0)
+  if expected == 80.:
+    assert result.command is None
+  else:
+    assert result.command.slcCruiseCommand.targetMps * 3.6 == pytest.approx(expected)
+
+
+def test_down_only_can_lower_but_cannot_raise_even_after_a_manual_change():
+  loop = Loop(set_mph=55, limit=65, SLCSetSpeedMode=1)
+  assert loop.run().command is None and loop.mph == 55
+  loop.limit(35)
+  loop.run()
+  assert loop.mph == 40
+  loop.driver(30)
+  loop.limit(45)
+  loop.run()
+  assert loop.mph == 30
+  loop.limit(20)
+  loop.run()
+  assert loop.mph == 25
+
+
+@pytest.mark.parametrize('mode', [0, 1])
+def test_card_rechecks_mode_before_applying_an_increase(mode):
+  loop = Loop(set_mph=55, limit=65)
+  loop.owner.slc_configuration = (True, parse({**AUTOMATIC, 'SLCSetSpeedMode': mode}))
+  assert loop.tick().command is not None
+  assert loop.mph == 55
+
+
+@pytest.mark.parametrize('value', [None, 0, -1, 3, True, '2'])
+def test_default_and_invalid_modes_keep_limit_only(value):
+  assert parse({**AUTOMATIC, 'SLCSetSpeedMode': value}).set_speed_mode is SetSpeedMode.LIMIT_ONLY
+
+
+@pytest.mark.parametrize('fingerprint', [CAR.HONDA_CRV_5G, CAR.HONDA_CIVIC_BOSCH])
+@pytest.mark.parametrize('enabled,mode,rule', [(True, None, False), (True, 1, True), (True, 2, True), (False, 2, False)])
+def test_planner_requires_opt_in(fingerprint, enabled, mode, rule):
+  settings = parse({**AUTOMATIC, 'SpeedLimitController': enabled, **({'SLCSetSpeedMode': mode} if mode else {})})
   params = Mock(get_bool=Mock(return_value=False))
   with (patch.object(planner_host, 'read_slc_settings', return_value=settings),
         patch.object(planner_host, 'slc_runtime_settings', return_value=settings),
@@ -192,4 +252,4 @@ def test_the_planner_uses_the_rule_exactly_while_the_controller_is_on(fingerprin
     host = SavedSlcLifecycle(params, cr_v(fingerprint), {})
     runtime, _ = host.refresh(1)
   assert runtime.settings.set_speed_rule == rule
-  assert sock.called == (fingerprint == CAR.HONDA_CRV_5G)
+  assert sock.called

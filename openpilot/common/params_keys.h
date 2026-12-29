@@ -393,6 +393,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HidePersonalityAlerts", {PERSISTENT, BOOL, "0"}},
     {"ShowSpeedLimits", {PERSISTENT, BOOL, "1"}},
     {"SLCOnEngage", {PERSISTENT, BOOL, "0"}},
+    {"SLCSetSpeedMode", {PERSISTENT, INT, "0"}},
     {"SLCConfirmation", {PERSISTENT, INT, "0"}},
     {"SLCVisionMinimumMPH", {PERSISTENT, INT, "0"}},
     {"SLCAdvanceHigherSeconds", {PERSISTENT, INT, "0"}},

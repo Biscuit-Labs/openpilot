@@ -1,6 +1,6 @@
 """Where SLC writes SET: a driver's own SET change holds until the accepted limit changes.
 
-Pure state for the Tesla set-speed rule only. It proposes a held SET, never an actuator or stock-button command.
+Shared state for software SET adjustments. It proposes a held SET, never an actuator or stock-button command.
 """
 
 import math

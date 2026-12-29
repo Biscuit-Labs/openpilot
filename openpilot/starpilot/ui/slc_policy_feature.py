@@ -1,12 +1,22 @@
 from openpilot.starpilot.speed_limits.runtime_settings import (
   ADVANCE_BYTES, ADVANCE_KEYS, ADVANCE_SECONDS, CONFIRMATION_BYTES, CONFIRMATION_CHOICES,
   PEDAL_OVERRIDE_BYTES, PEDAL_OVERRIDE_CHOICES, PEDAL_OVERRIDE_KEY, PedalOverride,
+  SET_SPEED_BYTES, SET_SPEED_CHOICES, SET_SPEED_KEY,
   VISION_MINIMUM_BYTES, VISION_MINIMUM_KEY, VISION_MINIMUM_MPH,
 )
 from openpilot.starpilot.ui.feature_settings_state import FeatureRow, SettingLevel
 
 SLC_ADVANCE_CHOICES = ('Off', *(f'{seconds} s' for seconds in ADVANCE_SECONDS[1:]))
 VISION_MINIMUM_CHOICES = ('Off', *(f'{mph} mph' for mph in VISION_MINIMUM_MPH[1:]))
+
+
+def set_speed_row(read_value, *, allowed):
+  _, raw, readable = read_value(SET_SPEED_KEY)
+  valid = readable and raw in (None, *SET_SPEED_BYTES)
+  value = SET_SPEED_CHOICES[int(raw or b'0')] if valid else 'Invalid'
+  return FeatureRow(SET_SPEED_KEY, 'Cruise Set Speed Behavior', value, raw, SET_SPEED_CHOICES,
+    available=allowed and readable, default_value=SET_SPEED_CHOICES[0], repair_value='' if valid else SET_SPEED_CHOICES[0],
+    reason='Limit Only caps speed below SET. Adjust Down Only can lower SET. Adjust Up & Down can raise SET even for a misread sign.')
 
 
 def vision_minimum_row(read_value, *, allowed):

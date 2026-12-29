@@ -17,7 +17,8 @@ from openpilot.starpilot.longitudinal.profile_runtime import read_settings as re
 from openpilot.starpilot.longitudinal.drive_mode import KEY as DRIVE_MODE_KEY
 from openpilot.starpilot.longitudinal.profile_preferences import read_document_value
 from openpilot.starpilot.saved_source import read_saved
-from openpilot.starpilot.speed_limits.runtime_settings import Settings as SlcSettings, read_params as read_slc_settings
+from openpilot.starpilot.speed_limits.runtime_settings import (PedalOverride, SetSpeedMode, Settings as SlcSettings,
+                                                             read_params as read_slc_settings, software_set_supported)
 from openpilot.starpilot.speed_limits.selection import Source
 
 
@@ -106,6 +107,8 @@ def slc_runtime_settings(params, cp, environment: Mapping[str, str], *, saved_sl
   from opendbc.car.hyundai.canfd_stock_aol import stock_slc_selected
   if environment.get('SLC_REPLAY_RUNTIME') != '1' and not (longitudinal_supported(cp) or button_cruise_selected(cp) or stock_slc_selected(cp)):
     return replace(settings, enabled=False, display=settings.display or settings.enabled, acceptance=replace(settings.acceptance, display_only=True))
+  if settings.enabled and settings.set_speed_mode != SetSpeedMode.LIMIT_ONLY and software_set_supported(cp):
+    return replace(settings, wheel_override=False, pedal_override=PedalOverride.OFF)
   return settings
 
 

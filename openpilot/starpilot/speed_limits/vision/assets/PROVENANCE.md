@@ -1,3 +1,14 @@
+## Number reader for day and night (December 27, 2026)
+
+`speed_limit_us_night_numbers.onnx`, SHA-256
+`7a8c3355c2866a3f81ebeb4fe1c46f2b227b1ab9ffd96826d7170396703ce92c`.
+A small plain convolutional network (1.2 million parameters, 128 x 128 RGB in,
+18 speeds plus "no speed limit" out), trained from random weights on this
+fork's own camera recordings and on drawn signs. No weights or pictures of
+another project were used. Trained on speed limit signs of 23 drives, every picture
+confirmed by the driver, plus exit speeds, school signs, route markers and
+other plates as "no speed limit". It reads the plates by day and by night.
+
 ## Numeric reader activation fusion and advisory update (December 2, 2026)
 
 The numeric reader SHA-256 is

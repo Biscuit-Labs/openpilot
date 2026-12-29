@@ -292,6 +292,16 @@ def test_unavailable_limit_keeps_normal_initialization(invalid, resume):
   assert instance.slc_receipts == []
 
 
+def test_down_only_suspends_saved_match_on_engage():
+  _, sm, cp = drive(metric=True, limit=95., offset=5., confirmation=False)
+  instance = owner(sm, cp, metric=True, match=True, resume=False)
+  instance.slc_configuration = (True, parse({'SpeedLimitController': True, 'SLCSetSpeedMode': 1}))
+  instance.CS_prev.vEgo = 60 / 3.6
+  engage(instance)
+  assert instance.v_cruise_helper.v_cruise_kph == 60.
+  assert not instance.slc_receipts
+
+
 def test_first_engagement_without_limit_keeps_default_floor():
   _, sm, cp = drive()
   sm['slcState'].observationKind = 'unknown'

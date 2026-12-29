@@ -14,6 +14,7 @@ DESCRIPTIONS = {
   HOLD_KEY: HOLD_DESCRIPTION,
   'GreenLightAlert': 'Chimes once when the model’s traffic-light stop prediction clears while you remain stopped.',
   'LeadDepartingAlert': 'Chimes once when the tracked vehicle ahead starts moving while you remain stopped.',
+  'SpeedSignChime': 'Chimes once for each speed limit sign the camera reads, also when the limit stays the same.',
   'DriveModeProfiles': 'Matches acceleration and deceleration profiles to the vehicle’s Eco, Normal or Sport drive mode.',
   'DriveModeAcceleration': 'Matches the acceleration profile to the vehicle’s drive mode.',
   'DriveModeDeceleration': 'Matches the deceleration profile to the vehicle’s drive mode.',
@@ -144,7 +145,10 @@ DESCRIPTIONS = {
   'CurveSpeedControllerNoLead': 'Pauses curve-speed adjustments while following a lead vehicle.',
   'ShowCSCStatus': 'Shows when Curve Speed Controller is adjusting speed on the driving screen.',
   'curve_reset': 'Deletes saved cornering learning so Curve Speed Controller can learn your preferences again.',
-  'SpeedLimitController': 'Follows accepted limits plus offsets up to SET speed. Missing data uses the previous accepted limit.',
+  'SpeedLimitController': 'Follow accepted speed limits with your configured offsets.',
+  'SLCSetSpeedMode': ('Limit Only keeps your SET as a ceiling. Adjust Down Only lowers SET and leaves increases to you. ' +
+                      'Adjust Up & Down can raise SET automatically, even for a misread sign. ' +
+                      'Your manual SET holds until the next different accepted limit.'),
   'SLCVisionMinimumMPH': 'Ignores speed limits below this speed when detected by the camera. Off accepts all detected speeds.',
   'SLCOnEngage': ('Starts software cruise SET at the SLC limit plus offset. ' +
                   'A limit accepted this session remains available during data gaps. Previous-drive history does not initialize SET. ' +

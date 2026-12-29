@@ -34,8 +34,8 @@ LEAD_DETECTION_PROBABILITY = 0.35
 MAX_CLOSING_TTC = 2.0
 MIN_CLOSING_SPEED = 0.75
 # The path is never more optimistic than a braking lead's aLeadK plus the margin. The max keeps aLeadK spikes out.
-LEAD_BRAKE_MARGIN = 0.5
-LEAD_BRAKE_MAX = -1.5
+LEAD_BRAKE_MARGIN = 0.2
+LEAD_BRAKE_MAX = -3.0
 # Always on for verified Bosch-A Hondas with openpilot longitudinal radar on or off (owner 2026-11-13: no toggle, default
 # for all Bosch-A cars; it was an owner toggle, default Off, until then). It also switches HumanAcceleration, which
 # shares enabled_for(). The car gate is the only switch.

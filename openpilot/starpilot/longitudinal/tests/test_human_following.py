@@ -25,14 +25,14 @@ def test_braking_lead_is_not_planned_as_speeding_up():
   bounded, model_only = path(-1.95, 0.5), path(0.0, 0.5)
   assert np.all(bounded <= model_only)
   assert bounded[np.searchsorted(T_IDXS, 4.0), 1] < V_LEAD - 2.0 < V_LEAD < model_only[np.searchsorted(T_IDXS, 4.0), 1]
-  np.testing.assert_allclose(bounded, LongitudinalMpc.extrapolate_lead(D_REL, V_LEAD, -1.45, 0.3))
+  np.testing.assert_allclose(bounded, LongitudinalMpc.extrapolate_lead(D_REL, V_LEAD, -1.75, 0.3))
 
 
 def test_accel_spike_is_limited():
-  np.testing.assert_array_equal(path(-4.4, 0.5), path(-2.0, 0.5))
+  np.testing.assert_array_equal(path(-4.4, 0.5), path(-3.2, 0.5))
 
 
-@pytest.mark.parametrize("a_lead", (1.0, 0.0, -0.5))
+@pytest.mark.parametrize("a_lead", (1.0, 0.0, -0.2))
 def test_mild_lead_accel_keeps_the_model_path(a_lead):
   np.testing.assert_array_equal(path(a_lead, 0.5), path(0.0, 0.5))
 

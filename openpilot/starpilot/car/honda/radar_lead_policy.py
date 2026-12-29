@@ -521,6 +521,7 @@ class LeadPolicyMixin:
         if track.xcp_released_key != slot_key:
           track.xcp_released_key = None
         track.xcp_lock_ns = now_ns
+        track.xcp_brake_since_ns = 0
         track.xcp_dv_onset_ns = 0
       else:
         dv_bank_closer = v_rel_raw - float(point.vRel)
@@ -598,9 +599,7 @@ class LeadPolicyMixin:
           track.xcp_coast_since_ns = now_ns
       else:
         track.xcp_coast_since_ns = 0
-      a_base = float(track.base_kf.x[R.ACCEL][0]) if track.base_cnt > 0 else 0.0
-      if a_base > -2.0 and track.aLeadK <= -2.0:
-        track.aLeadK = R.XCP_ASSIST_LATCH_GUARD_ACCEL
+      track.guard_xcp_brake()
     else:
       just_lost = track.xcp_active
       track.xcp_coast_since_ns = 0

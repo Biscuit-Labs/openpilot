@@ -174,7 +174,9 @@ XCP_ASSIST_KF_MAX_DT_S = 0.20
 XCP_ASSIST_MAX_STEP_DV_MPS = 0.15
 XCP_ASSIST_MAX_STEP_DECEL_MPS2 = 7.0
 XCP_ASSIST_MAX_STEP_DV_CAP_MPS = 0.85
+# XCP alone may trip the -2.0 emergency latch only after this long of fresh hard-braking reads.
 XCP_ASSIST_LATCH_GUARD_ACCEL = -1.95
+XCP_ASSIST_LATCH_GUARD_S = 0.3
 XCP_TRAILER_OFFSET_M = 434.0 / 128.0
 _CLOCK_BOOTTIME = getattr(time, "CLOCK_BOOTTIME", None)
 
@@ -733,6 +735,7 @@ class Track:
     self.xcp_released_key: tuple[Any, Any] | None = None  # EB1: slot key of the XCP target released by the near-release logic (None = no mark)
     self.xcp_rel_since_ns = 0  # when the near-release condition began holding continuously (0 = not holding)
     self.xcp_lock_ns = 0       # when the current XCP slot lock began (0 = none)
+    self.xcp_brake_since_ns = 0  # XCP read time when aLeadK first reached -2.0 (0 = not now)
     self.xcp_dv_onset_ns = 0   # when the bank first read > XCP_ASSIST_MAX_DV_MPS more closing than the locked XCP (0 = not now)
     self.xcp_coast_since_ns = 0  # Anchor-only: mono_ns when an active locked slot entered coasting (0 = not coasting)
     self.xcp_kin_sig: Any = None
@@ -790,6 +793,16 @@ class Track:
       self.cnt += 1
     # Published value only; the KF accel state (and the tau decision above) keep the unclamped estimate.
     self.aLeadK = max(self.aLeadK, BOSCH_A_LEAD_ACCEL_MIN)
+
+  def guard_xcp_brake(self) -> None:
+    if self.aLeadK > -2.0:
+      self.xcp_brake_since_ns = 0
+      return
+    if self.xcp_brake_since_ns == 0:
+      self.xcp_brake_since_ns = self.xcp_last_kin_ts_ns
+    a_base = float(self.base_kf.x[ACCEL][0]) if self.base_cnt > 0 else 0.0
+    if a_base > -2.0 and self.xcp_last_kin_ts_ns - self.xcp_brake_since_ns < XCP_ASSIST_LATCH_GUARD_S * 1e9:
+      self.aLeadK = XCP_ASSIST_LATCH_GUARD_ACCEL
 
   def get_RadarState(self, model_prob: float = 0.0):
     return {
@@ -1930,6 +1943,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
             if track.xcp_released_key != slot_key:
               track.xcp_released_key = None
             track.xcp_lock_ns = now_ns
+            track.xcp_brake_since_ns = 0
             track.xcp_dv_onset_ns = 0
           else:
             dv_bank_closer = v_rel_raw - float(point.vRel)
@@ -1984,9 +1998,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
             track.xcp_active = True
             track.last_xcp_match = xcp_match
             track.update(d_pub, point.yRel, v_rel_hold, v_lead_hold, measured_base, False, hist_d_rel=point.dRel)
-          a_base = float(track.base_kf.x[ACCEL][0]) if track.base_cnt > 0 else 0.0
-          if a_base > -2.0 and track.aLeadK <= -2.0:
-            track.aLeadK = XCP_ASSIST_LATCH_GUARD_ACCEL
+          track.guard_xcp_brake()
         else:
           if track.xcp_active:
             track.kf.set_x([[float(track.base_kf.x[SPEED][0])], [float(track.base_kf.x[ACCEL][0])]])

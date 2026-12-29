@@ -539,7 +539,7 @@ def test_xcp_updates_kf_on_non_fresh_radar_ticks_and_holds_without_damping():
 
   tr = rad.tracks[22]
   # Unclamped internal KF tracks true -3.0 m/s^2 (within 0.6s) even when 0x280 radarTracks had fresh == False;
-  # published aLeadK respects S10 -1.95 guard while base_kf is flat.
+  # published aLeadK holds the -1.95 guard until the braking has lasted XCP_ASSIST_LATCH_GUARD_S.
   assert tr.kf.x[1][0] <= -2.4
   assert tr.aLeadK == -1.95
 
@@ -553,6 +553,14 @@ def test_xcp_updates_kf_on_non_fresh_radar_ticks_and_holds_without_damping():
     pol.update_tracks(_make_sm(ts_hold, frame=1 + hold_step), rr, rad)
     assert tr.kf.x[1][0] == kf_accel_before_hold
     assert tr.kf.x[0][0] == kf_v_before_hold
+    assert tr.aLeadK == -1.95
+
+  for step in range(13, 24):
+    ts = t0 + (step + 3) * 50_000_000
+    target = target | {"kin_updated_ns": ts, "vRel_mps": round(-0.15 * (step - 1), 3)}
+    pol.set_xcp_snapshot({"mono_ns": ts, "tracks_by_op_id": {"22": target}, "targets": [target]})
+    pol.update_tracks(_make_sm(ts, frame=4), rr, rad)
+  assert tr.aLeadK < -2.4
 
 
 def test_xcp_locked_closing_continuation_prevents_mid_brake_drop():

@@ -34,7 +34,7 @@ from opendbc.car.hyundai.ioniq6_handoff import (IONIQ6_LONG_PREARM_ENABLED, Hand
 from opendbc.car.hyundai.hyundaicanfd import CanBus as HyundaiCanBus
 from opendbc.car.hyundai.ioniq6_media import Ioniq6MediaButtons
 from opendbc.car.hyundai.values import CAR as HYUNDAI_CAR
-from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
+from opendbc.car.interfaces import MAX_CTRL_SPEED, CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.can_callbacks import can_comm_callbacks, obd_callback
 from openpilot.selfdrive.car.startup_panda import (ioniq6_panda_diagnostic_ready, stage_ioniq6_startup_readiness,
@@ -803,7 +803,7 @@ class Car(VehicleKeepalive):
           panda_ready=angle_panda_ready,
           restricted=(honda_eps_pending or getattr(self.aol_transport_feedback, 'ordinary_warning_qualified', False) or
             ford_initial_wait and not self.sm['aolAxisState'].desiredLateral or
-            restrict(self.CP, CS) or
+            restrict(self.CP, CS) or honda_aol and self.honda_speed_pause(CS) or
             ((angle_aol or ford_aol or mazda_aol or preap_aol or rivian_aol) and self.aol_card_intent.pause_lateral) or
             (angle_aol and self.aol_settings is not None and CS.brakePressed and
              not CS.standstill and CS.vEgo < self.aol_settings.pause_brake_mps) or
@@ -1097,6 +1097,12 @@ class Car(VehicleKeepalive):
       temporary_ui_process_failure=fault_context is not None and fault_context.temporary_ui_failure(event_ns, now_ns),
       temporary_selfdrive_lagging=True,
       temporary_source_pause=(feedback.qualified or feedback.awaiting))
+
+  def honda_speed_pause(self, CS) -> bool:
+    """Above MAX_CTRL_SPEED selfdrived pauses lateral itself (aol_speed_paused) and stops requesting it, so the panda
+    reports no request and no grant. That is not a lost grant: a latch the panda had granted outlasts the pause, whatever
+    its length. One armed during the pause still expires, because the panda drops an unrequested new grant too."""
+    return bool(CS.vEgo > MAX_CTRL_SPEED and getattr(self, '_honda_aol_acknowledgment', None) is not None)
 
   def aol_honda_native_observation(self, native, *, latched, panda_ready, restricted, now_ns, pending_since_ns):
     acknowledged = getattr(self, '_honda_aol_acknowledgment', None)

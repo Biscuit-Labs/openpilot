@@ -48,6 +48,8 @@ EDGE_REACH = 9.0            # m from the path
 EDGE_WINDOW = 2.0           # m either side of a station
 EDGE_MIN = 4                # samples
 EDGE_MAX_STD = 0.7          # m
+DRIVEN_OVER = 0.75          # m from the path: half a car less the camera's error. Nearer, it is no curb there ...
+CURB_SLOPE = 0.1            # m per m ... nor is what slopes down to it by more than this
 ONCOMING_COS = 0.97         # facing the other way within 14 degrees
 ONCOMING_REACH = 12.0       # m left of the path
 LINE_FROM_ONCOMING = (0.8, 3.0)  # m, the line dividing the directions from the middle of an oncoming car
@@ -304,8 +306,26 @@ def fuse(group: list[Pass], drives: list) -> Turn | None:
   return turn
 
 
+def drop_driven_over(dist: np.ndarray) -> np.ndarray:
+  """A curb's distance from the path (m per STEP, negative beyond it) without the parts the path runs over.
+
+  Ahead of a turn the model draws the curb of the road being left straight on, across the corner. The path turns over
+  it: the distance slopes down from where the curb really is, to nothing."""
+  out = dist.copy()
+  over = np.isfinite(dist) & (dist < DRIVEN_OVER)
+  for i in np.flatnonzero(over):
+    out[i] = np.nan
+    for way in (-1, 1):
+      j = i + way
+      while 0 <= j < len(dist) and dist[j] - dist[j - way] > CURB_SLOPE * STEP:      # not so where it is unknown
+        out[j] = np.nan
+        j += way
+  return out
+
+
 def _edges(turn: Turn, members: list[Pass], drives: list) -> np.ndarray:
-  """Left and right road edge from the path per point: the weighted median of what the passes saw."""
+  """Left and right road edge from the path per point: the weighted median of what the passes saw, those that saw it
+  under the path or beyond it too, or what is left would pass for a curb close by. NaN where it is driven over."""
   n = len(turn.xy)
   path = StationPath(turn.xy, turn.heading, np.arange(n) * STEP, np.ones(n, bool))
   st_all, lat_all, w_all, side_all = [], [], [], []
@@ -332,7 +352,7 @@ def _edges(turn: Turn, members: list[Pass], drives: list) -> np.ndarray:
     st0 = np.argmin((px[:, None] - turn.xy[None, :, 0]) ** 2 + (py[:, None] - turn.xy[None, :, 1]) ** 2, axis=1) * STEP
     st, lat = project(path, px, py, st0)
     good = ((st >= path.s[0]) & (st <= path.s[-1]) & (np.abs(st - st0) < 2 * STEP) &
-            (np.abs(lat) < EDGE_REACH) & (np.sign(lat) == np.where(side == 0, -1, 1)))
+            (np.abs(lat) < EDGE_REACH))
     st_all.append(st[good])
     lat_all.append(lat[good])
     w_all.append(w[good])
@@ -348,6 +368,8 @@ def _edges(turn: Turn, members: list[Pass], drives: list) -> np.ndarray:
       a, b = np.searchsorted(st[o], (i * STEP - EDGE_WINDOW, i * STEP + EDGE_WINDOW))
       if b - a >= EDGE_MIN:
         out[i, k] = weighted_median(lat[o[a:b], None], w[o[a:b]])[0]
+    outward = 1.0 if k else -1.0
+    out[:, k] = outward * drop_driven_over(outward * out[:, k])
   return out
 
 

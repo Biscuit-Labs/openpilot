@@ -72,6 +72,24 @@ def test_curbs_are_measured_from_the_path():
   assert np.nanmedian(t.edges[:t.core[0], 0]) == pytest.approx(-6.0, abs=0.15)
 
 
+def test_the_curb_of_the_road_being_left_does_not_cross_the_turn():
+  d = right_turn()
+  before = np.sin(d.psi) > 0.9                     # still on the first road: its curb, drawn 10 m on across the corner
+  d.d['mv_edges'][before, 1, 1] = ((CURB - d.xy[:, 0] - 10.0 * np.cos(d.psi)) / np.sin(np.maximum(d.psi, 0.2)))[before]
+  d.d['mv_edges'][(np.sin(d.psi) < 0.999) & (np.cos(d.psi) < 0.99), 1, 0] = np.nan       # and none seen beside the car in the turn
+  t, = turnpaths.build([d])
+  curb = t.edges[:, 1]
+  assert np.nanmin(curb) > CURB - 0.3
+  assert np.isfinite(curb[5:t.core[0] - 2]).all() and np.isfinite(curb[t.core[1] + 6:-3]).all()     # the real ones stay
+
+
+def test_only_the_slope_to_what_is_driven_over_goes():
+  nan = np.nan
+  dist = np.array([2.0, 2.0, 1.6, 1.2, 0.6, -0.4, nan, nan, 0.5, 1.4, 1.8, 1.8, 0.9, 0.9, 1.8])
+  assert turnpaths.drop_driven_over(dist).tolist() == pytest.approx(
+    [2.0, nan, nan, nan, nan, nan, nan, nan, nan, nan, nan, 1.8, 0.9, 0.9, 1.8], nan_ok=True)
+
+
 LINE = 1.7            # m left of the path on the way out
 
 

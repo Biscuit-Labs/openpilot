@@ -510,4 +510,42 @@ kept, it predicted the car's heading over the next 0.3 s worse (1.7 degrees agai
 A mapped inside curb can be wrong: in map 20261228-214500, 7 of 68 driver-steered turns have one that would be under the car. It
 overrules the driven path by `CURB_SHIFT` (0.5 m) at most, also where it limits steering in; without that Turn Assist gave up on
 such turns (route 82 at 847 s, replayed: 6 degrees of steering from it, 14 with the limit). A curb the camera is sure of still
-stops it. The builder should drop such curbs; it does not yet.
+stops it.
+
+Those curbs came from the point 10 m ahead: before a turn the model draws the curb of the road being left straight on, across the
+corner, and the path then turns over it. `turnpaths.drop_driven_over` leaves out a curb where the path runs over it (nearer than
+0.75 m or beyond the path) and the slope down to it. Local build of 20 drives, 135 turns with an inside curb: under the car in 9
+before, 3 after (all over 0.75 m), 2 % of the curb length in turns lost. The same rule on the published map changes 24 turns, 6 of
+them driver-steered; route 82 at 847 s then gets 18 degrees of steering from Turn Assist, replayed.
+
+## Routes 89 and 8a (2026-12-28)
+
+The first drives with the changes above, and with other models: `spz_polaris_thuban` (89) and `chronos-1-1` (8a), `ch3` before.
+
+- **Turn Assist and Turn Line Guard were off for both drives**, "not steering" in every frame. They had come to ask modeld's
+  `sm.all_checks` for `carState` and `carControl`, which modeld reads at 20 Hz: its frequency check wants 40-120 Hz and never passes. The
+  tests set `SIMULATION`, which passes it. `turn_assist.inputs_live` asks for alive and valid only. Replayed (open loop, 70 %), Turn
+  Assist acts in 7 of 16 engaged turns on 8a and none of 17 on 89, where no mapped turn had a driver-steered pass.
+- **Map lines a lane off.** The nearest map line on each side was taken for the lane's. 2.3 % of the map's points with two lines or more
+  have two under 2.2 m apart, a false one, and elsewhere a line is missing and the next lane's was taken. `localize.ego_lines` goes by the
+  lines the camera is sure of, else by what can be a lane's width. Route 89: map over 1 m off a sure camera line 0.79 -> 0.08 % of
+  readings, over 0.5 m 2.09 -> 1.25 %, valid 83.8 -> 82.9 %; with one sure line hidden, the wrong line given for it 1.03 -> 0.28 %.
+  Route 8a is unchanged (3.0 % over 0.5 m, mostly in bends). The false lines are still in the map.
+- The matching itself is as good as before that day's changes (both drives replayed through both versions).
+
+Not driven yet.
+
+## Paint: turn arrows and turn lanes from the video (`paint.py`, 2026-12-28)
+
+The model reports lines and edges only, so what is painted between them comes from the drive's low-resolution road video
+(`fetch.py --video`, about 2.3 MB a minute). `paint.py` lays each frame on the road by the camera calibration, averages them along the
+car's path into a strip seen from above, and finds turn arrows by shape. Arrows in a row become a turn lane: left, right, the same
+oncoming, or a center lane (left arrows both ways). 36 km take about a minute. All three drives below were at night.
+
+- Route 89: 113 arrows, about 100 of them real, judged by eye. The false ones are mostly crosswalk bars, glare and smudges, below 0.8.
+- Route 8a, not used for the template: 60 arrows, about 4 wrong or doubtful among them.
+- Against route 82 where the roads are shared, 10 of 11 comparisons find the same arrow, of the same kind, in the other drive.
+- An arrow for straight on and a turn together is read as the turn alone (5 seen). Such a lane is **not** a turn-only lane.
+- How many arrows it misses has not been measured. A lane's start and end are its first and last arrow, not where it opens.
+
+Not in the map yet: nothing is exported, the map server gets no video, and nothing on the device uses it.

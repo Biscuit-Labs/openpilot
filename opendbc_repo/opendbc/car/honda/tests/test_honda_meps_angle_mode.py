@@ -872,20 +872,7 @@ def test_min_steer_speed_zero_keeps_steering_at_standstill(angle_file):
   assert all(d[2] == DRIVE for d in frames)                                           # steering held through the dither
 
 
-# --- angle mode: the override levels are the settings up to 5 deg and rise to 1.28 x in sharp turns (from 45 deg) ---
-
-def test_angle_mode_threshold_curve():
-  from opendbc.car.honda.meps.modified_eps import angle_mode_threshold
-  assert [round(angle_mode_threshold(1300, a)) for a in (0, 5, -15, 30, 45, 200)] == [1300, 1300, 1404, 1534, 1664, 1664]
-
-
-def test_default_levels_match_the_old_single_setting():
-  # the old 2000 setting scaled 0.78 / 0.84 / 1.0 at 5 / 15 / 45 deg, and a press ended under 0.4 of that
-  from opendbc.car.honda.meps.modified_eps import ANGLE_OVERRIDE_END_TORQUE, ANGLE_OVERRIDE_START_TORQUE, angle_mode_threshold
-  for a, old in ((0, 0.78), (15, 0.84), (45, 1.0)):
-    assert angle_mode_threshold(ANGLE_OVERRIDE_START_TORQUE, a) == pytest.approx(2000 * old, rel=0.005)
-    assert angle_mode_threshold(ANGLE_OVERRIDE_END_TORQUE, a) == pytest.approx(0.4 * 2000 * old, rel=0.005)
-
+# --- angle mode: the press starts at the stock threshold and is held until the torque is low ---
 
 def _press_at(ci, angle, torque, n=6):
   from opendbc.can import CANPacker
@@ -898,21 +885,19 @@ def _press_at(ci, angle, torque, n=6):
     _press_at.c = (_press_at.c + 1) % 4
     cs = ci.update([(_press_at.t, [(a, d, b) for a, d, b in msgs])])
   return cs.steeringPressed
+
 _press_at.t, _press_at.c = 3_000_000_000, 0
 
 
-def test_angle_mode_press_threshold_follows_the_angle_on_the_fixed_defaults(angle_file):
-  # the EPS owns the override law: the press detector (it only reports) runs on the fixed levels 1560 / 624, 1.28 x from 45 deg
+def test_angle_mode_press_starts_at_stock_and_holds_to_the_release_level(angle_file):
   ci = clarity()
-  assert not hasattr(ci.CS, "modified_eps_settings")
-  assert not _press_at(ci, 2.0, 1400)          # 1400 < 1560
-  assert _press_at(ci, 2.0, 1700)              # near center 1700 > 1560: a press
-  assert _press_at(ci, 2.0, 700, n=50)         # still above the end level 624: still pressed
-  assert not _press_at(ci, 2.0, 500, n=12)     # under the end level for 0.1 s: released
-  assert not _press_at(ci, 60.0, 1900)         # 60 deg: 1560 x 1.28 = 1997, 1900 is not a press
-  assert _press_at(ci, 60.0, 2100)
-  assert _press_at(ci, 60.0, 850, n=50)        # 60 deg: the end level rises too (624 -> 799): still above at 850
-  assert not _press_at(ci, 60.0, 750, n=12)
+  for angle in (2.0, 60.0):                      # the same at any angle
+    for sign in (1, -1):
+      assert not _press_at(ci, angle, sign * 1200)
+      assert _press_at(ci, angle, sign * 1210)
+      assert _press_at(ci, angle, sign * 640, n=50)       # above the end level 624: still pressed
+      assert _press_at(ci, angle, sign * 600, n=8)        # under it, not yet for 0.1 s
+      assert not _press_at(ci, angle, sign * 600, n=4)
 
 
 def test_torque_mode_press_threshold_is_the_stock_threshold_at_every_angle():

@@ -21,7 +21,8 @@ BOOL_ROWS = {
   OVERLAY: ("Show Map Lanes", "Draw the lane map's lines and road edges on the driving view while the drive is matched to it."),
   FILL: ("Fill Gaps", "When the model cannot see a lane line well, Blendful uses the map's line in its place."),
   BLEND: ("Blend Into Path", "Mix the map's lane lines into the model's for Blendful, by Blend Strength."),
-  TURNS: ("Map Turn Assist", "In turns you have driven before, steer toward the path you took, once the model itself starts the turn."),
+  TURNS: ("Map Turn Assist", "In turns you have driven before, steer toward the path you took, once the model itself starts the turn. " +
+          "In a left turn lane beside a curb, wait for the turn before asking the model for it."),
   TURN_SPEED: ("Slow for Mapped Turns", "With the blinker on, slow for a turn you have driven before to a speed it can be steered at."),
   ROUTE: ("Use Navigation Route", "With a route, follow the mapped turn it takes and slow for that turn's shape. Never starts a turn."),
   LINE_GUARD: ("Turn Line Guard", "After a left or right turn, keep right of the lane line the camera sees on the left. Needs no map."),

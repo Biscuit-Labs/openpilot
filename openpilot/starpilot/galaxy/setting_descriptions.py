@@ -185,7 +185,8 @@ DESCRIPTIONS = {
   'LaneMapBlendStrength': 'Sets the map\'s share of each lane line Blendful sees in Blend Into Path, scaled by how sure the map match is. Default 30%.',
   'LaneMapTurnAssist': ('In turns you have driven before, steers toward the path you took through them: further in when the model turns too little, ' +
                         'and wider when it cuts toward the inside curb. It only acts once the model itself starts the turn, never starts one, ' +
-                        'and lets go when you steer against it. Does not need Blendful.'),
+                        'and lets go when you steer against it. In a left turn lane beside a mapped curb, it also waits for the turn before asking the model for it. ' +
+                        'Does not need Blendful.'),
   'LaneMapTurnStrength': ('Sets how far Map Turn Assist goes from the model\'s steering toward the mapped path, ' +
                           'scaled by how well the turn is known. Default 70%.'),
   'LaneMapTurnSpeed': ('With the blinker on toward a turn you have driven before, slows to a speed the turn can be steered at. ' +

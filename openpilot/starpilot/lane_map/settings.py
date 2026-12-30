@@ -13,6 +13,7 @@
 
 Any of them but the last runs lane_map_live while driving (it publishes starpilotLaneMapState). The two Blendful modes act only
 through Blendful, so they need it on (custom model, Lane Centering off); Turn Assist does not. All default off.
+Turn Assist also brings turn_hold.py: no left turn asked for beside a curb while the mapped turn is still ahead.
 
 The keys are new in params_keys.h: until libparams_c.so is rebuilt with them, reads here give the defaults rather
 than raise, so a build without them behaves as if every option is off.

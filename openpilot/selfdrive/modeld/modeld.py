@@ -59,6 +59,7 @@ from openpilot.starpilot.lane_map.assist import MapAssist
 from openpilot.starpilot.lane_map.settings import LaneMapSettings, read as read_lane_map_settings
 from openpilot.starpilot.lane_map.turn_assist import TurnAssist, inputs_live
 from openpilot.starpilot.lane_map.line_guard import LineGuard
+from openpilot.starpilot.lane_map.turn_hold import TurnHold
 from openpilot.starpilot.lateral.lane_change_status_wire import (
   Direction as StatusDirection, LaneChangeStatus, Phase as StatusPhase, encode_optional as encode_lane_status,
 )
@@ -636,6 +637,8 @@ def main(demo=False):
   turn_assist = TurnAssist()
   # ... and turns kept right of the line the camera sees on their left (starpilot/lane_map/line_guard.py), map or none.
   line_guard = LineGuard()
+  # ... and a left turn not asked for while the map has a curb beside the car and the turn still ahead (starpilot/lane_map/turn_hold.py).
+  turn_hold = TurnHold()
   params_ticks = 0
 
   while True:
@@ -681,6 +684,8 @@ def main(demo=False):
                                      waiting_for_lane=DH.waiting_for_lane(sm["carState"]),
                                      forced_turn_speed_mps=(runtime_lane_policy.turn_desire_speed_mps
                                                             if runtime_lane_policy.turn_desires else None))
+    desire = turn_hold.update(desire, DH.desire, sm, now=time.monotonic(), v=max(sm["carState"].vEgo, 0.),
+                              enabled=lane_map_opts.turn_assist and not isinstance(model, LaboratoryPair))
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
@@ -831,6 +836,8 @@ def main(demo=False):
                                             turn_assist_active=bool(lane_map_opts.turn_assist and turn_assist.state.active))
         else:
           line_guard.reset()
+        if lane_map_opts.turn_assist:
+          correction = turn_hold.on_top_of(correction, v_ego)
         action = model.get_action_from_model(model_output, prev_action, lat_action_t, long_action_t, v_ego, blendful=correction)
       filter_action(action, prev_action, v_ego, steering_smoothing)
       previous_curvature = prev_action.desiredCurvature
@@ -855,7 +862,7 @@ def main(demo=False):
                        direction * modelv2_send.modelV2.action.desiredCurvature >= 0.)
           correction, creep_turn_state = creep_turn_correction(modelv2_send.modelV2, v_ego, creep_turn_state,
                                                               departure_from=previous_curvature if departing else None,
-                                                              yielding=turn_assist.state.active or line_guard.curvature != 0.)
+                                                              yielding=turn_assist.state.active or line_guard.curvature != 0. or turn_hold.active)
           modelv2_send.modelV2.action.desiredCurvature += correction
         else:
           creep_turn_state = 0.

@@ -680,6 +680,7 @@ class Localizer:
             near_turns = index.turns.near(self.place, READ_SIGMA, route)
             res.place_sigma = self.place.sigma
             break
+      near_turns = near_turns + index.turns.coming(self.place, near_turns, READ_SIGMA)
       res.turns = [u for u in near_turns if u.sigma <= SIGMA_MAX]
     return res
 

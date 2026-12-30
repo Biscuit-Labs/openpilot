@@ -464,6 +464,17 @@ line the car was over it before the camera saw it, so it only brings the car bac
 acted 17 times in 6.7 h, by at most 0.83 m/s². After right turns the car was over the line once in 35; since 2026-12-28 it covers
 those too (below).
 
+**Turn Hold** (`turn_hold.py`, part of Map Turn Assist). Below the turn desire speed the left blinker alone asks the model for a left
+turn. In a turn lane beside a median that is too early: on route 75 (S.O.M. Center Road onto Vine Street) it came 57 m before the turn
+with the curb 2.0 m to the left, and the model turned toward it, up to 20 degrees of wheel at 0.7 m/s, until the driver pulled it back.
+Now that request waits while the map has a left turn from this lane further off than 10 m (or 1.5 s) and a curb within 3.2 m of the
+car's middle for the next 10 m; meanwhile left steering is capped to stay off the curb. For this the live state has a turn from 60 m
+before its path begins (`TurnIndex.coming`), without a shape, so nothing steers or slows by it. The driver steering left ends it.
+Replayed on 26 drives against the live map of 2026-12-29, which has most of them in it: of 102 left turns made with the blinker below
+6.7 m/s it held in 5, for 11.8 and 6.6 s at Vine Street and at most 1.3 s elsewhere, and the car turned by at most 1 degree while it
+did. What the model does without the early request is not replayed; on route 75 it went straight once the request had faded. Left
+turns only, and only at a turn and a curb the map has: elsewhere nothing changes.
+
 **None of this has been driven yet.** `starpilotBlendfulState.turnAssist*` logs what Turn Assist did; `turnAssistReason` starts
 with `line` and the curvature it added while the guard is on.
 

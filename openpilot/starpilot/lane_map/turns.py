@@ -25,6 +25,9 @@ HEADING = math.radians(30)
 SIGMA_MAX = 1.2                # m, the place must be known this well (localize: across the path)
 READ_SIGMA = 1.8               # m, and this well for the turn to say where along it the car is (place.Place.turn)
 ROUTE = 2.0                    # m of score a path that leaves along the navigation route (route.py) is worth over one that does not
+FAR = 60.0                     # m before a path begins that its turn is already told of, if the road goes straight there
+FAR_HEADING = math.radians(15)
+FAR_WIDEN = 0.05               # m sideways per metre of that: the way there is a line, not a path that was driven
 AFTER = 5.0                    # m past its end a turn is still published, for steering to let go of it over
 
 
@@ -128,6 +131,8 @@ class TurnIndex:
       reach = NEAR + STEP
       self.low = np.array([t.xy.min(axis=0) for t in paths]) - reach
       self.high = np.array([t.xy.max(axis=0) for t in paths]) + reach
+      self.first = np.array([t.xy[0] for t in paths])
+      self.first_heading = np.array([t.heading[0] for t in paths])
 
   def near(self, place: Place, sigma_max: float = SIGMA_MAX, route: frozenset[int] = frozenset()) -> list[TurnState]:
     """The best left and the best right turn whose path the car is on. route: the paths that the navigation route takes."""
@@ -173,6 +178,28 @@ class TurnIndex:
     self.held = {left: i for left, (_, _, i) in best.items()}
     self.in_turn = any(st.start < 0.0 < st.end and st.path in self.route for _, st, _ in best.values())
     return [st for _, st, _ in best.values()]
+
+  def coming(self, place: Place, on: list[TurnState], sigma_max: float = SIGMA_MAX) -> list[TurnState]:
+    """The next left and right turn the car is not on the path of yet (on: near()'s), up to FAR before that begins. Only where it
+    is: no curvature and no curbs, so nothing is steered or slowed by it. turn_hold.py waits for it."""
+    if not self.paths or not place.ready or place.sigma > sigma_max:
+      return []
+    q = place.p - LEVER * np.array([math.cos(place.psi), math.sin(place.psi)])
+    d = self.first - q
+    c, s = np.cos(self.first_heading), np.sin(self.first_heading)
+    along, offset = d[:, 0] * c + d[:, 1] * s, d[:, 1] * c - d[:, 0] * s      # offset: the car to the right of the path's line
+    ok = ((along > 0.0) & (along <= FAR) & (np.abs(offset) < NEAR + FAR_WIDEN * along) &
+          (np.cos(self.first_heading - place.psi) > math.cos(FAR_HEADING)))
+    best: dict[bool, TurnState] = {}
+    for i in np.flatnonzero(ok):
+      t = self.paths[int(i)]
+      left, start = t.turned > 0, float(along[i]) + t.core[0] * STEP
+      if any((u.turned > 0) == left for u in on) or left in best and best[left].start <= start:
+        continue
+      right = np.array([s[i], -c[i]])
+      best[left] = TurnState(t.turned, float(offset[i]), float(wrap(place.psi - t.heading[0])), start, start + (t.core[1] - t.core[0]) * STEP,
+                             place.sigma_along(right), t.spread, t.passes, t.human, path=int(i))
+    return list(best.values())
 
   @staticmethod
   def _project(t: TurnPath, k: int, q: np.ndarray) -> tuple[float, float, float]:

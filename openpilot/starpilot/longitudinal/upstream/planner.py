@@ -22,6 +22,7 @@ from openpilot.starpilot.longitudinal.set_speed_assist.controller import SetSpee
 from openpilot.starpilot.longitudinal.follow_gate import FollowGate
 from openpilot.starpilot.longitudinal.set_speed_assist.hook import e2e_candidate as set_speed_assist_candidate
 from openpilot.starpilot.longitudinal.cruise_ceiling import select_cruise_ceiling
+from openpilot.starpilot.longitudinal.honda_coast import HondaCoastRules
 from openpilot.starpilot.longitudinal.upstream import force_stop_port
 from openpilot.starpilot.longitudinal.lead_takeoff_op import TAKEOFF_ACCEL_MAX, TAKEOFF_TOTAL_BP, TAKEOFF_TOTAL_MAX, takeoff_cap
 
@@ -33,7 +34,7 @@ CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
 
 def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_CRUISE_MIN,
-                     *, jerk_limit=True, takeoff=None):
+                     *, jerk_limit=True, downhill_error=None, takeoff=None):
   # jerk_limit=False only for the engage init (hook 3/3); takeoff = (e2e, v_actual, steer_deg, CP) while Faster Lead Takeoff is active
   max_accel = ACCEL_MAX
   if takeoff is not None:
@@ -43,19 +44,24 @@ def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_
       a_y = v_actual ** 2 * angle_steers * CV.DEG_TO_RAD / (CP.steerRatio * CP.wheelbase)
       max_accel = min(max_accel, math.sqrt(max(np.interp(v_actual, TAKEOFF_TOTAL_BP, TAKEOFF_TOTAL_MAX) ** 2 - a_y ** 2, 0.)))
   speed_error = v_cruise - v_ego
+  if downhill_error is not None:  # Coast Downhills: gravity may carry the car above the set speed, never gas, never more brake than without it
+    speed_error, max_accel = max(speed_error, downhill_error), 0.
   target_accel = np.clip(speed_error, a_min, max_accel)
   if not jerk_limit:
     return float(target_accel)
   j_cruise = np.interp(v_ego, J_CRUISE_BP, J_CRUISE_VALS)
   target_accel = float(np.clip(target_accel, min(a_cruise_prev, a_target_prev) - j_cruise * dt, a_cruise_prev + j_cruise * dt))
 
-  return target_accel
+  return target_accel if downhill_error is None else min(target_accel, 0.)
 
 
-class LongitudinalPlanner:
-  def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL, *, developer_tuning=None, bosch_a=None, lead_takeoff=None):
+class LongitudinalPlanner(HondaCoastRules):
+  def __init__(self, CP, init_v=0.0, init_a=0.0, dt=DT_MDL, *, developer_tuning=None, bosch_a=None, lead_takeoff=None,
+               coast_to_set_speed: bool = False, lead_coast: bool = False):
     self.CP = CP
     self.e2e = True  # plannerd clears it while Safe Mode is on
+    self.downhill_surplus_mps = 0.0  # DOWNHILL PORT: plannerd refreshes it once a second (downhill_coast.read_surplus); 0 = off
+    self.init_coast(CP, dt, coast_to_set_speed, lead_coast)  # COAST RULES 1/4 (honda_coast.py): StarPilot's, off = nothing below runs
     tuning = developer_tuning or {}
     self.action_delay_override = tuning.get("delay")
     self.stop_speed = tuning.get("stop_speed", .3)
@@ -130,6 +136,19 @@ class LongitudinalPlanner:
     cloudlog.event('lane_change_gap', state=state, follow_s=float(base_follow if gap_follow is None else gap_follow),
                    base_follow_s=float(base_follow), v_ego=float(v_ego))
 
+  def _downhill_step(self, sm, v_ego, v_cruise, selected_mps, delay, now_ns, drive_id, *, blocked):
+    """Coast Downhills: the cruise speed error while gravity may carry the car up to the allowance above the set speed, else None."""
+    from openpilot.starpilot.conditional_mode.ui_action import current_authority, fresh_service
+    cs, radar, orientation = sm['carState'], sm['radarState'], sm['carControl'].orientationNED
+    if (blocked or v_cruise != selected_mps or not v_ego >= v_cruise >= 5. or not self.allow_throttle or self.fcw or
+        self.mpc.solution_status != 0 or radar.leadOne.present or radar.leadTwo.present or
+        cs.standstill or cs.gasPressed or cs.brakePressed or sm['controlsState'].forceDecel or len(orientation) != 3 or
+        not current_authority(sm, self.CP, drive_id, now_ns) or
+        not all(fresh_service(sm, name, drive_id, now_ns) for name in ('radarState', 'modelV2', 'controlsState', 'deviceMotion'))):
+      return None
+    limit = min(v_cruise + self.downhill_surplus_mps, V_CRUISE_MAX * CV.KPH_TO_MS)
+    return self._downhill_error(v_cruise, v_ego, cs.aEgo, orientation[1], limit=limit, delay=delay)
+
   def update(self, sm, *, cruise_ceiling=None, stop_plan=None, stop_room=None, now_ns: int | None = None, drive_id: int = 0,
              wheel_coast=None, lane_change_policy=None):
     v_ego = sm['carState'].vEgo
@@ -140,6 +159,7 @@ class LongitudinalPlanner:
     takeoff = (self.e2e, v_ego, steer_angle_without_offset, self.CP) if faster_takeoffs else None
     v_cruise_kph = min(sm['carState'].vCruise, V_CRUISE_MAX)
     v_cruise = v_cruise_kph * CV.KPH_TO_MS
+    selected_mps = v_cruise  # the driver's own set speed, before every ceiling below
     a_cruise_min = A_CRUISE_MIN
     long_control_off = sm['controlsState'].longControlState == LongCtrlState.off
     ceiling = select_cruise_ceiling(
@@ -227,6 +247,7 @@ class LongitudinalPlanner:
       if human_acceleration.applies(sm['selfdriveState'].personality):
         bosch_a_mpc['acceleration_max'] = human_acceleration.cap(human_accel_base, v_cruise, v_ego)
     # ---- end BOSCH-A HOOK ----
+    plan_source = self.mpc.source  # COAST RULES 2/4: chosen last cycle; mpc.update() overwrites it with lead0 / lead1
     self.mpc.update(sm['modelV2'] if self.CP.openpilotLongitudinalControl else None, sm['radarState'],
                     personality=personality, **bosch_a_mpc)
 
@@ -256,9 +277,23 @@ class LongitudinalPlanner:
         allow_throttle=bool(self.allow_throttle), solver_ok=self.mpc.solution_status == 0,
         lead_present=bool(sm['radarState'].leadOne.present or sm['radarState'].leadTwo.present))
 
+    # COAST RULES 3/4, Coast to Set Speed: while the plan's limit is the driver's lowered set speed and nothing else asks for the
+    # brakes, the cruise candidate coasts instead of braking. Lead, model and stop candidates are untouched and still win the min().
+    coast_floor = (self._coast_to_set_step(v_ego, v_cruise, selected_mps, float(sm['carState'].aEgo), sm['radarState'],
+                                           bool(reset_state), source=plan_source) if self.coast_to_set else None)
+    # DOWNHILL PORT (Coast Downhills): the StarPilot planner's rule and gates; there is no navigation or curve ceiling here
+    downhill_error = None
+    if self.downhill_surplus_mps > 0.:
+      downhill_error = self._downhill_step(sm, v_ego, v_cruise, selected_mps, action_t, now_ns, drive_id, blocked=bool(
+        reset_state or cruise_ceiling is not None or output_should_stop_mpc or output_should_stop_e2e or
+        (stop is not None and (stop.forcing or stop.should_stop or stop.approach_distance_m > 0.)) or
+        (wheel_coast is not None and (coast_plan.force_decel or coast_plan.pulse_coasting))))
+    if coast_floor is not None:  # also above the downhill allowance: it brakes as it would without Coast Downhills, never harder
+      a_cruise_min = max(a_cruise_min, -coast_floor)
+
     a_cruise_prev = self.a_cruise  # Set Speed Assist's floor takes last frame's cruise candidate
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, self.output_a_target, self.dt, a_cruise_min,
-                                     takeoff=takeoff)
+                                     downhill_error=downhill_error, takeoff=takeoff)
     cruise_should_stop = should_stop(v_ego, self.a_cruise, self.stop_speed)
 
     # Accel Boost (commaai per-personality boost): adds a bias and a gain on the model's accel to the e2e target while the plan
@@ -291,6 +326,13 @@ class LongitudinalPlanner:
                                            a_cruise=float(self.a_cruise), reset_state=bool(reset_state), fcw=bool(self.fcw))
     if follow_floor is not None:
       output_a_target_e2e = max(output_a_target_e2e, follow_floor)
+    # COAST RULES 4/4, Coast Behind Far Cars: a far lead that coasting alone can handle. Raises the lead candidate only (max), and not
+    # where the Bosch-A shaping above deepened it. After the follow gate, which keeps the uncapped lead_a: the model is never lifted by it.
+    if self.lead_coast and lead_a >= output_a_target_mpc:
+      lead_floor = self._lead_coast_step(v_ego, sm['radarState'], bool(reset_state), standstill=bool(sm['carState'].standstill),
+                                         stopping=bool(output_should_stop_mpc), follow_s=get_T_FOLLOW(sm['selfdriveState'].personality))
+      if lead_floor is not None:
+        candidates[0] = (max(lead_a, -lead_floor), self.mpc.source, output_should_stop_mpc)
     if self.e2e:
       candidates.append((output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e))
     # FORCE STOP PORT 3/4: the committed stop is one more candidate; should_stop at Force Stop's handoff point
@@ -328,6 +370,10 @@ class LongitudinalPlanner:
       # lowers only, never below the cruise floor (a_cruise_min:
       # A_CRUISE_MIN, or A_FORCE_DECEL_MIN on forceDecel); output_a_target and the MPC state are unchanged;
       # after engage get_cruise_accel jerk-limits from here and step() still limits brake onset.
+      # COAST RULES: with Coast to Set Speed on, the cruise target of the first engaged frame is the coast, not full braking.
+      seed = self._coast_to_set_seed(v_ego, v_cruise, selected_mps, sm['radarState'])
+      if seed is not None:
+        a_cruise_min = max(a_cruise_min, -seed)
       self.a_cruise = min(self.a_cruise, get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise,
                                                           self.output_a_target, self.dt, a_cruise_min, jerk_limit=False,
                                                           takeoff=takeoff))
@@ -348,6 +394,8 @@ class LongitudinalPlanner:
       clip_ceiling = TAKEOFF_ACCEL_MAX
       if self.tuning_accel_ceiling is not None:
         clip_ceiling = min(clip_ceiling, self.tuning_accel_ceiling)
+    if downhill_error is not None:
+      clip_ceiling = 0.0  # DOWNHILL PORT: no gas from any candidate or shaper
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, clip_ceiling)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0

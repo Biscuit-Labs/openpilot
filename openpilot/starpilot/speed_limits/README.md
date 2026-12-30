@@ -2,17 +2,32 @@
 
 SLC supplies a speed-limit cap beneath the driver's cruise SET. The planner uses
 the lower of SET and the accepted limit plus its configured offset, converted into
-physical-speed coordinates once. Accepting a limit never rewrites SET (one exception:
-the [Tesla set-speed rule](#tesla-set-speed-rule)). Native PCM
+physical-speed coordinates once. Accepting a limit never rewrites SET (two exceptions:
+the [software cruise](#software-cruise-set-behavior) and [Tesla](#tesla-set-speed-rule) set-speed rules). Native PCM
 cruise owns its setpoint; non-PCM software cruise and the dedicated Subaru software
 cruise mode retain their existing owners. Automatic SLC requires system longitudinal
 control. Lead, curve, stop and actuator safety constraints retain their existing owners.
 SLC works with either the StarPilot or upstream longitudinal planner. The StarPilot planner
 eases braking after an overshoot past the cap; the upstream planner keeps its native response.
 
+## Software cruise SET behavior
+
+With openpilot longitudinal control and software-owned SET, choose **Cruise Set Speed Behavior** while parked.
+
+- **Limit Only** (default) retains the planner cap and existing override and engagement preferences.
+- **Adjust Down Only** writes a lower accepted limit plus offset to SET. Higher targets leave SET alone.
+  Match Speed Limit on Engage is suspended in this mode, so a higher limit cannot raise the initial SET.
+- **Adjust Up & Down** writes the accepted limit plus offset in either direction, including above a previous manual SET.
+
+Both adjustment modes use the same validated commands as Tesla, with normal SLC confirmation and adoption timing.
+The buttons change SET until a different limit is accepted. The accelerator and wheel override preferences are
+suspended while adjusting SET. Switching back restores saved preferences. Factory-owned SET is excluded.
+A limit can come from a neighboring road. Select **Confirm limits → Higher only** or **Both** to review
+higher posted limits before acceptance. A higher target can still result from a lower limit above a manual SET.
+
 ## Tesla set-speed rule
 
-One car is different. On a Tesla Model 3 or Model Y where **Comma can set speed on Tesla dashboard**
+On a Tesla Model 3 or Model Y where **Comma can set speed on Tesla dashboard**
 is on (`openpilot/starpilot/car/tesla/set_speed.py`, followed within a second of a change), StarPilot
 owns a software SET that is mirrored to the car, and SLC writes that SET instead of capping beneath it:
 
@@ -40,7 +55,7 @@ owns a software SET that is mirrored to the car, and SLC writes that SET instead
   current limit. If the preview is withdrawn before the car reaches it, acceptance returns to the
   road's limit and that is written back.
 
-With the switch off, and on every other car, none of this applies: SLC caps beneath SET as the
+With the switch off, and outside the adjustment modes above, none of this applies: SLC caps beneath SET as the
 rest of this document describes.
 
 ## New limits and adoption
@@ -303,8 +318,8 @@ and the numeric cap before applying the lower speed.
 `SlcState.hasCeiling` and `effectiveCap` report the active physical-speed constraint;
 `isLimitingMaxSet` identifies when it is below the driver's ceiling. Observations,
 accepted limits and the effective constraint remain separate. The existing custom
-wire layout and historical command fields remain reserved for compatibility; outside the
-Tesla set-speed rule, live SLC no longer publishes or consumes `slcCruiseCommand`. Official vehicle schemas
+wire layout is unchanged. Only the software adjustment modes and the Tesla dashboard
+rule issue `slcCruiseCommand`. Official vehicle schemas
 are unchanged. Shared curve, conditional-mode and controller messages remain intact.
 
 ## Numeric comparison investigation

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""The road surface of a drive seen from above, from its low-resolution video, and the turn arrows painted on it.
+"""The road surface of a drive seen from above, from its low-resolution video: the turn arrows painted on it, and what its lane
+lines look like.
 
   paint.py <route dir with rlog_<n>.zst and qcamera_<n>.ts (fetch.py --video)> [-o out.npz]
 
-The driving model reports lines and edges, not what is painted between them. Here every video frame is laid on a flat road by
-the camera's calibration and the frames are averaged along the car's path (wheel speed and yaw rate): a strip in stations
-along the path and metres across it, so bends come out straight. A turn arrow is then found by its shape.
+The driving model reports lines and edges, not what is painted between them, nor whether a line is dashed or yellow. Here every
+video frame is laid on a flat road by the camera's calibration and the frames are averaged along the car's path (wheel speed and
+yaw rate): a strip in stations along the path and metres across it, so bends come out straight. A turn arrow is then found by its
+shape. A lane line is where the model has it (lane_map_inputs.npz, extract.py): every LOOK_STEP its paint is read from the strip,
+and what that makes the line is decided on the map, from every drive's readings (linetypes.py).
 
 Everything is across the car's own path, right-positive, and in the time base of the logs, so that it can be placed by the
 drive's alignment as its lines are. Night video works; paint that is worn, wet or under a car ahead does not show.
@@ -19,10 +22,11 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.ndimage import gaussian_filter, maximum_filter
+from scipy.ndimage import gaussian_filter, maximum_filter, uniform_filter1d
 from scipy.signal import fftconvolve
 
 from openpilot.starpilot.lane_map.extract import read_events
+from openpilot.tools.lane_map.lanes import MIN_LINE_PROB
 
 FOCAL = 2648.0 / 1928.0        # of the image width, narrow road camera (3/3X, tools' camera.py)
 RES = 0.08                     # m
@@ -34,7 +38,7 @@ HOOD = 0.97                    # of the image height
 # contrast of a left arrow, and of one for straight on and left together (longer, ahead), means of three each on route 89
 ARROW_FILE = os.path.join(os.path.dirname(__file__), 'paint_arrow.npy')
 THROUGH_FILE = os.path.join(os.path.dirname(__file__), 'paint_arrow_through.npy')
-VERSION = 1                    # of what is read from a video: raised, the map server reads them all again
+VERSION = 2                    # of what is read from a video: raised, the map server reads them all again
 MIN_SCORE = 0.75               # of the correlation, -1..1
 APART = (1.6, 0.8)             # m along and across: hits closer than this (each way) are one arrow
 PAD = 120                      # rows seen beyond where arrows are looked for
@@ -43,6 +47,16 @@ LANE_GAP = 70.0                # m between arrows of one lane
 PAIR = 15.0                    # m between the two arrows, one for each way, of a center lane
 LANE_SIDE = 1.2                # m sideways between them (the car moves in its lane)
 KINDS = ('left', 'right', 'oncoming left', 'oncoming right')
+# lane lines
+LOOK_STEP = 4.0                # m of road between readings of a line
+LOOK_HALF = 18.0               # m of road before and after one that it is read from: three dashes in all
+LOOK_SIDE = 0.64               # m read either side of where the model has the line, ...
+PAINT_SIDE = 0.40              # ... its paint within this, ...
+ROAD_SIDE = 0.32               # ... and road from here on, on the car's side: past the other there may be a curb
+INNER = (1, 1, -1, -1)         # which side that is, for the model's four lines from the left
+DASH = 12.2                    # m from one dash to the next (US, 10 ft and a gap of 30)
+MAX_LINE_AGE = 0.3             # s from a frame of the model's
+LOOK = ('contrast', 'share', 'rhythm', 'color')
 
 
 @dataclass
@@ -54,6 +68,31 @@ class Inputs:
   psi: np.ndarray              # rad, left-positive
   frames: dict[int, np.ndarray]                    # by segment: s, end of exposure of each video frame
   calib: dict[int, tuple[np.ndarray, float]]       # by segment: roll, pitch, yaw (rad); camera height (m)
+
+
+@dataclass
+class Lines:
+  """The model's lane lines at the car."""
+  t: np.ndarray                # s, camera frame
+  y: np.ndarray                # (n, 4) m from the car's path, right-positive; nan: not seen
+
+
+@dataclass
+class Looks:
+  """What those lines look like, every LOOK_STEP of road."""
+  t: np.ndarray                # s, when the car was there
+  look: np.ndarray             # (n, 4, 4) per line, LOOK: how much brighter than the road its paint is, as a share of that; the share of
+                               # the way that is painted; how much more alike it is one DASH on than half of one, about 0 for a solid
+                               # line and 1 or more for a dashed one; red and green over blue, against the road's. nan: not read
+  road: np.ndarray             # (n,) brightness of the road, 0..255: by night under 40
+
+
+def model_lines(d) -> Lines | None:
+  """From lane_map_inputs.npz."""
+  if 'mv_t' not in d or not len(d['mv_t']):
+    return None
+  y = np.asarray(d['mv_lanes'][:, :, 0], dtype=np.float64)
+  return Lines(d['mv_t'], np.where(d['mv_lane_probs'] > MIN_LINE_PROB, y, np.nan))
 
 
 def _read(path: str):
@@ -260,20 +299,84 @@ def find_arrows(color: np.ndarray, first: int = 0, span: tuple[int, int] | None 
   return sorted(out, key=lambda r: r.s)
 
 
-def read_drive(logs: list[str], videos: list[str], motion: np.ndarray | None = None, workers: int = 4) -> tuple[list[Arrow], Inputs]:
+def _look(q: np.ndarray, bright: np.ndarray, across: np.ndarray) -> tuple[float, float, float, float]:
+  """LOOK of a line along a stretch of road: (rows, across, rgb) and (rows, across), both against the road beside it."""
+  # where its paint is: of a dashed line a quarter of the rows have any
+  best = np.where(np.abs(across) <= PAINT_SIDE, np.percentile(bright, 80, axis=0), -np.inf)
+  b = int(np.argmax(best))
+  paint = slice(max(b - 1, 0), b + 2)
+  v = bright[:, paint].max(axis=1)
+  top = float(np.percentile(v, 92))
+  on = v > max(0.5 * top, 0.05)
+  z, lag = v - v.mean(), int(DASH / RES)
+
+  def alike(k: int) -> float:
+    return float((z[:-k] * z[k:]).mean() / max((z * z).mean(), 1e-9))
+  color = np.nan
+  if on.sum() > 8:
+    c = q[:, paint][on].reshape(-1, 3)
+    color = float(np.median((c[:, 0] + c[:, 1]) / 2 / np.maximum(c[:, 2], 0.05)))
+  return top, float(on.mean()), alike(lag) - alike(lag // 2) if len(z) > lag + 100 else np.nan, color
+
+
+def line_looks(color: np.ndarray, y: np.ndarray, at: np.ndarray) -> np.ndarray:
+  """(n, 4, 4) LOOK of the lines at the rows `at` of a piece of road. y: (rows, 4) m, where they are, nan: not seen."""
+  half, side = int(LOOK_HALF / RES), int(LOOK_SIDE / RES)
+  k = np.arange(-side, side + 1)
+  out = np.full((len(at), len(INNER), len(LOOK)), np.nan)
+  for j, inner in enumerate(INNER):
+    col = np.where(np.isfinite(y[:, j]), (y[:, j] + HALF) / RES, -1.0).astype(int)
+    rows = np.flatnonzero((col >= side) & (col + side < color.shape[1]))
+    if len(rows) < half // 2:
+      continue
+    # the line made straight, against the road beside it: that cancels exposure, headlights and the light's own color
+    p = color[rows[:, None], col[rows, None] + k].astype(np.float32)
+    road = np.median(p[:, k * inner * RES >= ROAD_SIDE - 1e-6], axis=1)
+    q = p / np.maximum(uniform_filter1d(road, 2 * int(1.5 / RES) + 1, axis=0, mode='nearest'), 4.0)[:, None]
+    bright, seen = (q[..., 0] + q[..., 1]) / 2 - 1, p.min(axis=-1) > 0
+    for i in np.flatnonzero(np.isfinite(y[at, j])):
+      lo, hi = max(at[i] - half, 0), min(at[i] + half, len(color))
+      a, b = np.searchsorted(rows, (lo, hi))
+      if hi - lo >= half and b - a >= 0.7 * (hi - lo) and seen[a:b].mean() >= 0.8:
+        out[i, j] = _look(q[a:b], bright[a:b], k * RES)
+  return out
+
+
+def _lines_at(lines: Lines, t: np.ndarray) -> np.ndarray:
+  """(n, 4) m, where the model has its lines at times t; nan where it has none."""
+  i = np.clip(np.searchsorted(lines.t, t), 1, max(len(lines.t) - 1, 1))
+  age = np.min([np.abs(lines.t[np.minimum(i - q, len(lines.t) - 1)] - t) for q in (0, 1)], axis=0)
+  return np.where(age[:, None] < MAX_LINE_AGE, np.stack([np.interp(t, lines.t, y) for y in lines.y.T], axis=1), np.nan)
+
+
+def read_drive(logs: list[str], videos: list[str], motion: np.ndarray | None = None, workers: int = 4,
+               lines: Lines | None = None) -> tuple[list[Arrow], Inputs, Looks | None]:
+  """The arrows and, given the model's lines, what those look like."""
+  arrows: list[Arrow] = []
+  looks: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+  step = round(LOOK_STEP / RES)
   with ProcessPoolExecutor(workers) as pool:
     inp = inputs(logs, pool, motion)
-    arrows = [a for start, end, first, color in strips(videos, inp, pool) for a in find_arrows(color, first, (start, end))]
-  return arrows, inp
+    for start, end, first, color in strips(videos, inp, pool):
+      arrows += find_arrows(color, first, (start, end))
+      at = np.arange(-(-start // step) * step, min(end, first + len(color), int(inp.s[-1] / RES)), step)      # as far as the car went
+      if lines is not None and len(at):
+        t = np.interp((np.arange(len(color)) + first + 0.5) * RES, inp.s, inp.t)
+        some = color[::5, 60:-60]
+        some = some[some.min(axis=-1) > 0]
+        looks.append((t[at - first], line_looks(color, _lines_at(lines, t), at - first), np.full(len(at), np.median(some) if len(some) else 0.0)))
+  return arrows, inp, Looks(*(np.concatenate(a) for a in zip(*looks, strict=True))) if looks else None
 
 
-def save(path: str, arrows: list[Arrow], inp: Inputs, segments: int):
+def save(path: str, arrows: list[Arrow], inp: Inputs, segments: int, looks: Looks | None = None):
   """By log time, which the drive's trajectory and alignment are in."""
   at = [a.s for a in arrows]
   tmp = path + '.tmp.npz'
+  looks = looks or Looks(np.zeros(0), np.zeros((0, len(INNER), len(LOOK))), np.zeros(0))
   np.savez_compressed(tmp, version=VERSION, segments=segments, t=np.interp(at, inp.s, inp.t) if at else np.zeros(0), y=np.array([a.y for a in arrows]),
                       kind=np.array([a.kind for a in arrows], dtype='U16'), score=np.array([a.score for a in arrows]),
-                      through=np.array([a.through for a in arrows], dtype=bool))
+                      through=np.array([a.through for a in arrows], dtype=bool),
+                      line_t=looks.t, line_look=looks.look.astype(np.float16), line_road=looks.road.astype(np.float16))
   os.replace(tmp, path)
 
 
@@ -314,11 +417,18 @@ def main():
   def files(pattern):
     return glob.glob(os.path.join(args.route_dir, pattern))
   videos = files('qcamera_*.ts')
-  arrows, inp = read_drive(files('rlog_*.zst'), videos, workers=6)
+  lines = None
+  try:
+    with np.load(os.path.join(args.route_dir, 'lane_map_inputs.npz')) as z:
+      lines = model_lines(z)
+  except OSError:
+    print('no lane_map_inputs.npz (extract.py): what the lane lines look like is not read')
+  arrows, inp, looks = read_drive(files('rlog_*.zst'), videos, workers=6, lines=lines)
   lanes = turn_lanes(arrows)
   out = args.out or os.path.join(args.route_dir, 'paint.npz')
-  save(out, arrows, inp, len(videos))
-  print(f'{out}: {inp.s[-1] / 1000:.1f} km, {len(arrows)} arrows, {len(lanes)} turn lanes')
+  save(out, arrows, inp, len(videos), looks)
+  read = 0 if looks is None else int(np.isfinite(looks.look[:, 1:3, 0]).any(axis=1).sum())
+  print(f'{out}: {inp.s[-1] / 1000:.1f} km, {len(arrows)} arrows, {len(lanes)} turn lanes, lane lines on {read * LOOK_STEP / 1000:.1f} km')
   for v in lanes:
     also = ' and straight on' if v.through else ''
     print(f'  {np.interp(v.s0, inp.s, inp.t) - inp.t[0]:7.1f} s  {v.kind:14} {v.y:+5.1f} m  {v.s1 - v.s0:4.0f} m  {v.arrows} arrows{also}')

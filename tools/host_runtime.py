@@ -338,7 +338,8 @@ class HostRuntime:
     targets = ['openpilot/starpilot/ui/native/_raylib_extra.so', 'openpilot/starpilot/ui/native/_ribbon.so', params, 'msgq_repo/msgq/_ipc.so', 'msgq_repo/msgq/visionipc/_visionipc.so']
     if command in ('c3', 'c4', 'onroad', 'galaxy', 'python', 'pytest', 'shell'):
       targets += ['rednose_repo/rednose/helpers/ekf_sym_pyx.so', 'openpilot/selfdrive/locationd',
-                  'openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/c_generated_code/acados_ocp_solver_pyx.so']
+                  'openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/c_generated_code/acados_ocp_solver_pyx.so',
+                  'openpilot/starpilot/longitudinal/upstream/c_generated_code/acados_ocp_solver_pyx.so']
     if command in ('onroad', 'replay', 'cabana'):
       targets += ['openpilot/tools/' + ('cabana/cabana' if command == 'cabana' else 'replay/replay')]
     if command == 'jotpluggler':

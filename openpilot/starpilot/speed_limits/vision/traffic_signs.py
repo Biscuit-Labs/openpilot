@@ -278,10 +278,11 @@ class TrafficSignModelCore(model.VisionModelCore):
     self._tiny_candidate = candidates[int(keep[0])] if len(keep) == 1 else None
 
   def _collect_detector_classifier_proposals_from_region(self, frame_bgr, origin_x, origin_y,
-                                                        full_frame_width, full_frame_height, min_confidence):
+                                                        full_frame_width, full_frame_height, min_confidence,
+                                                        min_x_ratio=model.MODEL_PROPOSAL_MIN_X_RATIO):
     if getattr(self, 'speed_enabled', True):
       speed = super()._collect_detector_classifier_proposals_from_region(
-        frame_bgr, origin_x, origin_y, full_frame_width, full_frame_height, min_confidence)
+        frame_bgr, origin_x, origin_y, full_frame_width, full_frame_height, min_confidence, min_x_ratio)
     else:
       speed = []
       if self.net is not None:

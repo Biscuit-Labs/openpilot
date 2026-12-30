@@ -81,10 +81,14 @@ def test_roads_save_and_load(roads, tmp_path):
     assert np.allclose(a.ref.at(a.st)[0], b.ref.at(b.st)[0])
 
 
-def new_drive(lane_y: float, gps_north: float) -> align.Drive:
-  """An eastbound drive in the lane centered at lane_y, placed gps_north metres too far north by its GPS."""
+def new_drive(lane_y: float, gps_north: float, only_its_lane: bool = False) -> align.Drive:
+  """An eastbound drive in the lane centered at lane_y, placed gps_north metres too far north by its GPS. only_its_lane: it sees the two
+  lines of that, and no more."""
   m = drive('new', lane_y)
   n = len(m.s)
+  if only_its_lane:
+    m.d['mv_lane_probs'][:, [0, 3]] = 0.0
+    m.d['mv_edge_stds'][:] = 5.0
   t = np.arange(n) / 20.0
   d = {**m.d, 'mv_t': t, 'dm_t': t, 'dm_pitch': np.zeros(n), 'cs_t': t, 'cs_a': 0.1 * np.sin(t),
        'gps_t': t, 'gps_alt': np.zeros(n)}
@@ -103,6 +107,22 @@ def test_a_new_drive_is_matched_to_the_maps_lines(roads, gps_north):
   assert np.allclose(D.dxy[inner, 1], -gps_north, atol=0.1)          # more than a lane off: the edges decide
   assert np.abs(D.dxy[inner, 0]).max() < 0.5                         # nothing to tell along a straight flat road
   assert stats.get('ambiguous', 0) == 0
+
+
+@pytest.mark.parametrize('gps_north', [1.4, -1.4])
+def test_a_drive_whose_lines_fit_two_lanes_goes_to_the_nearer(roads, gps_north):
+  D = new_drive(-5.4, gps_north, only_its_lane=True)
+  mapmatch.match(D, roads)
+  inner = (D.knots > 100) & (D.knots < LENGTH - 100)
+  assert np.allclose(D.dxy[inner, 1], -gps_north, atol=0.1)
+
+
+def test_the_likeliest_shift_is_the_one_its_neighbors_have():
+  shifts = np.arange(-8.0, 8.0, 0.05)
+  cost = 1.0 - np.cos(2 * np.pi * shifts / 3.6)                      # as good in every lane
+  assert mapmatch.likeliest(cost, shifts, 40, [(0.0, 1.5)]) == pytest.approx(0.0, abs=0.06)
+  assert mapmatch.likeliest(cost, shifts, 40, [(3.1, 0.6), (4.0, 1.0)]) == pytest.approx(3.6, abs=0.06)
+  assert mapmatch.likeliest(cost + 3.0, shifts, 40, [(0.0, 1.5)]) is None                     # nothing of the map's fits
 
 
 def test_a_drive_off_the_map_gets_no_measurements(roads):

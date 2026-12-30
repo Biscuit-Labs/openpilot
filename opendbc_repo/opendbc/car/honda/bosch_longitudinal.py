@@ -80,6 +80,10 @@ BOSCH_A_COAST_DECEL = [0.214, 0.218, 0.225, 0.233, 0.242, 0.254, 0.268]  # m/s^2
 BOSCH_A_COAST_MIN_V = 8.0  # below it the brake edge and the gas are untouched
 BOSCH_A_COAST_BRAKE_MARGIN = 0.15  # brake on below coast_force - this (never above BOSCH_A_BRAKE_FORCE_ON)
 BOSCH_A_COAST_RELEASE_MARGIN = 0.03  # brake release above coast_force - this (never above BOSCH_BRAKE_FORCE_RELEASE)
+# The floor below can put the brake-on threshold so close under the coast force that the release (on threshold + 0.12) lies above it: a brake
+# once applied then stayed on, with the brake lights, for as long as the request was exactly the coast (Coast to Set Speed, Coast Downhills).
+# A request the closed throttle alone has met for this long needs no brake.
+BOSCH_A_COAST_RELEASE_DWELL_S = 1.0
 # Coast never holds off the brake past this REQUEST, whatever the learned fit or wind convention says (2026-12-14 audit; ATM ports
 # measured -0.68 without it). Static: our worst case is -0.538. Here the pedal force keeps the wind term (force = request + wind),
 # so the edge compares force against FLOOR + that tick's wind term + its positive hill term.
@@ -197,6 +201,7 @@ class BoschABrakeEdge:
   def reset(self):
     self.braking = False
     self.hold_s = 0.0
+    self.coast_s = 0.0  # s the brake has been on while the closed throttle alone would meet the request
     self.release_s = math.inf
     self.stopping = False
     self.ramp_s = BOSCH_A_RELEASE_GAS_RAMP_S
@@ -228,9 +233,13 @@ class BoschABrakeEdge:
       self.braking = True
     elif self.braking:
       held = self.hold_s < BOSCH_A_BRAKE_MIN_HOLD_S and gas_pedal_force <= BOSCH_A_BRAKE_HOLD_ESCAPE
-      self.braking = held or (accel <= 0.0 and gas_pedal_force <= brake_release)
+      coast_enough = coast_force is not None and gas_pedal_force >= max(coast_force - BOSCH_A_COAST_RELEASE_MARGIN, brake_on)
+      self.coast_s = self.coast_s + self.dt if coast_enough else 0.0
+      self.braking = held or (accel <= 0.0 and gas_pedal_force <= brake_release and self.coast_s < BOSCH_A_COAST_RELEASE_DWELL_S)
     else:
       self.braking = accel <= 0.0 and gas_pedal_force < brake_on
+    if stopping or not was_braking:
+      self.coast_s = 0.0
     if self.braking:
       self.hold_s = self.hold_s + self.dt if was_braking else 0.0
       self.release_s = math.inf

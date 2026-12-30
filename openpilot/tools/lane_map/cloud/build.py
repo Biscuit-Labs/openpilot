@@ -7,7 +7,8 @@
   1. sync     new uploads/<dongle>/<route>/<segment>.npz from the host into <work>/uploads (already-fetched ones skip)
   2. drives   each route with new segments is joined (extract.concat), written as a drive dir
               <work>/drives/<dongle>_<route>/lane_map_inputs.npz, and given a trajectory (odometry.py)
-  .. video    each drive's low-resolution video is fetched from konik and read for turn arrows (video.py), a while per run
+  .. video    each drive's low-resolution video is fetched from konik and read for turn arrows and what its lane lines look
+              like (video.py), a while per run
   3. align    new drives are matched against the last exported map (mapmatch.py, <work>/map/roads_<epsg>.npz); one
               the map hardly covers is aligned onto the already-aligned drives instead (align.py --onto). --joint
               re-solves every drive together, which the README recommends once in a while. Per UTM zone.
@@ -361,7 +362,7 @@ def main():
   p.add_argument('--work', default=os.path.expanduser('~/lane_map_data/cloud'))
   p.add_argument('--joint', action='store_true', help='re-solve every drive together instead of only the new ones')
   p.add_argument('--no-publish', action='store_true')
-  p.add_argument('--no-video', action='store_true', help='do not read turn arrows from the video konik has of the drives')
+  p.add_argument('--no-video', action='store_true', help='do not read turn arrows and line types from the video konik has of the drives')
   args = p.parse_args()
   base, token = os.environ.get('LANE_MAP_HOST'), os.environ.get('LANE_MAP_ADMIN_TOKEN')
   if not base or not token:

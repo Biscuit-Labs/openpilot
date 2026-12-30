@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from openpilot.common.params import Params
-from openpilot.selfdrive.ui.soundd import ALERT_VOLUME_KEYS, CRITICAL_MAX, AudibleAlert, Soundd, sound_list
+from openpilot.selfdrive.ui.soundd import ALERT_VOLUME_KEYS, CRITICAL_MAX, STARPILOT_AUTO_MIN, AudibleAlert, Soundd, sound_list
+from openpilot.starpilot.audio.sign_chime import SPEED_SIGN, SignChime
 from openpilot.starpilot.audio.alert_volume import AUTO, SPECS, VOLUMES, effective_volume, read_volume
 from openpilot.starpilot.ui import sounds_compact
 from openpilot.starpilot.ui.feature_settings_state import (
@@ -49,7 +50,7 @@ class SoundsSettingsTests(unittest.TestCase):
 
   def test_absence_auto_no_writes_and_native_registry(self):
     state = self.owner.snapshot()
-    self.assertEqual(len(state.rows), 13)
+    self.assertEqual(len(state.rows), 14)
     for key, _, _ in VOLUMES:
       self.assertEqual(self.row(key).value, "Auto")
       self.assertEqual((self.row(key).step, self.row(key).maximum, self.row(key).unit), (5.0, 100.0, "%"))
@@ -152,6 +153,7 @@ class SoundsSettingsTests(unittest.TestCase):
   def test_soundd_poll_reads_saved_values_without_touching_samples(self):
     sound = Soundd.__new__(Soundd)
     sound.pack_loader = Mock(is_builtin=Mock(return_value=False))
+    sound.sign_chime = SignChime()
     sound.volume_params = self.params
     sound.saved_volumes = {key: AUTO for key, _, _ in VOLUMES}
     sound.volume_read_at = 0.0
@@ -285,7 +287,7 @@ class SoundsSettingsTests(unittest.TestCase):
     session.sounds_scroll = 5
     state = replace(session.sounds_snapshot(), scroll=5)
     self.assertEqual(state.page, "sounds:overview")
-    self.assertEqual(len(state.rows), 13)
+    self.assertEqual(len(state.rows), 14)
     self.assertTrue(all(value_buttons(state, row) == () for row in state.rows))
     self.assertEqual(next(row for row in state.rows if row.key == "AccEngageVolume").value, "40")
     received = []
@@ -524,7 +526,8 @@ class SoundsSettingsTests(unittest.TestCase):
       sound.current_alert = alert
       sound.current_sound = alert
       sound.current_sound_frame = 0
-      np.testing.assert_array_equal(sound.get_sound_data(2), waveform * 0.17)
+      gain = STARPILOT_AUTO_MIN if alert == SPEED_SIGN else 0.17
+      np.testing.assert_array_equal(sound.get_sound_data(2), waveform * gain)
     # The existing timeout path produces the same immediate-warning alert.
     sound.current_alert = AudibleAlert.none
     sound.current_sound = AudibleAlert.none

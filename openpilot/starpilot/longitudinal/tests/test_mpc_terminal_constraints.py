@@ -1,3 +1,4 @@
+from typing import Any
 from unittest.mock import patch
 
 import numpy as np
@@ -42,7 +43,7 @@ def assert_bounded_terminal(mpc, terminal=True):
 @pytest.mark.parametrize('mode', ('stock', 'starpilot', 'stop_line'))
 def test_native_reverse_terminal_plan_recovers_for_both_planners(mode, personality):
   module = stock_mpc if mode == 'stock' else long_mpc
-  mpc = module.LongitudinalMpc()
+  mpc: Any = module.LongitudinalMpc()
   seed_reverse_plan(mpc)
   radar = log.RadarState.new_message()
   if mode != 'stop_line':

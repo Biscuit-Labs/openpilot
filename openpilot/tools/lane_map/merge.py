@@ -24,7 +24,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy.spatial import cKDTree
 
-from openpilot.starpilot.lane_map.geometry import (DECIMALS, FUSE_SPACING, MAX_STEP, StationPath, kinds, project, sample_frames,
+from openpilot.starpilot.lane_map.geometry import (DECIMALS, FUSE_SPACING, MAX_STEP, MIN_POINTS, StationPath, kinds, project, sample_frames,
                                                    sample_weights, samples, split_runs, track_pieces, tracks)
 
 REF_COVER_M = 12.0
@@ -34,6 +34,7 @@ LOOP_M = 200.0
 MIN_REF_M = 40.0
 ASSIGN_M = 20.0
 NEIGHBOURS = 8
+TWICE_M = {'line': 1.2, 'edge': 2.0}   # a line or edge this near one of the other direction is the same one, drawn twice
 
 
 @dataclass
@@ -245,14 +246,48 @@ def merge(drives: list[Drive], fused: list[Fused] | None = None) -> list[tuple[s
   return out
 
 
-def merged_features(drives: list[Drive], to_latlon, fused: list[Fused] | None = None) -> list[dict]:
-  """merge() as JSON-ready features ({'k', 'i', 'n', 'p'}), split where a piece jumps (split_runs)."""
+def drawn_once(merged: list[tuple[str, int, int, np.ndarray]]) -> list[tuple[str, int, int, np.ndarray]]:
+  """merge() without what the other direction of the same road draws better.
+
+  On a two-way road each direction sees the other's lines too, from further off and over the road's crown, which makes them look
+  up to 0.6 m nearer. The line of the lane driven in (index 1 or 2) or the right edge goes before a neighbor lane's or the left
+  edge, then the one with more drives behind it. For the drawn map only: the car matches what is seen from its side (roadmap.py)."""
+  out = [m for m in merged if m[0] == 'path']
+  for kind in ('line', 'edge'):
+    items = [m for m in merged if m[0] == kind and len(m[3]) >= 2]
+    if not items:
+      continue
+    P = np.concatenate([m[3] for m in items])
+    T = np.concatenate([np.gradient(m[3], axis=0) for m in items])
+    T /= np.maximum(np.hypot(*T.T), 1e-9)[:, None]
+    own = np.concatenate([np.full(len(m[3]), (m[1] in (1, 2)) if kind == 'line' else m[1] == 1, dtype=float) for m in items])
+    num = np.concatenate([np.full(len(m[3]), m[2], dtype=float) for m in items])
+    rank = own * 1e6 + num * 1e3 - np.concatenate([np.full(len(m[3]), k) for k, m in enumerate(items)]) * 1e-3
+    d, j = cKDTree(P).query(P, k=12, distance_upper_bound=math.hypot(TWICE_M[kind], FUSE_SPACING))
+    ok = np.isfinite(d)
+    j = np.where(ok, j, 0)
+    dq = P[j] - P[:, None]
+    ok &= np.einsum('ikj,ij->ik', T[j], T) < -0.94
+    ok &= np.abs(np.einsum('ikj,ij->ik', dq, T)) <= 0.6 * FUSE_SPACING
+    ok &= np.abs(dq[:, :, 0] * T[:, None, 1] - dq[:, :, 1] * T[:, None, 0]) < TWICE_M[kind]
+    worse = (ok & (rank[j] > rank[:, None])).any(1)
+    at = 0
+    for m in items:
+      keep = ~worse[at:at + len(m[3])]
+      at += len(m[3])
+      cut = np.flatnonzero(np.diff(np.r_[0, keep.astype(int), 0]))
+      out += [(m[0], m[1], m[2], m[3][a:b]) for a, b in zip(cut[::2], cut[1::2], strict=True) if b - a >= MIN_POINTS]
+  return out
+
+
+def features(merged: list[tuple[str, int, int, np.ndarray]], to_latlon, looks: list[dict] | None = None) -> list[dict]:
+  """merge() as JSON-ready features ({'k', 'i', 'n', 'p'}), split where a piece jumps (split_runs). looks: more for each (linetypes.py)."""
   out = []
-  for kind, index, n, pts in merge(drives, fused):
+  for (kind, index, n, pts), look in zip(merged, looks or [{}] * len(merged), strict=True):
     for run in split_runs(pts):
       lat, lon = to_latlon(run[:, 0], run[:, 1])
       f = {'k': kind, 'i': index, 'p': np.round(np.c_[lat, lon], DECIMALS).tolist()}
       if kind != 'path':
         f['n'] = n
-      out.append(f)
+      out.append(f | look)
   return out

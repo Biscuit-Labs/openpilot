@@ -85,6 +85,9 @@ explain it.
     includes heading, so a drive that went out and back is matched to the right pass. These weigh little (10 m against
     2 m): they are wrong by the same metres for every pair of drives past a place, and at equal weight stretched one road
     by 3 m in 700, one direction forward and the other back.
+  - opposite direction, undivided roads: the line left of both cars is the same paint (`center`). It is compared per 100 m, once
+    each direction is aligned in itself, and only where both drives see at least 2 m of road beyond it. Past a median or a barrier
+    they see none, so divided roads are left alone.
   Slope and curvature priors keep each field GPS-like, and a pull to zero (5 m per knot) puts the map at the drives'
   mean GPS.
   Robust least squares, re-matched and re-solved four times; from the second pass, measurements too far from the
@@ -98,7 +101,8 @@ explain it.
   counted as one independent sample per 100 m). Otherwise it comes through a third drive whose integers to both
   groups are known on overlapping road (A to C to B). Failing that, once aligned, from what the alignment leaves.
   That decision is held from then on, and if the alignment later disagrees the pair is marked a conflict and its lane
-  measurements are dropped.
+  measurements are dropped. What is still open then gets the likeliest whole number (`nearest`), by GPS, what the edges hint at,
+  the stretch before and after and other drives, the clearest pair first: between two lanes a drive is wrong for sure.
 - Curvature is taken from the car's heading `LEVER` further on: the car has the road's heading at its rear axle, and
   positions are the device's. Grade belongs between the axles, and both are measured a little late (`CURV_LAG`,
   `GRADE_BEHIND`, `GRADE_LAG`). That cancels between drives in the same direction and doubles between opposite ones, whose
@@ -175,8 +179,8 @@ each cover some road both ways. Held-out 1 km blocks, median (p90):
   drift. At 5 m the held-out scores are as good or better. At 3 m lanes got worse (0.43 m).
 - Lane integers now close around loops. `0f` to `11` is -1, `0f` to `7c` is -1, so `11` to `7c` is 0: the
   third-drive rule supplies it, and their own edges say +0.23. One pair (`0f:3` / `10:3`, 37 samples, no usable edges)
-  stays unresolved rather than guessed. One (`14:1` / `7b:4`) is held from the alignment: its edges were at 2.8 standard errors,
-  just short of 3. The integers depend on the lane groups, which follow the trajectory. Compare them within a run, not
+  stayed unresolved (since 2026-12-29 such a pair gets the likeliest number). One (`14:1` / `7b:4`) is held from the
+  alignment: its edges were at 2.8 standard errors, just short of 3. The integers depend on the lane groups, which follow the trajectory. Compare them within a run, not
   across odometry versions.
 - Route `10` fits a +1.2 % yaw scale; every other drive is within +-0.5 %. Its alignment is unremarkable.
 - Opposite-direction along-road is the weakest measurement: held out 2.1 (5.3) m, and 20 % of windows are false locks
@@ -185,11 +189,12 @@ each cover some road both ways. Held-out 1 km blocks, median (p90):
 Open:
 - Lane integers on short stretches still rest on 3-4 standard errors. Two more drives over the `0f:6` merge would
   settle it.
-- Opposite directions are tied along the road only. A lateral tie needs a feature both directions see in the same
-  place: a painted center line on undivided roads, or a barrier the model reports reliably.
+- Opposite directions of a divided road are tied along the road only. A lateral tie needs a feature both see in the same place,
+  such as a barrier the model reports reliably. (Undivided roads: the center line, since 2026-12-29.)
 - `LEVER` is this car's and this mount's. Another car needs its own; cameraOdometry's sideways speed over its yaw rate
   gives it (1.94 m here).
-- Unresolved pairs (no edges) need a cue besides the edges, e.g. how many lines each drive sees to either side.
+- Where no edge is seen, how many lanes apart two drives are is only the likeliest number. GPS alone gets it right on 70 % of the
+  length; how many lines each drive sees to either side would tell more.
 - `--onto` still compares the new drive with every map drive that overlaps it. Past tens of drives, compare it with
   the map itself (below).
 
@@ -217,8 +222,25 @@ baseline more than the merge. 56 % of merged line length rests on one drive, 32 
 Each drive's own lines are within 1 m of a merged line for 99 % of their length, except `14` and `7b` (96 %) and `7c`
 (92 %). Where `7c` is not, it sits 0.7-1.5 m from the four other drives over a kilometre (its km 7.4-8.4). That is an
 alignment disagreement, not a lane: the merge follows the four, and `7c`'s line there is either averaged in or
-dropped. A shared center line on an
-undivided road is drawn once per direction, because opposite directions are not tied laterally (above).
+dropped.
+
+On an undivided road each direction sees the other's lines too. `drawn_once` keeps the better copy: a line of the lane driven in
+before one of a neighbor lane, a right edge before a left one, then the one with more drives. That is for the drawn lines only. The
+`road` features, which the car matches against, keep what was seen from their own side.
+
+### Lines drawn twice (2026-12-29)
+
+- **Both directions of a two-way road.** Each direction's lines sit about 0.4 m too far to that car's right, so they never came
+  together, however many drives there were. On 26 drives (587 km), 63 km of lines had a copy from the other direction 0.6-2.2 m
+  beside them; with the center line as a tie and `drawn_once`, 12 km do. Along the road the opposite direction got a little worse
+  (held-out median 2.10 to 2.38 m).
+- **A drive half a lane off.** Where nothing settled how many lanes apart two drives were, their lane lines counted for nothing: the
+  drive stayed where GPS had it, and drew its own set of lines between the others'. The live map had about 10 km of that. On 31 drives
+  (293 km of road) 3.1 km were half a lane off, 0.9 km with `nearest` and the center line; in the `road` features 2.8 and 0.8 km.
+- Held out, with both: lanes 0.153 (p90 0.88) to 0.141 (0.82) m, edges 0.467 to 0.447 m. The car's live match on six unseen drives
+  (82 km) is the same (valid 88.7 and 88.6 %), and so are its turns within noise. It is the picture that gets better, not the driving.
+- Tried without success: matching the whole pattern of lines between directions (it tied divided roads a lane off), and moving live
+  GPS 0.4 m left (no effect on the match).
 
 ## Roads
 
@@ -276,7 +298,8 @@ A road's axis cannot describe a turn from one road onto another, so `turnpaths.p
 with the same correction field and `align.solve` (the map is a fixed drive with zero correction). Laterally, the
 drive's lines and edges at x = 0 against the map's: lines repeat every lane, so a shift is decided per 200 m, only
 where the best shift beats any other more than 1.2 m away by 2x (edges and the outer lines decide), searched over
-+-12 m on the first pass and +-1.5 m after. Each sample in a decided window then gives its own shift. Along the road,
++-12 m on the first pass and +-1.5 m after. A window that fits two lanes as well takes the likelier on the first pass, by GPS and
+by the decided windows within 1 km. Each sample in a decided window then gives its own shift. Along the road,
 grade (window mean removed) and curvature against the map's road, as between drives. `cloud/build.py` matches new
 drives this way and falls back to `--onto` for a drive the map hardly covers (under 20 measurements).
 
@@ -535,7 +558,7 @@ The first drives with the changes above, and with other models: `spz_polaris_thu
 
 Not driven yet.
 
-## Paint: turn arrows and turn lanes from the video (`paint.py`, 2026-12-28)
+## Paint: turn arrows, turn lanes and line types from the video (`paint.py`, 2026-12-28)
 
 The model reports lines and edges only, so what is painted between them comes from the drive's low-resolution road video
 (`fetch.py --video`, about 2.3 MB a minute). `paint.py` lays each frame on the road by the camera calibration, averages them along the
@@ -550,11 +573,28 @@ oncoming, or a center lane (left arrows both ways). 36 km take about a minute. A
 - How many arrows it misses is not known. Where a second drive passed an arrow the first was sure of (0.85), it saw it 15 times of 24.
   A lane's start and end are its first and last arrow, not where it opens.
 
-**On the map server** (`cloud/video.py`, `turnlanes.py`). Each build fetches the video and qlogs of drives not read yet from konik
-(public routes only, about 3 MB a minute), reads them in a temporary directory and keeps the arrows as `paint.npz` with the drive. It
-stops after 40 minutes and goes on in the next build. The arrows are placed by the drives' alignment and merged: a third of the
-drives that passed must have seen one, and a single drive's faint one counts only in a row with another. Five drives (74, 82, 88, 89, 8a):
+**Line types** (`linetypes.py`, 2026-12-29). The model says where a lane line is, not whether it is dashed or yellow. `paint.py` follows
+each of the model's four lines through the strip and reads it every 4 m, over 36 m of road: how much brighter than the road its paint
+is, how much of the way is painted, how well that repeats after a dash's 12.2 m, and its color. On the map each drive votes on the
+lines it drove beside, and every line gets the likeliest sequence of looks. It is cut where they change: `t` is `d` (dashed) or `s`
+(solid), `col` is `y` or `w`, each left out where nothing is known.
+
+- On 31 drives, 29 of them with video (797 km of lines), dashed or solid is known on 92 % and the color on 95 %. The tiles grow 1 %.
+- Checked against the stock Honda camera, which sends dashed or solid for four lines (0x241, 0x244, 0x247, 0x24A on bus 2; in rlogs only,
+  and nothing else reads it). The map from video says the same on 95 % of the length both know: 96 % for lines of the lane driven in,
+  89 % for those further off. Judged by the share of paint alone, without the rhythm, it was 91 %: worn lines pass for dashed.
+- A drive left out agrees with what the others say on 97 % (dashed or solid) and 94 % (color).
+- Yellow is judged against the drive's own white, the line right of the car, with a limit of its own per drive: white reads 0.6-0.8 by
+  night, and some drives by day show a pale yellow that a fixed limit took for white.
+- Not done: the device could put the stock camera's flags into its extracts, which would give new drives a type without video.
+
+**On the map server** (`cloud/video.py`, `turnlanes.py`, `linetypes.py`). Each build fetches the video and qlogs of drives not read yet
+from konik (public routes only, about 3 MB a minute), reads them in a temporary directory and keeps what they show as `paint.npz` with
+the drive. A drive read by an older `paint.VERSION` is read again. It stops after 40 minutes and goes on in the next build. The arrows
+are placed by the drives' alignment and merged: a third of the drives that passed must have seen one, and a single drive's faint one
+counts only in a row with another. Five drives (74, 82, 88, 89, 8a):
 224 arrows, 136 after merging, 64 lanes; the same arrow in two drives is 0.58 m apart (median, p90 1.7).
 
 They are published as 'turnlane' features and drawn on the web map (blue left, red right, purple center, dashed where the lane goes
-straight on too, faint where one drive's word). **Shown only**: the device ignores them and nothing steers by them.
+straight on too, faint where one drive's word). Line types are drawn there from zoom 15, and on Galaxy's Lane Map page while its own
+drives ("This device") are turned off. **Shown only**: the device ignores both and nothing steers by them.

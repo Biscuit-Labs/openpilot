@@ -74,6 +74,43 @@ def test_lanes_side_by_side_stay_apart():
   assert sorted((v.kind, v.y) for v in got) == [('left', -6.5), ('left', -3.2), ('right', 3.2)]
 
 
+def lined_road(rows=3000):
+  """Two lines the car drifts between: solid yellow left, dashed white right. (the road, where the model has its four lines by row)."""
+  img = np.random.default_rng(0).normal(60.0, 2.0, (rows, int(2 * paint.HALF / RES), 3))
+  s = np.arange(rows) * RES
+  y = np.stack([np.full(rows, np.nan), -1.8 + 0.3 * np.sin(s / 25), 1.8 + 0.3 * np.sin(s / 25), np.full(rows, np.nan)], axis=1)
+  for j, color, on in ((1, (170, 140, 60), np.ones(rows, bool)), (2, (160, 160, 160), s % paint.DASH < 3.05)):
+    col = ((y[:, j] + paint.HALF) / RES).astype(int)
+    for k in (0, 1):
+      img[np.flatnonzero(on), col[on] + k] = np.array(color) * np.random.default_rng(k).normal(1.0, 0.08, (on.sum(), 1))        # worn a little
+  return img, y
+
+
+def test_a_lines_paint_is_read_along_it():
+  img, y = lined_road()
+  look = paint.line_looks(img, y, np.arange(300, 2700, 50))
+  assert np.isnan(look[:, [0, 3]]).all()                             # lines the model does not see
+  contrast, share, rhythm, color = np.moveaxis(look[:, 1], -1, 0)
+  assert (contrast > 1.0).all() and (share > 0.95).all() and (np.abs(rhythm) < 0.3).all() and (color > 2.0).all()
+  contrast, share, rhythm, color = np.moveaxis(look[:, 2], -1, 0)
+  assert (contrast > 1.0).all() and (np.abs(share - 0.25) < 0.05).all() and (rhythm > 1.0).all() and (np.abs(color - 1.0) < 0.1).all()
+
+
+def test_where_the_model_has_no_line_nothing_is_read(monkeypatch):
+  img, y = lined_road()
+  t = np.arange(len(img)) * RES / 10.0                               # 10 m/s
+  monkeypatch.setattr(paint, 'inputs', lambda *_: paint.Inputs(t, t * 10, t * 10, t * 0, t * 0, {}, {}))
+  monkeypatch.setattr(paint, 'strips', lambda *_: iter([(0, 1500, 0, img[:1620]), (1500, 3000, 1380, img[1380:])]))
+  frames = np.flatnonzero((t < 9.0) | (t > 15.0))[::6]               # it had no frames for a while
+  _, _, looks = paint.read_drive([], [], workers=1, lines=paint.Lines(t[frames], y[frames]))
+  assert looks is not None
+  assert np.diff(looks.t) == pytest.approx(paint.LOOK_STEP / 10.0) and len(looks.t) == 60 and np.median(looks.road) == pytest.approx(60.0, abs=2.0)
+  read = np.isfinite(looks.look[:, 1, 0])
+  assert not read[(looks.t > 8.5) & (looks.t < 15.5)].any()
+  assert read[(looks.t > 2.0) & (looks.t < 7.5)].all() and read[(looks.t > 16.5) & (looks.t < 22.0)].all()
+  assert paint.read_drive([], [], workers=1)[2] is None
+
+
 def test_a_camera_pitched_down_sees_the_horizon_higher():
   ahead = rotation(np.array([0.0, 0.05, 0.0])) @ np.array([1.0, 0.0, 0.0])
   assert ahead[2] < 0.0 and rotation(np.zeros(3)) == pytest.approx(np.eye(3))

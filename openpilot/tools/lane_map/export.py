@@ -8,8 +8,9 @@ is exported as its odometry placed it. Writes <out>/index.json and <out>/tiles/<
 TILE_DEG degrees and its key is floor(lat / TILE_DEG)_floor(lon / TILE_DEG). The feature format is the device
 preview's (starpilot/lane_map/geometry.py), so Galaxy draws both the same way.
 
-Drives are merged (merge.py): one line per lane line and road edge per road and direction, from every drive's samples,
-each carrying 'n', the number of drives behind it. Each road and direction also gets a 'road' feature: its axis
+Drives are merged (merge.py): one line per lane line and road edge, from every drive's samples, each carrying 'n', the
+number of drives behind it, and lane lines what the drives' video shows of them: dashed or solid ('t'), yellow or white
+('col', linetypes.py). Each road and direction also gets a 'road' feature: its axis
 with heading, curvature, grade, lane count, lane widths, lines and edges per point (roadmap.py). The roads are also
 saved in metres as <out>/roads_<epsg>.npz, which mapmatch.py aligns new drives against (not published). Turns get a
 'turn' feature each: the path driven through them, every metre, with its curvature and curbs (turnpaths.py). Turn lanes read
@@ -63,7 +64,7 @@ def drive_features(path: str) -> list[dict]:
 def merged_features(drives: list[str], roads_dir: str | None = None) -> list[dict]:
   """Merged lines, edges and 'road' features of the drives. With roads_dir, each UTM zone's roads are also saved
   there as roads_<epsg>.npz, for mapmatch.py."""
-  from openpilot.tools.lane_map import merge, roadmap, turnlanes, turnpaths
+  from openpilot.tools.lane_map import linetypes, merge, roadmap, turnlanes, turnpaths
   loaded, dirs = [], []
   for path in drives:
     try:
@@ -80,14 +81,20 @@ def merged_features(drives: list[str], roads_dir: str | None = None) -> list[dic
       return lat, lon
 
     zone = [d for d in loaded if d.epsg == epsg]
+    paths = [p for p, d in zip(dirs, loaded, strict=True) if d.epsg == epsg]
     fused = merge.fuse(zone)
-    out += merge.merged_features(zone, to_latlon, fused)
+    merged, looks = merge.drawn_once(merge.merge(zone, fused)), None
+    try:
+      merged, looks = linetypes.cut(merged, [s for s in map(linetypes.place, paths, zone) if s is not None])
+    except (ValueError, IndexError, KeyError) as e:   # only shown: the map goes on without
+      print(f'  line types: not made ({type(e).__name__}: {e})')
+    out += merge.features(merged, to_latlon, looks)
     rs = [roadmap.build(f) for f in fused]
     out += roadmap.features(rs, to_latlon, epsg=epsg)
     out += turnpaths.features(turnpaths.build(zone), to_latlon, epsg=epsg)
     try:
-      out += turnlanes.features([p for p, d in zip(dirs, loaded, strict=True) if d.epsg == epsg], zone, to_latlon)
-    except (ValueError, IndexError, KeyError) as e:   # they are only shown: the map goes on without
+      out += turnlanes.features(paths, zone, to_latlon)
+    except (ValueError, IndexError, KeyError) as e:   # only shown, too
       print(f'  turn lanes: not made ({type(e).__name__}: {e})')
     if roads_dir is not None:
       tmp_path = os.path.join(roads_dir, f'.tmp-roads_{epsg}.npz')

@@ -36,7 +36,8 @@ Open the host in a browser (`http://192.168.2.250:8790/`, or its Tailscale addre
 drive's lane lines and road edges, merged, over OpenStreetMap. It is the "Shared aligned" layer of Galaxy's Lane Map
 page, drawn by the same code: `deploy.sh` copies Galaxy's `lane-map.js` and `navigation-map.js` into the image, so
 deploy again after changing them. The page checks for a new map every minute. Lines start at zoom 12; further out it
-shades the areas the map covers.
+shades the areas the map covers. From zoom 15 lane lines show as painted, yellow or white and dashed or solid, where a
+drive's video was read. Those no video shows are purple, like the road edges.
 
 It needs no login, like `/v1/map` itself, and shows roads only: uploaded drives, with their GPS tracks and times, stay
 behind the admin token. The browser loads the street map from openstreetmap.org, which therefore sees the area being
@@ -89,7 +90,8 @@ PYTHONPATH=.:opendbc_repo ~/lane_map_data/venv/bin/python openpilot/tools/lane_m
 ```
 
 Its state is in `~/lane_map_data/cloud` (`--work`). The venv needs numpy, scipy, pyproj, requests, pycapnp and zstandard.
-Turn arrows are read from the drives' video on konik (`video.py`), which needs ffmpeg and internet access; `--no-video` leaves it out.
+Turn arrows and line types are read from the drives' video on konik (`video.py`), which needs ffmpeg and internet access; `--no-video`
+leaves them out.
 
 ## Device identity
 

@@ -198,7 +198,7 @@ class LongitudinalPlanner(HondaCoastRules):
     self.set_speed_assist_active = False  # SetSpeedAssist owns the e2e candidate this frame; Accel Boost is off
     self.curve_speed = CurveSpeed(dt)
     self.gentle_curve_slowdown = True
-    self.map_turn_speed = TurnSpeed()  # plannerd switches it on (LaneMapTurnSpeed)
+    self.map_turn_speed = TurnSpeed()  # plannerd switches it on (LaneMapTurnSpeed, LaneMapRoute)
     self.personality_accel_boost = PersonalityAccelBoost(dt)
     self.personality_boost_scale = 1.0
     self.encouragement = Encouragement()
@@ -460,7 +460,8 @@ class LongitudinalPlanner(HondaCoastRules):
                          if profile_eligible else None)
     # a mapped turn is slowed for like a navigation one, with its braking limit
     if profile_eligible:
-      map_turn = self.map_turn_speed.ceiling(sm, sample_now_ns, v_cruise)
+      map_turn = self.map_turn_speed.ceiling(sm, sample_now_ns, v_cruise, min_steer_speed=max(float(self.CP.minSteerSpeed), 0.),
+                                             slowdown_percent=self.navigation_slowdown_percent)
     else:
       self.map_turn_speed.reset()
       map_turn = None

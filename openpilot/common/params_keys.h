@@ -111,6 +111,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"LaneMapTurnAssist", {PERSISTENT, BOOL, "0"}},  // modeld: steer mapped turns by the paths driven through them before
     {"LaneMapTurnStrength", {PERSISTENT, FLOAT, "0.7"}},  // share of that path in LaneMapTurnAssist, 0.1-1
     {"LaneMapTurnSpeed", {PERSISTENT, BOOL, "0"}},  // plannerd: slow for mapped turns the blinker is on for
+    {"LaneMapRoute", {PERSISTENT, BOOL, "0"}},  // lane_map_live, plannerd: the navigation route picks the mapped turn and slows for its shape
     {"LaneMapLineGuard", {PERSISTENT, BOOL, "0"}},  // modeld: keep left turns right of the line the camera sees on their left
     {"AggressiveCoolingActive", {CLEAR_ON_MANAGER_START, BOOL}},
     {"AggressiveCoolingEnabled", {PERSISTENT, BOOL, "0"}},

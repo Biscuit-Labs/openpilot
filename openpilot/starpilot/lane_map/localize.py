@@ -626,7 +626,9 @@ class Localizer:
     cdf = np.cumsum(self.hist) / n
     return n, float(np.sum(mids * self.hist) / n), float(mids[min(np.searchsorted(cdf, 0.9), len(mids) - 1)])
 
-  def update(self, t: float, v: float, yaw_rate: float, fix: Fix | None, model: ModelLines, index: MapIndex | None) -> Result:
+  def update(self, t: float, v: float, yaw_rate: float, fix: Fix | None, model: ModelLines, index: MapIndex | None,
+             route: frozenset[int] = frozenset()) -> Result:
+    """route: the mapped turns (in index.turns.paths) that the navigation route takes (route.MapRoute)."""
     dt = 0.0 if self.t is None else max(t - self.t, 0.0)
     self.t = t
     if dt > MAX_DT:
@@ -671,11 +673,11 @@ class Localizer:
     res = self._on_road(t, dt, v, psi, dp, model, index)
     res.place_sigma = self.place.sigma
     if v >= TURN_MIN_SPEED:
-      near_turns = index.turns.near(self.place, READ_SIGMA)
+      near_turns = index.turns.near(self.place, READ_SIGMA, route)
       for turn in near_turns:
         if turn.human > 0 and turn.start < 1.0 < turn.end:
           if self.place.turn(float(turn.curvature[0]), turn.heading_error):
-            near_turns = index.turns.near(self.place, READ_SIGMA)
+            near_turns = index.turns.near(self.place, READ_SIGMA, route)
             res.place_sigma = self.place.sigma
             break
       res.turns = [u for u in near_turns if u.sigma <= SIGMA_MAX]

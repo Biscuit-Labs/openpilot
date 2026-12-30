@@ -190,6 +190,9 @@ DESCRIPTIONS = {
                           'scaled by how well the turn is known. Default 70%.'),
   'LaneMapTurnSpeed': ('With the blinker on toward a turn you have driven before, slows to a speed the turn can be steered at. ' +
                        'It never speeds up, and the gas or brake pedal ends it for that turn. Requires StarPilot longitudinal control.'),
+  'LaneMapRoute': ('While navigation is guiding, uses its route with the lane map. Where mapped turns overlap, Map Turn Assist follows the one on your route, ' +
+                   'and the car slows for the route\'s next mapped turn by how tight that turn really is, with or without the blinker. ' +
+                   'It never starts a turn and never speeds up. Slowing requires StarPilot longitudinal control.'),
   'LaneMapLineGuard': ('After a left or right turn, steers slightly right when the car is about to end over the lane line on its left. ' +
                        'Uses only what the camera sees, so it does nothing where there is no clear line, and a hand on the wheel ends it. Needs no map.'),
   'UseVOACC': ('Use vision-only adaptive cruise control instead of radar-assisted lead detection. ' +

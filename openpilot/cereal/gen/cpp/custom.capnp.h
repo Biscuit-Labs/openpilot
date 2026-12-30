@@ -1982,7 +1982,7 @@ struct StarPilotLaneMapState {
   struct Line;
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(8f049cc441f55f75, 9, 5)
+    CAPNP_DECLARE_STRUCT_HEADER(8f049cc441f55f75, 10, 5)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -16127,6 +16127,12 @@ public:
 
   inline float getPlaceSigma() const;
 
+  inline float getRouteTurnDistance() const;
+
+  inline float getRouteTurnSpeed() const;
+
+  inline float getRouteTurnAngle() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -16241,6 +16247,15 @@ public:
 
   inline float getPlaceSigma();
   inline void setPlaceSigma(float value);
+
+  inline float getRouteTurnDistance();
+  inline void setRouteTurnDistance(float value);
+
+  inline float getRouteTurnSpeed();
+  inline void setRouteTurnSpeed(float value);
+
+  inline float getRouteTurnAngle();
+  inline void setRouteTurnAngle(float value);
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -40315,6 +40330,48 @@ inline float StarPilotLaneMapState::Builder::getPlaceSigma() {
 inline void StarPilotLaneMapState::Builder::setPlaceSigma(float value) {
   _builder.setDataField<float>(
       ::capnp::bounded<16>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLaneMapState::Reader::getRouteTurnDistance() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLaneMapState::Builder::getRouteTurnDistance() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLaneMapState::Builder::setRouteTurnDistance(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<17>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLaneMapState::Reader::getRouteTurnSpeed() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLaneMapState::Builder::getRouteTurnSpeed() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLaneMapState::Builder::setRouteTurnSpeed(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<18>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLaneMapState::Reader::getRouteTurnAngle() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLaneMapState::Builder::getRouteTurnAngle() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLaneMapState::Builder::setRouteTurnAngle(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<19>() * ::capnp::ELEMENTS, value);
 }
 
 inline float StarPilotLaneMapState::Turn::Reader::getTurned() const {

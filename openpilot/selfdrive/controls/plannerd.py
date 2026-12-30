@@ -244,7 +244,8 @@ def starpilot_main():
                                              coast_to_set_speed=bool(params.get_bool("HondaCoastToSetSpeed")),
                                              lead_coast=bool(params.get_bool("HondaLeadCoast")))
   from openpilot.starpilot.lane_map.settings import read as read_lane_map_settings
-  longitudinal_planner.map_turn_speed.enabled = read_lane_map_settings(params).turn_speed
+  lane_map_options = read_lane_map_settings(params)
+  longitudinal_planner.map_turn_speed.enabled, longitudinal_planner.map_turn_speed.route = lane_map_options.turn_speed, lane_map_options.route
   map_turn_request_ns = -1_000_000_000
   downhill_request_ns = -1_000_000_000
   if downhill_available and 'REPLAY' in os.environ:
@@ -332,7 +333,8 @@ def starpilot_main():
           longitudinal_planner.downhill_surplus_mps = read_surplus(params)
         if not 0 <= settings_now_ns - map_turn_request_ns < 1_000_000_000:
           map_turn_request_ns = settings_now_ns
-          longitudinal_planner.map_turn_speed.enabled = read_lane_map_settings(params).turn_speed
+          lane_map_options = read_lane_map_settings(params)
+          longitudinal_planner.map_turn_speed.enabled, longitudinal_planner.map_turn_speed.route = lane_map_options.turn_speed, lane_map_options.route
       sm.update()
       if sm.updated['modelV2']:
         # Only explicit replay uses the recorded model timeline. In a live host,

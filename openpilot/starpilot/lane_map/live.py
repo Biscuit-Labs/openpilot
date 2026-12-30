@@ -19,6 +19,7 @@ from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.starpilot.lane_map import settings, store, turns
+from openpilot.starpilot.lane_map.route import MapRoute, RouteTurn, guiding
 from openpilot.starpilot.lane_map.localize import VERSION, Fix, Localizer, MapIndex, ModelLines, Result, X_IDXS, load_index, tile_keys
 
 SERVICE = 'starpilotLaneMapState'
@@ -135,7 +136,8 @@ def _line(builder, y: np.ndarray):
   builder.y = [float(v) for v in y]
 
 
-def build_message(res: Result, loc: Localizer, model_mono: int, gps_mono: int, version: str, valid_inputs: bool):
+def build_message(res: Result, loc: Localizer, model_mono: int, gps_mono: int, version: str, valid_inputs: bool,
+                  route_turn: RouteTurn | None = None):
   msg = messaging.new_message(SERVICE, valid=valid_inputs)
   s = msg.starpilotLaneMapState
   s.version = VERSION
@@ -162,6 +164,8 @@ def build_message(res: Result, loc: Localizer, model_mono: int, gps_mono: int, v
   s.placeSigma = float(res.place_sigma)
   for builder, turn in zip(s.init('turns', len(res.turns)), res.turns, strict=True):
     turns.fill(builder, turn)
+  if route_turn is not None:
+    s.routeTurnDistance, s.routeTurnSpeed, s.routeTurnAngle = route_turn.distance, route_turn.speed, route_turn.turned
   return msg
 
 
@@ -174,13 +178,13 @@ def save_shadow(loc: Localizer, name: str, status_counts: dict, version: str):
 
 def main():
   params = Params()
-  sm = messaging.SubMaster(['modelV2', 'carState', 'gpsLocationExternal', 'gpsLocation', 'deviceMotion'], poll='modelV2',
-                           ignore_alive=['gpsLocation', 'gpsLocationExternal', 'deviceMotion'],
-                           ignore_avg_freq=['gpsLocation', 'gpsLocationExternal', 'deviceMotion'],
-                           ignore_valid=['gpsLocation', 'gpsLocationExternal', 'deviceMotion'])
+  optional = ['gpsLocation', 'gpsLocationExternal', 'deviceMotion', 'starpilotNavigation']
+  sm = messaging.SubMaster(['modelV2', 'carState', 'gpsLocationExternal', 'gpsLocation', 'deviceMotion', 'starpilotNavigation'], poll='modelV2',
+                           ignore_alive=optional, ignore_avg_freq=optional, ignore_valid=optional)
   pm = messaging.PubMaster([SERVICE])
   loader = TileLoader()
   loc = Localizer()
+  route = MapRoute()
   opts = settings.read(params)
   opts_at = time.monotonic()
   shadow_name = time.strftime('%Y-%m-%d--%H-%M-%S') if time.time() >= 1.7e9 else f'unsynced-{int(time.monotonic_ns())}'
@@ -209,14 +213,17 @@ def main():
     t = sm.logMonoTime['modelV2'] * 1e-9
     index = loader.get(fix.lat, fix.lon, now) if fix is not None else None
     v_ego = float(sm['carState'].vEgo)
+    route.update(guiding(sm, time.monotonic_ns()) if opts.route else None, index)
+    route_turn = None
     if lines is None or not math.isfinite(v_ego):
       res = Result('searching')
     else:
-      res = loc.update(t, max(v_ego, 0.0), yaw_rate(sm), fix, lines, index)
+      res = loc.update(t, max(v_ego, 0.0), yaw_rate(sm), fix, lines, index, route.paths)
+      route_turn = route.ahead(loc.place, res.turns) if route.turns else None
     counts[res.status] = counts.get(res.status, 0) + 1
     gps_mono = 0 if fix is None else int(fix.t * 1e9)
     pm.send(SERVICE, build_message(res, loc, sm.logMonoTime['modelV2'], gps_mono, loader.version,
-                                   valid_inputs=sm.all_checks(['modelV2', 'carState'])))
+                                   valid_inputs=sm.all_checks(['modelV2', 'carState']), route_turn=route_turn))
     if opts.shadow and now - shadow_at > SHADOW_SAVE_S and (shadow_thread is None or not shadow_thread.is_alive()):
       shadow_at = now
       shadow_thread = threading.Thread(

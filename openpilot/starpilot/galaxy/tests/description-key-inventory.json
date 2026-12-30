@@ -91,6 +91,7 @@
   "LaneMapFillGaps",
   "LaneMapLineGuard",
   "LaneMapOverlay",
+  "LaneMapRoute",
   "LaneMapShadow",
   "LaneMapTurnAssist",
   "LaneMapTurnSpeed",

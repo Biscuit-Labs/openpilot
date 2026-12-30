@@ -41,7 +41,7 @@ class TestLaneMapSettings(unittest.TestCase):
   def test_rows_default_off(self):
     self.assertEqual([row['label'] for row in self.page()['rows']],
                      ['Shadow Mode', 'Show Map Lanes', 'Fill Gaps', 'Blend Into Path', 'Blend Strength', 'Map Turn Assist', 'Map Turn Strength',
-                      'Slow for Mapped Turns', 'Turn Line Guard'])
+                      'Slow for Mapped Turns', 'Use Navigation Route', 'Turn Line Guard'])
     for label in ('Shadow Mode', 'Show Map Lanes', 'Fill Gaps', 'Blend Into Path', 'Map Turn Assist', 'Slow for Mapped Turns', 'Turn Line Guard'):
       self.assertEqual(self.row(label)['value'], 'Off')
       self.assertTrue(self.row(label)['available'])
@@ -96,6 +96,12 @@ class TestLaneMapSettings(unittest.TestCase):
     opts = read_settings(self.params)
     self.assertTrue(opts.turn_speed and opts.live)
     self.assertFalse(opts.turn_assist)
+
+  def test_the_route_needs_the_live_map(self):
+    self.assertTrue(self.set('Use Navigation Route', 'On'))
+    opts = read_settings(self.params)
+    self.assertTrue(opts.route and opts.live)
+    self.assertFalse(opts.turn_assist or opts.turn_speed or opts.control)
 
   def test_turn_assist_needs_no_blendful_and_its_strength_needs_it(self):
     self.assertNotIn('no effect until then', self.row('Map Turn Assist')['reason'])

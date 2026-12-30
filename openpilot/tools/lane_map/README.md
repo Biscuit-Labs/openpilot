@@ -345,6 +345,8 @@ The **Lane Map** page (Driving Controls on the device, its own section in Galaxy
   toward the path driven through them before (below). Does not need Blendful. The torque page's Turn Assist is another one.
 - **Slow for Mapped Turns** (`LaneMapTurnSpeed`): brakes for a mapped turn the blinker is on for (below). Needs openpilot
   longitudinal.
+- **Use Navigation Route** (`LaneMapRoute`): with a route set, prefers the mapped turn the route takes and slows for the route's next
+  mapped turn ("The navigation route"). Slowing needs openpilot longitudinal; it works without Slow for Mapped Turns.
 - **Turn Line Guard** (`LaneMapLineGuard`): after a turn, keeps right of the line the camera sees (below). Uses no map,
   so it alone does not start `lane_map_live`.
 
@@ -598,3 +600,36 @@ counts only in a row with another. Five drives (74, 82, 88, 89, 8a):
 They are published as 'turnlane' features and drawn on the web map (blue left, red right, purple center, dashed where the lane goes
 straight on too, faint where one drive's word). Line types are drawn there from zoom 15, and on Galaxy's Lane Map page while its own
 drives ("This device") are turned off. **Shown only**: the device ignores both and nothing steers by them.
+
+## The navigation route (`starpilot/lane_map/route.py`, 2026-12-30)
+
+`LaneMapRoute`, off by default. `lane_map_live` lays navigationd's route over the mapped turns. One is on the route if it begins and
+ends beside it (12 m), facing its way. Two things follow, and neither starts a turn:
+
+- **Which path.** Where paths overlap, `TurnIndex.near` counts 2 m in favor of one on the route, and keeps to that through the turn.
+- **How fast.** The next mapped turn on the route is published up to 200 m ahead (`routeTurn*`), and the planner slows for its shape
+  (2.5 m/s²) with navigation's braking and its slowdown setting, blinker or not. It only lowers the speed. Navigation must have a
+  maneuver to that side there, so bends are not slowed for; the other blinker or a pedal ends it.
+
+Replayed on six drives (4e, 81, 82, 87, 88, 8a), each against a map of the other 25 (aligned together with them). No route was recorded,
+so the route is where the car went, 3 m off and simplified as navigationd does:
+
+- 68 of 92 turns were in the map; 56 of those were seen ahead, from 186 m (median). None of 52 announced turns was not then taken, which
+  a route made from the drive itself makes easy. With the line 8 m off to one side or 5 m to the other: the same.
+- The mapped speed is 0.3 m/s over what was driven at the tightest point (median; p10 -1.2, p90 2.4), and under navigation's 14 mph in 24
+  of 58 turns, there 5.8 m/s.
+- **The choice of path changed in no frame.** Two of 69 turns had a second path with another way out, and the right one was already
+  taken. 5 pairs of the map's 245 turns are like that. It is a safeguard; the speed is what is gained.
+
+Not driven yet, and not tried with a route that is itself wrong.
+
+### Turn lanes: where to go next (measured on 82, 89 and 8a, nothing changed yet)
+
+- **Where a pocket opens shows in the strip.** A solid white line divides it from the lane beside it and begins where it is full width.
+  Followed back from the first arrow it gave the opening on 10 of 11 such lanes, judged by eye, 8 m early on the other; 1-46 m before
+  the arrow. Center lanes have yellow lines there and must be left out: on them it means nothing.
+- **Missed arrows are not a matter of the threshold.** Of 12 arrows one drive was sure of (0.85), a second one saw 58 % at 0.75 and no
+  more at 0.60, where the marks taken for arrows are 9-50 times as many. Within 4.5 m of the car it saw 5 of 6, from 4.5-7 m 2 of 6. So an
+  arrow not seen from far across the road should not count against it (`turnlanes.REACH`, 7 m).
+- **ONLY and straight arrows** are readable in the strip and not looked for. They tell a turn-only lane from a shared one.
+- MUTCD (3B.20) asks for two arrows in a turn lane, one where it is full width and one near the stop line: one alone is a sign of a miss.

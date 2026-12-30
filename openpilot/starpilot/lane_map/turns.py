@@ -24,6 +24,7 @@ NEAR = 2.2                     # m sideways
 HEADING = math.radians(30)
 SIGMA_MAX = 1.2                # m, the place must be known this well (localize: across the path)
 READ_SIGMA = 1.8               # m, and this well for the turn to say where along it the car is (place.Place.turn)
+ROUTE = 2.0                    # m of score a path that leaves along the navigation route (route.py) is worth over one that does not
 AFTER = 5.0                    # m past its end a turn is still published, for steering to let go of it over
 
 
@@ -60,6 +61,7 @@ class TurnState:
   curvature: np.ndarray = field(default_factory=lambda: np.zeros(len(AHEAD)))
   left: np.ndarray = field(default_factory=lambda: np.full(len(AHEAD), np.nan))     # the curbs from the path
   right: np.ndarray = field(default_factory=lambda: np.full(len(AHEAD), np.nan))
+  path: int = -1                # in TurnIndex.paths; not published
 
 
 _SAME = ('turned', 'offset', 'start', 'end', 'sigma', 'spread')
@@ -120,14 +122,19 @@ class TurnIndex:
   def __init__(self, paths: list[TurnPath]):
     self.paths = paths
     self.held: dict[bool, int] = {}   # by left, the path chosen last
+    self.route: frozenset[int] = frozenset()      # paths on the navigation route, as of before the turn the car is in
+    self.in_turn = False
     if paths:
       reach = NEAR + STEP
       self.low = np.array([t.xy.min(axis=0) for t in paths]) - reach
       self.high = np.array([t.xy.max(axis=0) for t in paths]) + reach
 
-  def near(self, place: Place, sigma_max: float = SIGMA_MAX) -> list[TurnState]:
-    """The best left and the best right turn whose path the car is on."""
+  def near(self, place: Place, sigma_max: float = SIGMA_MAX, route: frozenset[int] = frozenset()) -> list[TurnState]:
+    """The best left and the best right turn whose path the car is on. route: the paths that the navigation route takes."""
+    if not self.in_turn:      # a new route, or none, does not change the path in the middle of a turn
+      self.route = route
     if not self.paths or not place.ready or place.sigma > sigma_max:
+      self.in_turn = False
       return []
     device, psi = place.p, place.psi
     fwd = np.array([math.cos(psi), math.sin(psi)])
@@ -152,16 +159,19 @@ class TurnIndex:
       # across the path here and not at its apex too: that costs more in lost help than it saves (README, "Which path is followed")
       st = TurnState(t.turned, offset, err, t.core[0] * STEP - s, t.core[1] * STEP - s, place.sigma_along(right), t.spread,
                      t.passes, t.human, np.interp(at, n, t.curv, right=0.0),
-                     np.interp(at, n, t.edges[:, 0], right=np.nan), np.interp(at, n, t.edges[:, 1], right=np.nan))
+                     np.interp(at, n, t.edges[:, 0], right=np.nan), np.interp(at, n, t.edges[:, 1], right=np.nan), int(i))
       score = abs(offset) + 4.0 * abs(err) + 0.3 * t.spread - 0.1 * min(t.human, 3)
       left = t.turned > 0
       if t.human == 0:
         score += UNSTEERED
       if self.held.get(left) == int(i):
         score -= HOLD
+      if int(i) in self.route:
+        score -= ROUTE
       if left not in best or score < best[left][0]:
         best[left] = (score, st, int(i))
     self.held = {left: i for left, (_, _, i) in best.items()}
+    self.in_turn = any(st.start < 0.0 < st.end and st.path in self.route for _, st, _ in best.values())
     return [st for _, st, _ in best.values()]
 
   @staticmethod

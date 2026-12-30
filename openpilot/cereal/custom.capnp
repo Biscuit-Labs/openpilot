@@ -1695,6 +1695,10 @@ struct StarPilotLaneMapState @0x8f049cc441f55f75 {
  turns @20 :List(Turn);              # mapped turns the car is on or coming up to: the best left and the best right one
  placeSigma @21 :Float32;            # m, how well the car's place on the map is known, in the direction it is known worst
 
+ routeTurnDistance @22 :Float32;      # m along the navigation route to the next mapped turn on it (starpilot/lane_map/route.py); negative in it
+ routeTurnSpeed @23 :Float32;         # m/s its shape can be taken at; 0 without one
+ routeTurnAngle @24 :Float32;         # rad, left-positive
+
  struct Turn {
   # The car on the path cars drove through a turn (starpilot/lane_map/turns.py). Independent of valid and status above.
   turned @0 :Float32;                # rad, left-positive

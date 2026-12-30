@@ -7,6 +7,8 @@
   LaneMapTurnAssist     mapped turns are steered by the paths driven through them before, by LaneMapTurnStrength
                         (turn_assist.py)
   LaneMapTurnSpeed      the planner slows for mapped turns the blinker is on for (turn_speed.py)
+  LaneMapRoute          with a navigation route: of overlapping mapped turns the one on the route is followed, and the planner slows
+                        for the route's mapped turns by their shape (route.py)
   LaneMapLineGuard      turns are kept right of the line on their left, by the camera alone (line_guard.py)
 
 Any of them but the last runs lane_map_live while driving (it publishes starpilotLaneMapState). The two Blendful modes act only
@@ -27,7 +29,8 @@ TURN_ASSIST = 'LaneMapTurnAssist'
 TURN_STRENGTH = 'LaneMapTurnStrength'
 TURN_SPEED = 'LaneMapTurnSpeed'
 LINE_GUARD = 'LaneMapLineGuard'
-BOOL_KEYS = (SHADOW, OVERLAY, FILL_GAPS, BLEND, TURN_ASSIST, TURN_SPEED, LINE_GUARD)
+ROUTE = 'LaneMapRoute'
+BOOL_KEYS = (SHADOW, OVERLAY, FILL_GAPS, BLEND, TURN_ASSIST, TURN_SPEED, ROUTE, LINE_GUARD)
 KEYS = (*BOOL_KEYS, BLEND_STRENGTH, TURN_STRENGTH)
 
 BLEND_STRENGTH_DEFAULT = 0.3
@@ -47,6 +50,7 @@ class LaneMapSettings:
   turn_strength: float = TURN_STRENGTH_DEFAULT
   turn_speed: bool = False
   line_guard: bool = False
+  route: bool = False
 
   @property
   def control(self) -> bool:
@@ -56,7 +60,7 @@ class LaneMapSettings:
   @property
   def live(self) -> bool:
     """Whether lane_map_live has to run."""
-    return self.shadow or self.overlay or self.control or self.turn_assist or self.turn_speed
+    return self.shadow or self.overlay or self.control or self.turn_assist or self.turn_speed or self.route
 
 
 def clamp_strength(value, default: float = BLEND_STRENGTH_DEFAULT, limits: tuple[float, float] = BLEND_STRENGTH_RANGE) -> float:
@@ -91,4 +95,4 @@ def read(params) -> LaneMapSettings:
                          blend=_bool(params, BLEND), blend_strength=_strength(params, BLEND_STRENGTH, BLEND_STRENGTH_DEFAULT, BLEND_STRENGTH_RANGE),
                          turn_assist=_bool(params, TURN_ASSIST),
                          turn_strength=_strength(params, TURN_STRENGTH, TURN_STRENGTH_DEFAULT, TURN_STRENGTH_RANGE),
-                         turn_speed=_bool(params, TURN_SPEED), line_guard=_bool(params, LINE_GUARD))
+                         turn_speed=_bool(params, TURN_SPEED), line_guard=_bool(params, LINE_GUARD), route=_bool(params, ROUTE))

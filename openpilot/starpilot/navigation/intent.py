@@ -60,6 +60,16 @@ def turn_desire(sm, now_ns: int, current_desire, *, supported: bool):
   return current_desire
 
 
+def approach_speed(target: float, distance: float, slowdown_percent: int = DEFAULT_SLOWDOWN_PERCENT, decel: float = .75) -> float:
+  """m/s to do now, to be at target in distance meters."""
+  if valid_slowdown_percent(slowdown_percent) and slowdown_percent != DEFAULT_SLOWDOWN_PERCENT:
+    # Distance scale is .25 at 0%, 1 at 50%, and 2 at 100%. Keep the
+    # existing braking envelope and preserve the turn-speed settling buffer.
+    scale = 1.0 + (slowdown_percent - DEFAULT_SLOWDOWN_PERCENT) * (.015 if slowdown_percent < DEFAULT_SLOWDOWN_PERCENT else .02)
+    decel = min(decel / scale, NAVIGATION_BRAKE_MAGNITUDE)
+  return math.sqrt(target * target + 2 * decel * max(0., distance))
+
+
 def turn_speed(maneuver, min_steer_speed: float, slowdown_percent: int = DEFAULT_SLOWDOWN_PERCENT, *, traveled: float = 0.) -> float | None:
   kind, modifier = maneuver.maneuverType, maneuver.maneuverModifier
   target = TARGET_MPH.get(modifier) if kind == 'turn' else None
@@ -72,12 +82,7 @@ def turn_speed(maneuver, min_steer_speed: float, slowdown_percent: int = DEFAULT
   target = max(target * CV.MPH_TO_MS, min_steer_speed)
   ordinary = kind == 'turn' and modifier in ('left', 'right')
   approach_decel, settling_distance = (.75, 20.) if ordinary else (.45, 8.)
-  if valid_slowdown_percent(slowdown_percent) and slowdown_percent != DEFAULT_SLOWDOWN_PERCENT:
-    # Distance scale is .25 at 0%, 1 at 50%, and 2 at 100%. Keep the
-    # existing braking envelope and preserve the turn-speed settling buffer.
-    scale = 1.0 + (slowdown_percent - DEFAULT_SLOWDOWN_PERCENT) * (.015 if slowdown_percent < DEFAULT_SLOWDOWN_PERCENT else .02)
-    approach_decel = min(approach_decel / scale, NAVIGATION_BRAKE_MAGNITUDE)
-  return math.sqrt(target * target + 2 * approach_decel * max(0., maneuver.distanceMeters - traveled - settling_distance))
+  return approach_speed(target, maneuver.distanceMeters - traveled - settling_distance, slowdown_percent, approach_decel)
 
 
 def cruise_ceiling(sm, CP, now_ns: int, cruise_mps: float, *, slowdown_percent: int = DEFAULT_SLOWDOWN_PERCENT) -> float | None:

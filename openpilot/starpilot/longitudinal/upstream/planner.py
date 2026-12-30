@@ -317,7 +317,8 @@ class LongitudinalPlanner(HondaCoastRules):
         lead_one=sm['radarState'].leadOne, lead_two=sm['radarState'].leadTwo, target=float(output_a_target_mpc),
         v_ego=v_ego, stopping=bool(output_should_stop_mpc or stop_forcing), standstill=bool(sm['carState'].standstill),
         reset_state=bool(reset_state), fcw=bool(self.fcw), floor=False,
-        driver_override=bool(sm['carState'].gasPressed or sm['carState'].brakePressed))
+        driver_override=bool(sm['carState'].gasPressed or sm['carState'].brakePressed), prev=float(a_prev),
+        model_lead=next(iter(sm['modelV2'].leadsV3), None))
     candidates = [(lead_a, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop)]
     # FOLLOW GATE (follow_gate.py, setting StockFollowMpcWins, default off): while steadily following a confirmed lead the e2e

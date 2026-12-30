@@ -51,9 +51,9 @@ def test_waits_for_another_sound_but_not_for_long():
   assert chimes([(100., 29.06)], quiet=lambda t: t > 104.) == []
 
 
-def test_on_unless_switched_off(tmp_path):
+def test_off_unless_switched_on(tmp_path):
   params = SimpleNamespace(get_param_path=lambda key: str(tmp_path / key))
-  assert enabled(params)
+  assert not enabled(params)
   (tmp_path / KEY).write_bytes(b'1')
   assert enabled(params)
   (tmp_path / KEY).write_bytes(b'0')
@@ -71,8 +71,8 @@ def test_the_switch_in_sounds_and_alerts(tmp_path):
 
   def row():
     return next(r for r in owner.snapshot().rows if r.key == KEY)
-  assert (row().value, row().default_value, row().available) == ('On', 'On', True)
-  for value in ('Off', 'On'):
+  assert (row().value, row().default_value, row().available) == ('Off', 'Off', True)
+  for value in ('On', 'Off'):
     assert owner.apply(FeatureSettingsRequest(KEY, row().source, value))
     assert row().value == value
     assert enabled(params) == (value == 'On')

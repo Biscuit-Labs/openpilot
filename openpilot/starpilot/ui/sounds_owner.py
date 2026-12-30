@@ -78,10 +78,9 @@ class SoundsOwner:
       raw, readable = read_saved(self.params, key, 8)
       valid = readable and raw in (None, b"0", b"1")
       row_available = parked and valid and (without_lateral_on if key == BLINDSPOT_KEYS[2] else True)
-      default = "On" if key == SIGN_KEY else "Off"
-      rows.append(FeatureRow(key, label, (default if raw is None else "On" if raw == b"1" else "Off") if valid else "Invalid saved value",
+      rows.append(FeatureRow(key, label, ("On" if raw == b"1" else "Off") if valid else "Invalid saved value",
                              raw, ("Off", "On") if valid else (), available=row_available,
-                             reason=reason, default_value=default))
+                             reason=reason, default_value="Off"))
     defaults = dict.fromkeys(SPECS, 'Auto')
     defaults['SoundPack'] = PACK_LABELS.get(DEFAULT_PACK, DEFAULT_PACK)
     rows = tuple(replace(row, default_value=defaults[row.key]) if row.key in defaults else row for row in rows)

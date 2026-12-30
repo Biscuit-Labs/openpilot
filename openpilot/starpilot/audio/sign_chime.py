@@ -12,9 +12,9 @@ WAIT_NS = 2_000_000_000  # for another sound to finish
 
 
 def enabled(params) -> bool:
-  """On unless switched off."""
+  """Off unless switched on."""
   raw, readable = read_saved(params, KEY, 8)
-  return not (readable and raw == b'0')
+  return readable and raw == b'1'
 
 
 class SignChime:

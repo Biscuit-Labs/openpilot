@@ -149,6 +149,7 @@ function drawTurns(ctx, pixel) {
 }
 
 // Turn lanes read from the drives' video: a band in each, with an arrow per painted arrow. A lane that also goes straight on is dashed.
+// Where its opening is known the band begins there, with a bar across the lane; elsewhere at the first arrow.
 function drawTurnLanes(ctx, pixel) {
   if (!layerState.turnLanes || !index || map.zoom < LINES_ZOOM) return
   const view = layers.view(map)
@@ -160,17 +161,26 @@ function drawTurnLanes(ctx, pixel) {
     if (i * deg > view[2] || (i + 1) * deg < view[0] || j * deg > view[3] || (j + 1) * deg < view[1]) continue
     for (const f of layers.aligned.get(key) || []) {
       if (f.k !== "turnlane" || !Array.isArray(f.p) || f.p.length < 2) continue
-      const pts = f.p.map(([latitude, longitude]) => pixel({ latitude, longitude }))
+      const at = ([latitude, longitude]) => pixel({ latitude, longitude })
+      const pts = f.p.map(at)
+      const band = [...(Array.isArray(f.e) ? f.e.map(at) : []), ...pts]
       ctx.strokeStyle = TURN_LANE[f.d] || TURN_LANE.center
       ctx.globalAlpha = f.n > 1 ? 0.95 : 0.55      // one drive's word is fainter
       ctx.lineWidth = map.zoom >= 17 ? 5 : 4
       ctx.setLineDash(f.t ? [8, 8] : [])
       ctx.beginPath()
-      pts.forEach((p, k) => (k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])))
+      band.forEach((p, k) => (k ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])))
       ctx.stroke()
       if (map.zoom < 17) continue
       ctx.setLineDash([])
       ctx.lineWidth = 2.5
+      if (f.o !== undefined) {
+        const [[x, y], next] = band, a = Math.atan2(next[1] - y, next[0] - x) + Math.PI / 2
+        ctx.beginPath()
+        ctx.moveTo(x - 9 * Math.cos(a), y - 9 * Math.sin(a))
+        ctx.lineTo(x + 9 * Math.cos(a), y + 9 * Math.sin(a))
+        ctx.stroke()
+      }
       for (let k = 0; k < pts.length - 1; k++) {
         const [x, y] = pts[k], a = Math.atan2(pts[k + 1][1] - y, pts[k + 1][0] - x)
         // side: screen y is down, so left of the way is a - 90 degrees

@@ -37,7 +37,7 @@ def drive(tmp_path, monkeypatch):
   monkeypatch.setattr(video, '_download', lambda s, url, dest: open(dest, 'w').close())
   inp = paint.Inputs(t, t * 10, t * 10, t * 0, t * 0, {}, {})
 
-  def read_drive(logs, videos, motion, workers, lines):
+  def read_drive(logs, videos, motion, workers, lines, pitch):
     looks = None if lines is None else paint.Looks(lines.t[::4], np.repeat(lines.y[::4, :, None], len(paint.LOOK), 2), np.zeros(len(lines.t[::4])))
     return [paint.Arrow(500.0, -3.0, 'left', 0.9)], inp, looks
   monkeypatch.setattr(paint, 'read_drive', read_drive)

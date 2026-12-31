@@ -114,3 +114,109 @@ def test_where_the_model_has_no_line_nothing_is_read(monkeypatch):
 def test_a_camera_pitched_down_sees_the_horizon_higher():
   ahead = rotation(np.array([0.0, 0.05, 0.0])) @ np.array([1.0, 0.0, 0.0])
   assert ahead[2] < 0.0 and rotation(np.zeros(3)) == pytest.approx(np.eye(3))
+
+
+def pocket(opens=100.0, arrow=130.0, length=200.0, color=(200, 200, 200), before=True):
+  """Road with a left-turn lane's arrow 3 m left of the car and the line on its right: dashed up to where it opens if before, then solid."""
+  img = np.random.default_rng(1).normal(60, 2, (round(length / RES), 2 * round(paint.HALF / RES), 3)).astype(np.float32)
+  s = (np.arange(len(img)) + 0.5) * RES
+  on = (s > opens) | (before & ((s + 4) % 12 < 3))
+  c = round((-1.3 + paint.HALF) / RES)
+  img[on, c - 1:c + 1] = color
+  t = np.load(paint.ARROW_FILE)
+  i, j = round(arrow / RES) - t.shape[0] // 2, round((-3.0 + paint.HALF) / RES) - t.shape[1] // 2
+  img[i:i + t.shape[0], j:j + t.shape[1]][t > 0.5 * t.max()] = 200
+  return img
+
+
+@pytest.mark.parametrize('kind', KINDS)
+def test_a_turn_lane_opens_where_its_solid_line_begins(kind):
+  img, i, j = pocket(), round(130 / RES), round((-3.0 + paint.HALF) / RES)
+  if kind.endswith('right'):
+    img, j = img[:, ::-1], img.shape[1] - 1 - j
+  if kind.startswith('oncoming'):
+    img, i, j = img[::-1, ::-1], len(img) - 1 - i, img.shape[1] - 1 - j
+  got = paint.opening(img, i, j, kind)
+  assert got is not None and abs(np.ptp(got[:, 0]) * RES - 30.0) < 1.5
+  assert np.abs(got[:, 1] - j).max() * RES < 0.3 and abs(got[-1, 0] - i) < 2
+
+
+def test_no_opening_without_a_white_line_that_begins():
+  i, j = round(130 / RES), round((-3.0 + paint.HALF) / RES)
+  assert paint.opening(pocket(color=(220, 180, 60)), i, j, 'left') is None           # a center lane's
+  assert paint.opening(pocket(opens=500.0), i, j, 'left') is None                    # dashed all along
+  assert paint.opening(pocket(opens=0.0), i, j, 'left') is None                      # out of reach
+  assert paint.opening(pocket(opens=500.0, before=False), i, j, 'left') is None      # none
+
+
+@pytest.mark.parametrize('cut', [1000, 1400, 1700])
+def test_an_opening_is_found_across_pieces_of_road_and_saved(monkeypatch, tmp_path, cut):
+  img = pocket()
+  t = np.arange(len(img)) * RES / 10.0
+  monkeypatch.setattr(paint, 'inputs', lambda *_: paint.Inputs(t, t * 10, t * 10, t * 0, t * 0, {}, {}))
+  monkeypatch.setattr(paint, 'strips', lambda *_: iter([(0, cut, 0, img[:cut + 120]), (cut, len(img), cut - 120, img[cut - 120:])]))
+  arrows, inp, _ = paint.read_drive([], [], workers=1)
+  (a,) = [a for a in arrows if a.opens is not None]
+  assert abs(a.opens[0, 0] - 100.0) < 1.5 and abs(a.opens[-1, 0] - a.s) < 0.2 and abs(a.opens[-1, 1] - a.y) < 0.3
+  paint.save(str(tmp_path / 'paint.npz'), arrows, inp, 1)
+  with np.load(tmp_path / 'paint.npz') as z:
+    assert z['opens'].shape == (len(arrows), paint.OPEN_POINTS, 2) and np.nanmin(z['opens'][..., 0]) == pytest.approx(10.0, abs=0.15)
+
+
+def test_only_the_quick_part_of_the_pitch_is_used():
+  t = np.arange(0.0, 60.0, 0.05)
+  hill, bump = 0.04 * np.sin(2 * np.pi * t / 40.0) - 0.1, 0.01 * np.sin(2 * np.pi * 1.5 * t)
+  got = paint.bump_pitch(np.c_[t, hill + bump], t)
+  inside = (t > 1.0) & (t < 59.0)
+  assert got[inside] == pytest.approx(bump[inside], abs=0.0015)
+  assert not got[t < 0.7].any()                                                    # its average is of one side only
+  assert not paint.bump_pitch(None, t).any() and not paint.bump_pitch(np.zeros((0, 2)), t).any()
+  assert not paint.bump_pitch(np.c_[t, hill + bump][::5], t).any()                 # a qlog's: too few to see a bump
+  spike = np.where(np.abs(t - 30.0) < 0.06, 1.0, 0.0)
+  assert np.abs(paint.bump_pitch(np.c_[t, spike], t)).max() <= paint.PITCH_MAX
+
+
+def test_no_pitch_is_used_in_a_gap():
+  t = np.arange(0.0, 60.0, 0.05)
+  p = np.c_[t, 0.01 * np.sin(2 * np.pi * 1.5 * t)]
+  p[600:640, 1] = np.nan
+  got = paint.bump_pitch(p, t)
+  assert np.abs(got[300:500]).max() > 0.008 and not got[603:637].any()
+
+
+def test_a_bumpy_road_comes_out_sharp(monkeypatch):
+  """A road with a line across it every 6 m, filmed by a camera that nods: laid down with its pitch the lines are where they are."""
+  w, h, height, cal_pitch = 526, 330, 1.3, 0.03
+  t = np.arange(0.0, 8.0, 0.01)
+  eof = np.arange(0.0, 8.0, 0.05)
+  nod = 0.012 * np.sin(2 * np.pi * 1.3 * eof)
+  focal = paint.FOCAL * w
+  frames = []
+  for i, at in enumerate(eof):
+    # the calibration's pitch is how far down the camera looks. Nose up, the road is seen further down in the image
+    below = np.arctan((np.arange(h) + 0.5 - h / 2) / focal) + cal_pitch - nod[i]
+    ahead = np.where(below > 0.01, height / np.tan(np.maximum(below, 0.01)), 1e6)
+    row = np.where((at * 10.0 + ahead) % 6.0 < 0.5, 200, 60).astype(np.uint8)
+    frames.append(np.repeat(np.repeat(row[:, None], w, axis=1)[..., None], 3, axis=2).tobytes())
+
+  class Video:
+    def __init__(self, *_, **__):
+      self.stdout, self.left = self, iter(frames)
+
+    def read(self, _):
+      return next(self.left, b'')
+
+    def kill(self):
+      pass
+  monkeypatch.setattr(paint, '_size', lambda _: (w, h))
+  monkeypatch.setattr(paint.subprocess, 'Popen', Video)
+
+  def error(pitch):
+    inp = paint.Inputs(t, t * 10, t * 10, t * 0, t * 0, {0: eof}, {0: (np.array([0.0, cal_pitch, 0.0]), height)}, pitch)
+    first, total, weight = paint.segment_strip(('', inp, 0))
+    s = (np.arange(len(total)) + first + 0.5) * RES
+    mid = paint._mean(total, weight)[:, total.shape[1] // 2, 0]
+    use = (s > 25.0) & (s < 60.0)
+    return np.abs(mid - np.where(s % 6.0 < 0.5, 200.0, 60.0))[use].mean()
+  level, tilted, wrong = error(None), error(np.c_[eof, nod]), error(np.c_[eof, -nod])
+  assert tilted < 0.5 * level < level < wrong

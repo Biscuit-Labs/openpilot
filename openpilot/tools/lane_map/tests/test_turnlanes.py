@@ -59,3 +59,58 @@ def test_a_lane_goes_whole_into_one_tile():
 
 def test_drives_without_video_make_none():
   assert merged([], []) == [] and turnlanes.features([], [], None) == []
+
+
+def opened(at, *arrows, dx=0.0):
+  """As seen(), each arrow with the lane's middle from `at` m north to it, or none."""
+  s = seen(*arrows, dx=dx)
+  s.opens = np.array([np.full((6, 2), np.nan) if at is None else np.c_[np.full(6, dx), np.linspace(at, a[0], 6)] for a in arrows])
+  return s
+
+
+TWO = ((50, 0, 'left', 0.9), (75, 0, 'left', 0.9))
+
+
+def test_a_lane_begins_where_most_drives_saw_it_open():
+  (lane,) = lanes(merged([opened(20, *TWO), opened(22, *TWO, dx=0.4), opened(45, *TWO), opened(None, *TWO)], [drove()] * 4))
+  far, points = lane['entry']
+  assert 27 < far < 31 and 19 < points[0][1] < 23 and np.all(np.diff(points[:, 1]) > 0) and points[-1][1] < 50
+  assert lane['arrows'] == 2 and len(lane['xy']) == 3                       # its arrows are what they were
+
+
+def test_a_drive_near_the_line_is_believed_before_those_far_from_it():
+  near, far = opened(20, *TWO), [opened(35, *TWO), opened(36, *TWO)]
+  near.line = np.full(2, 1.5)
+  for s in far:
+    s.line = np.full(2, 5.0)
+  (lane,) = lanes(merged([near, *far], [drove()] * 3))
+  assert lane['entry'][0] == 30.0
+  (lane,) = lanes(merged(far, [drove()] * 2))
+  assert abs(lane['entry'][0] - 14.5) < 0.6
+
+
+def test_a_drive_whose_arrows_disagree_is_not_heard():
+  s = opened(20, *TWO)
+  s.opens[1, :, 1] = np.linspace(60, 75, 6)
+  (lane,) = lanes(merged([s], [drove()]))
+  assert lane['entry'] is None
+
+
+def test_no_opening_where_drives_disagree_or_saw_none():
+  for a, b in ((20, 40), (None, None)):
+    (lane,) = lanes(merged([opened(a, *TWO), opened(b, *TWO)], [drove()] * 2))
+    assert lane['entry'] is None
+
+
+def test_a_shared_lane_does_not_open():
+  (lane,) = lanes(merged([opened(20, (50, 0, 'right', 0.9, 'through'))], [drove()]))
+  assert lane['through'] and lane['entry'] is None
+
+
+def test_an_opening_is_exported_with_its_lane(monkeypatch):
+  class Drive:
+    ok, xy = np.ones(200, dtype=bool), drove()
+
+  monkeypatch.setattr(turnlanes, 'place', lambda path, d: opened(20, *TWO))
+  (f,) = turnlanes.features(['x'], [Drive()], lambda x, y: (y, x))
+  assert f['o'] == 30.0 and f['a'] == 2 and len(f['p']) == 3 and f['e'][0] == [20.0, 0.0] and f['e'][-1][0] < 50

@@ -601,6 +601,23 @@ lines it drove beside, and every line gets the likeliest sequence of looks. It i
   night, and some drives by day show a pale yellow that a fixed limit took for white.
 - Not done: the device could put the stock camera's flags into its extracts, which would give new drives a type without video.
 
+**Bumps** (2026-12-30). The strip took the camera to be held level, but over bumps, brakes and gas the car pitches by 0.1 degrees (one
+sigma), which moves the road 15 m ahead by 0.3 m along and what is beside the car with it. Each frame is now laid down with the pitch
+deviceMotion gives, less its average over 2 s (`bump_pitch`), which leaves the grade out. The map server has it from the drives'
+uploads.
+
+- Edges in the strip across the road are 9-20 % sharper on routes 82, 89 and 8a (17 of 18 minutes looked at); with the sign turned
+  round they are 12-18 % duller, in all 18. Full strength, no delay and 1-4 s of average are the best there is. Roll changes nothing.
+- Against the stock camera's dashed or solid, the line of the lane to the left on 8a is right on 99.3 % of readings, 93.6 % before, with
+  17 % more of them. Elsewhere, and on 82 and 89, the lines are right as often as before (within 0.5 points), with up to 5 % more
+  readings of the lines beyond the car's own lane.
+- Turn arrows are no better: on 89 as many over 0.8 went as came (79 and 78 in all), on 8a six went and eight came, by eye two of those
+  false. One of 0.93 on 89 is smeared after a hard bump: where the road itself rises the car tilts with it, and the pitch cannot tell.
+  Counting the frames of a jolt less did not bring it back.
+- Tried and left out: the model's own lines. At the car, pitch and roll move them by under 2 cm; from 10 m on pitch explains a third of
+  the 4 cm by which the lane's width wavers, but with that taken out nine drives agree no better (0.18 m). The live overlay takes its
+  height from the model's path, which follows the pitch by itself.
+
 **On the map server** (`cloud/video.py`, `turnlanes.py`, `linetypes.py`). Each build fetches the video and qlogs of drives not read yet
 from konik (public routes only, about 3 MB a minute), reads them in a temporary directory and keeps what they show as `paint.npz` with
 the drive. A drive read by an older `paint.VERSION` is read again. It stops after 40 minutes and goes on in the next build. The arrows
@@ -634,11 +651,24 @@ so the route is where the car went, 3 m off and simplified as navigationd does:
 
 Not driven yet, and not tried with a route that is itself wrong.
 
+### Where a turn lane opens (2026-12-30)
+
+A solid white line divides a turn lane from the lane beside it and begins where it is full width. `paint.opening` follows it back from each
+arrow, up to 120 m, and stops where more road than paint has gone by, so the dashes before it do not count. Saved per arrow in paint.npz
+(`opens`); `turnlanes.opening` settles it between drives, and the web map draws the band from there, with a bar across it. Shown only.
+
+- The arrow's own white is what the line's color is held against: white lines are up to 1.2 times as yellow as it, a center lane's from 1.3.
+  Against the road's color, orange street light hid the difference.
+- No opening is given for center lanes, lanes that also go straight on, a line that is yellow, faint or begins out of reach.
+- Drives 82, 89 and 8a: 107 of 183 arrows have one, right to 1-2 m in the pictures except far from the car. In 19 of 22 lanes with
+  several arrows, each arrow of a drive gave the same place within 1 m. Merged, 26 of 34 turn-only lanes have an opening, 1-38 m before the
+  first arrow.
+- **More than 4 m from the car the line blurs and is often traced 7-10 m short.** Drives nearer to it are believed first. Where only far
+  ones saw it and they agree, or there is one, it can still be short.
+- `paint.VERSION` went up (3, and 4 with the bumps above): the map server reads every drive's video again after a deploy. Until then a drive has its arrows and no openings.
+
 ### Turn lanes: where to go next (measured on 82, 89 and 8a, nothing changed yet)
 
-- **Where a pocket opens shows in the strip.** A solid white line divides it from the lane beside it and begins where it is full width.
-  Followed back from the first arrow it gave the opening on 10 of 11 such lanes, judged by eye, 8 m early on the other; 1-46 m before
-  the arrow. Center lanes have yellow lines there and must be left out: on them it means nothing.
 - **Missed arrows are not a matter of the threshold.** Of 12 arrows one drive was sure of (0.85), a second one saw 58 % at 0.75 and no
   more at 0.60, where the marks taken for arrows are 9-50 times as many. Within 4.5 m of the car it saw 5 of 6, from 4.5-7 m 2 of 6. So an
   arrow not seen from far across the road should not count against it (`turnlanes.REACH`, 7 m).

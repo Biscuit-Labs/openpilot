@@ -103,6 +103,7 @@ def read(session, path: str, now: float, workers: int) -> bool:
   got = files(session, name)
   with np.load(os.path.join(path, 'lane_map_inputs.npz')) as z:
     motion, lines = np.c_[z['cs_t'], z['cs_v'], z['cs_yaw_rate']], paint.model_lines(z)
+    pitch = np.c_[z['dm_t'], z['dm_pitch']] if 'dm_t' in z and 'dm_pitch' in z else None
   whole = len(got) >= (motion[-1, 0] - motion[0, 0]) / 60.0 - 1.0
   late = now - s['first'] > GIVE_UP_DAYS * 86400
   if not got or not (whole or late):
@@ -116,7 +117,7 @@ def read(session, path: str, now: float, workers: int) -> bool:
     with ThreadPoolExecutor(6) as ex:
       list(ex.map(lambda j: _download(session, *j), jobs))
     logs, videos = ([d for _, d in jobs if os.path.basename(d).startswith(k)] for k in ('qlog', 'qcamera'))
-    arrows, inp, looks = paint.read_drive(logs, videos, motion, workers, lines)
+    arrows, inp, looks = paint.read_drive(logs, videos, motion, workers, lines, pitch)
   paint.save(os.path.join(path, 'paint.npz'), arrows, inp, len(got), looks)
   s.update(done=True, segments=len(got))
   _note(path, s)

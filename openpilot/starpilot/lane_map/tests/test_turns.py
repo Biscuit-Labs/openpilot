@@ -93,7 +93,8 @@ def test_the_path_is_held_until_another_is_clearly_better():
   assert chosen == [a.passes, a.passes, b.passes, b.passes, a.passes]
 
 
-def test_tile_features_and_malformed_ones():
+def test_tile_features_and_malformed_ones(monkeypatch):
+  monkeypatch.setattr(turns, 'even', lambda t: t)       # what is written is what is read
   path = right_turn()
   lat, lon = enu_to_latlon(path.xy[:, 0], path.xy[:, 1], 40.0, -80.0)
   good = {'p': np.c_[lat, lon].tolist(), 'h': (90 - np.degrees(path.heading)).tolist(), 'c': path.curv.tolist(),
@@ -118,3 +119,37 @@ def test_a_message_that_is_not_whole_is_refused():
   bad = TurnState(-1.5, math.nan, 0.1, -5.0, 14.0, 0.2, 0.3, 3, 2)
   turns.fill(msg.init('turns', 1)[0], bad)
   assert turns.read(msg.turns[0]) is None
+
+
+def driven(wobble, n=90, k=0.013, size=0.03, length=12.0):
+  """A bend driven with small corrections: `size` metres to and fro, every `length` metres."""
+  s = np.arange(n) * 1.0
+  curv = -k * np.clip((s - 15) / 15, 0, 1) * np.clip((75 - s) / 15, 0, 1)
+  heading = np.r_[0.0, np.cumsum((curv[1:] + curv[:-1]) / 2)]
+  mid = (heading[1:] + heading[:-1]) / 2
+  xy = np.r_[[[0.0, 0.0]], np.cumsum(np.c_[np.cos(mid), np.sin(mid)], axis=0)]
+  w, d = 2 * np.pi / length, wobble * size * np.sin(2 * np.pi * s / length)
+  return TurnPath(xy + d[:, None] * np.c_[np.sin(heading), -np.cos(heading)], heading - wobble * size * w * np.cos(w * s),
+                  curv + w * w * d, np.tile([-5.0, 2.0], (n, 1)) - d[:, None], (18, 72), -0.6, 2, 2, 0.2)
+
+
+def test_small_corrections_are_taken_out_of_a_path():
+  clean, rough = driven(0.0), driven(1.0)
+  got, core = turns.even(rough), slice(18, 73)
+  before, after = (np.abs(p.curv - clean.curv)[core].max() for p in (rough, got))
+  assert before > 0.008 and after < 0.25 * before
+  assert np.hypot(*(got.xy - rough.xy).T).max() <= turns.EVEN_TOL + 1e-9
+  # what belongs together stays together: the path, its heading, its curvature, and the curbs, which do not move
+  way = np.unwrap(np.arctan2(*np.diff(got.xy, axis=0).T[::-1]))
+  assert way == pytest.approx((got.heading[1:] + got.heading[:-1]) / 2, abs=0.004)
+  assert np.gradient(got.heading)[core] == pytest.approx(got.curv[core], abs=0.001)
+  curbs = [p.xy + p.edges[:, 1:] * np.c_[np.sin(p.heading), -np.cos(p.heading)] for p in (got, rough)]
+  assert np.hypot(*(curbs[0] - curbs[1]).T).max() < 0.05
+
+
+def test_a_tight_turn_keeps_its_shape():
+  path = right_turn()
+  got = turns.even(path)
+  assert np.hypot(*(got.xy - path.xy).T).max() <= turns.EVEN_TOL + 1e-9
+  assert np.median(got.curv[IN + 4:IN + ARC - 4]) == pytest.approx(-1 / R, rel=0.05)
+  assert got.heading[-1] - got.heading[0] == pytest.approx(path.heading[-1] - path.heading[0], abs=0.02)

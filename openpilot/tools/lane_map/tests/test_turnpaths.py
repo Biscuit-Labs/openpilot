@@ -147,7 +147,8 @@ def test_the_car_reads_the_oncoming_line_as_its_left_limit():
   assert before.edges[5, 0] == back.edges[5, 0]
 
 
-def test_a_turn_goes_whole_into_one_tile_and_reads_back():
+def test_a_turn_goes_whole_into_one_tile_and_reads_back(monkeypatch):
+  monkeypatch.setattr('openpilot.starpilot.lane_map.turns.even', lambda t: t)       # what is written is what is read
   path = turnpaths.build([right_turn(), right_turn(0.1)])
   feature, = turnpaths.features(path, lambda e, n: (n / 1e3 / 1.11, e / 1e3 / 1.11))       # big enough to cross tiles
   tiles = split_by_tile([feature])

@@ -7,7 +7,7 @@ what it returns; turn_assist.py steers by it.
 That place is place.Place's, which knows it along the road too.
 """
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -16,6 +16,10 @@ from openpilot.starpilot.lane_map.place import Place
 
 AHEAD = np.arange(0.0, 25.0)   # m along the path at which it is published
 STEP = 1.0                     # m between path points (turnpaths.STEP)
+
+# evening out a path (even)
+EVEN_TOL = 0.05                # m it may be moved sideways. More makes the steering no calmer (README, "An even path")
+EVEN_LENGTHS = (8.0, 6.5, 5.0, 4.0, 3.2, 2.5, 2.0, 1.5, 1.0)     # m, tried from the longest: unevenness shorter than about 6 times that goes
 
 # being on a turn's path
 UNSTEERED = 1.0                # m of score a path no person steered must be better by
@@ -92,6 +96,26 @@ def read(message) -> TurnState | None:
                    curvature=ahead[0], left=ahead[1], right=ahead[2], **numbers)
 
 
+def even(t: TurnPath) -> TurnPath:
+  """The path with the most even curvature that stays within EVEN_TOL of it.
+
+  A path is fused from a few passes, each with the small corrections of whoever steered. Sideways they are centimetres, but the
+  curvature steering is asked for shows them in full: on route 91 it went 0.012-0.016 1/m to and fro in a steady bend.
+  With d the metres it is moved to its right, the curvature is curv - d''. What is least is d^2 + length^6 (curvature')^2."""
+  n = len(t.curv)
+  third = np.diff(np.eye(n), 3, axis=0) / STEP ** 3
+  rough, pull = third.T @ third, third.T @ (np.diff(t.curv)[1:-1] / STEP)
+  for length in EVEN_LENGTHS:
+    d = np.linalg.solve(np.eye(n) + length ** 6 * rough, length ** 6 * pull)
+    if np.abs(d).max() <= EVEN_TOL:
+      break
+  else:
+    return t
+  slope = np.gradient(d, STEP)
+  return replace(t, xy=t.xy + d[:, None] * np.c_[np.sin(t.heading), -np.cos(t.heading)], heading=t.heading - np.arctan(slope),
+                 curv=t.curv - np.gradient(slope, STEP), edges=t.edges - d[:, None])
+
+
 def parse(features: list[dict], ref_lat: float, ref_lon: float) -> list[TurnPath]:
   out = []
   for f in features:
@@ -114,9 +138,9 @@ def parse(features: list[dict], ref_lat: float, ref_lon: float) -> list[TurnPath
           not (math.isfinite(ang) and math.isfinite(spread) and spread >= 0.0 and passes >= 0 and human >= 0)):
         continue
       east, north = latlon_to_enu(p[:, 0], p[:, 1], ref_lat, ref_lon)
-      out.append(TurnPath(np.c_[east, north], np.unwrap(np.radians(90.0 - h)), c, e, (a, b), math.radians(ang),
-                          passes, human, spread))
-    except (KeyError, TypeError, ValueError):
+      out.append(even(TurnPath(np.c_[east, north], np.unwrap(np.radians(90.0 - h)), c, e, (a, b), math.radians(ang),
+                               passes, human, spread)))
+    except (KeyError, TypeError, ValueError, np.linalg.LinAlgError):
       continue
   return out
 

@@ -658,6 +658,26 @@ at 22 m ahead, and held the car out; past 0.5 m apart the map was dropped in one
 - Most of the pull outward is Blendful's own: 0.40 of 0.50 m/s² at 9:14 is there without a map, 0.27 of 0.46 at 32:18, 0.12 of 0.33 at
   6:05. Over all curves the wobble of its correction falls by 8 % only, 0.038 to
   0.035 m/s²; without a map it is 0.034.
-- Not changed: Turn Assist follows the unevenness of a path's curvature (5:47: -0.26 to +0.55 m/s² within 2 s in a steady bend).
+- Turn Assist followed the unevenness of a path's curvature (5:47: -0.26 to +0.55 m/s² within 2 s in a steady bend): below.
+
+Not driven yet.
+
+### An even path (2026-12-30)
+
+A turn's path is fused from a few passes and keeps the small corrections of whoever steered. `turns.even` gives each path, as it is
+loaded, the most even curvature that stays within 5 cm of it, so maps already on the car have it too. At 5:47 the path asked for 2.0,
+1.8 and then 2.6 m/s²; now it goes from 2.0 to 2.45 without the dip. Closed loop, 135 held-out turns at 70 %, medians:
+
+| | model alone | as it was | within 5 cm | 10 cm | 25 cm |
+|---|---|---|---|---|---|
+| wobble of all that is asked for, m/s² (under 1 s) | 0.092 | 0.119 | 0.099 | 0.099 | 0.098 |
+| wobble of Turn Assist's part | | 0.088 | 0.072 | 0.074 | 0.077 |
+| off the path, rms, m | 0.72 | 0.57 | 0.57 | 0.57 | 0.56 |
+| worst excursion over 0.1 m worse / better | | | 1 / 5 | 3 / 9 | 9 / 17 |
+
+- The tightest point of a path is 4 % gentler (median), 19 % at the 5th percentile. Over the inside curb: 8 turns, as before.
+- The rest is the car's place: known perfectly, Turn Assist's part would be at 0.061.
+- Tried and left out: correcting over a longer distance (`SETTLE` 1.2: 18 turns worse, 13 better) and a slower `MAX_JERK` (1.5: 11 and 7).
+- `~/lane_map_data/eval_turns/smooth_eval.py` is the simulation, with its turns.
 
 Not driven yet.

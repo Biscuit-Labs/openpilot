@@ -12,6 +12,13 @@ const TILE_PX = 256
 const MAX_BITMAPS = 128
 const MAX_OSM_CONCURRENT = 4
 const AREA = { fill: "rgba(192, 139, 255, 0.22)", stroke: "rgba(192, 139, 255, 0.8)" }
+// The lane map lies this far from OpenStreetMap's streets, on average over 20,000 places on straight and turning roads
+// (2026-12-31, +-0.1 m). Only the drawing is moved; the published map stays where GPS puts it.
+const STREETS_OFFSET = { east: -0.3, north: 1.4 }   // m
+const SURFACE = "#59616b"
+const SURFACE_ZOOM = 16
+const MAX_HALF_ROAD = 16       // m, a road edge further than this from the path is not drawn to
+const DRIVEN = 1.0             // m either side of the path that a car covered, where no edge was seen
 const TURN_DRIVER = "#38d9a9"
 const TURN_CAR_ONLY = "#ffb547"
 const TURN_LANE = { left: "#4dabf7", right: "#ff8787", center: "#b197fc" }
@@ -110,13 +117,54 @@ const map = new StreetMap($("map"), (error) => {
   if (error !== undefined) { basemapError = error; showHint() }
 })
 map.follow = false
-const layerState = { lanes: true, paths: true, turns: true, turnLanes: true }
+const layerState = { surface: true, lanes: true, paths: true, turns: true, turnLanes: true }
 const layers = new LaneLayers({
   // LaneLayers asks for Galaxy's API paths; the version keeps a rebuilt map from being drawn from the browser's cache
   fetcher: (path) => getJson(`./v1/map/tiles/${path.split("/").pop()}?v=${encodeURIComponent(index.version)}`),
   redraw: () => map.requestDraw(),
 })
 layers.show.turns = true
+
+const metersPerDegree = 111320
+function onStreets(pixel) {
+  return ({ latitude, longitude }) => pixel({
+    latitude: latitude - STREETS_OFFSET.north / metersPerDegree,
+    longitude: longitude - STREETS_OFFSET.east / (metersPerDegree * Math.cos(latitude * Math.PI / 180)),
+  })
+}
+
+// The ground between the road edges the cars saw. The street map draws streets as lines of one width with square corners,
+// so a car that follows a rounded curb looks off the road on it.
+function drawSurface(ctx, pixel) {
+  if (!layerState.surface || !index || map.zoom < SURFACE_ZOOM) return
+  const view = layers.view(map)
+  const deg = index.tile_deg
+  const reach = (edge, side) => side * (Number.isFinite(edge) && edge * side > 0 && edge * side < MAX_HALF_ROAD ? Math.max(edge * side, DRIVEN) : DRIVEN)
+  const inView = ([latitude, longitude]) => latitude > view[0] - 0.0003 && latitude < view[2] + 0.0003 && longitude > view[1] - 0.0004 && longitude < view[3] + 0.0004
+  ctx.save()
+  ctx.fillStyle = SURFACE
+  for (const key of index.tiles) {
+    const [i, j] = key.split("_").map(Number)
+    if (i * deg > view[2] || (i + 1) * deg < view[0] || j * deg > view[3] || (j + 1) * deg < view[1]) continue
+    for (const f of layers.aligned.get(key) || []) {
+      if ((f.k !== "turn" && f.k !== "road") || !Array.isArray(f.e) || !Array.isArray(f.h) || f.e.length !== f.p.length || f.h.length !== f.p.length) continue
+      let last = null
+      ctx.beginPath()
+      f.p.forEach((p, n) => {
+        if (!inView(p) || !Number.isFinite(f.h[n])) { last = null; return }
+        const heading = f.h[n] * Math.PI / 180, scale = metersPerDegree * Math.cos(p[0] * Math.PI / 180)
+        const at = (right) => pixel({ latitude: p[0] - right * Math.sin(heading) / metersPerDegree, longitude: p[1] + right * Math.cos(heading) / scale })
+        const here = [at(reach(f.e[n]?.[0], -1)), at(reach(f.e[n]?.[1], 1))]
+        if (last) {
+          ctx.moveTo(...last[0]); ctx.lineTo(...here[0]); ctx.lineTo(...here[1]); ctx.lineTo(...last[1]); ctx.closePath()
+        }
+        last = here
+      })
+      ctx.fill()
+    }
+  }
+  ctx.restore()
+}
 
 function drawTurns(ctx, pixel) {
   if (!layerState.turns || !index || map.zoom < LINES_ZOOM) return
@@ -231,7 +279,8 @@ function fit() {
   if (index && map.fit(index.tiles.flatMap(corners))) { fitted = true; map.draw() }
 }
 
-map.afterTiles = (ctx, pixel) => {
+map.afterTiles = (ctx, streets) => {
+  const pixel = onStreets(streets)
   if (index && map.zoom < LINES_ZOOM) {
     ctx.fillStyle = AREA.fill
     ctx.strokeStyle = AREA.stroke
@@ -243,6 +292,7 @@ map.afterTiles = (ctx, pixel) => {
     }
   }
   layers.show.aligned = layerState.lanes || layerState.paths
+  drawSurface(ctx, pixel)
   layers.draw(map, ctx, pixel)
   drawTurns(ctx, pixel)
   drawTurnLanes(ctx, pixel)
@@ -271,7 +321,7 @@ $("fit").addEventListener("click", fit)
 $("in").addEventListener("click", () => map.changeZoom(1))
 $("out").addEventListener("click", () => map.changeZoom(-1))
 $("lanes").addEventListener("click", () => { map.zoom = LANE_ZOOM; map.draw() })
-for (const [id, key] of [["toggle-lanes", "lanes"], ["toggle-paths", "paths"], ["toggle-turns", "turns"], ["toggle-turn-lanes", "turnLanes"]]) {
+for (const [id, key] of [["toggle-surface", "surface"], ["toggle-lanes", "lanes"], ["toggle-paths", "paths"], ["toggle-turns", "turns"], ["toggle-turn-lanes", "turnLanes"]]) {
   $(id)?.addEventListener("click", (e) => {
     layerState[key] = !layerState[key]
     e.currentTarget.setAttribute("aria-pressed", String(layerState[key]))

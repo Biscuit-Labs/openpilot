@@ -44,6 +44,7 @@ HUMAN_WEIGHT, UNKNOWN_WEIGHT, ENGAGED_WEIGHT = 1.0, 0.6, 0.25
 PATH_SIGMA = 2.0            # m, smoothing of the fused offset
 MAX_TIME_GAP = 0.5          # s without model frames
 MIN_SPEED = 0.5             # m/s
+AGAINST_COS = np.cos(np.radians(30))  # moving further than this from where the car points, it is backing up, not turning
 EDGE_REACH = 9.0            # m from the path
 EDGE_WINDOW = 2.0           # m either side of a station
 EDGE_MIN = 4                # samples
@@ -135,6 +136,11 @@ def find(drive, index: int = 0) -> list[Pass]:
     return []
   psi = np.interp(g, s, psi_f)
   xy = np.c_[np.interp(g, s, drive.xy[ok, 0]), np.interp(g, s, drive.xy[ok, 1])] - LEVER * np.c_[np.cos(psi), np.sin(psi)]
+  # backing up is a hole too: the speed has no sign, so the path doubles back on itself in a spike no car could follow
+  step = np.gradient(xy, axis=0)
+  against = np.sum(step * np.c_[np.cos(psi), np.sin(psi)], axis=1) < AGAINST_COS * np.hypot(*step.T)
+  hole_starts = np.r_[hole_starts, g[against] - GRID]
+  hole_ends = np.r_[hole_ends, g[against] + GRID]
   curv = np.gradient(gaussian_filter1d(psi, HEADING_SIGMA / GRID), GRID)
   bridge = int(BRIDGE / GRID)
   out = []
@@ -154,9 +160,9 @@ def find(drive, index: int = 0) -> list[Pass]:
       before_end = he[he <= g[a]]
       after_start = hs[hs >= g[b - 1]]
       if len(before_end):
-        lo = int(np.searchsorted(g, before_end[-1]))
+        lo = int(np.searchsorted(g, before_end.max()))
       if len(after_start):
-        hi = int(np.searchsorted(g, after_start[0]))
+        hi = int(np.searchsorted(g, after_start.min()))
       if (a - lo) * GRID < MIN_LEAD or (hi - b) * GRID < MIN_LEAD:
         continue
       inside = (s >= g[a]) & (s <= g[b - 1])

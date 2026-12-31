@@ -47,6 +47,23 @@ def test_one_turn_from_every_pass():
   assert t.spread < 0.35
 
 
+def backing(at, length=4.0) -> Drive:
+  """right_turn, but `at` metres in the car goes back `length` and forward again, pointing the same way throughout."""
+  d = right_turn()
+  i = int(np.argmin(np.abs(d.s - at)))
+  back = np.interp(d.s, [at, at + length, at + 2 * length], [0.0, 2 * length, 2 * length])
+  d.xy = d.xy - back[:, None] * np.c_[np.cos(d.psi[i]), np.sin(d.psi[i])]
+  return d
+
+
+def test_backing_up_is_not_part_of_a_turn():
+  assert not turnpaths.find(backing(IN + 5.0))                            # in the turn: no pass at all
+  p, = turnpaths.find(backing(IN - 20.0))                                 # before it: the lead-in begins after it
+  step = np.diff(p.xy, axis=0)
+  assert (np.sum(step * np.c_[np.cos(p.psi[:-1]), np.sin(p.psi[:-1])], axis=1) > 0).all()
+  assert p.core[0] * turnpaths.GRID < 20.0
+
+
 def test_the_cars_own_wide_passes_do_not_outvote_the_driver():
   wide = [right_turn(human=False, tight=-1.0) for _ in range(3)]
   t, = turnpaths.build([*wide, right_turn(), right_turn(0.1)])

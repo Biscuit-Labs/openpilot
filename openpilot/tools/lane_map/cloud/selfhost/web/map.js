@@ -16,9 +16,14 @@ const AREA = { fill: "rgba(192, 139, 255, 0.22)", stroke: "rgba(192, 139, 255, 0
 // (2026-12-31, +-0.1 m). Only the drawing is moved; the published map stays where GPS puts it.
 const STREETS_OFFSET = { east: -0.3, north: 1.4 }   // m
 const SURFACE = "#59616b"
+const CURB = "#98a2ae"          // around the surface: where the ground known to be road ends
 const SURFACE_ZOOM = 16
 const MAX_HALF_ROAD = 16       // m, a road edge further than this from the path is not drawn to
 const DRIVEN = 1.0             // m either side of the path that a car covered, where no edge was seen
+const EDGE_GAP = 20            // m without an edge that are bridged from one side to the other
+const EDGE_NEAR = 8            // m either side whose median an edge is, so that one wrong reading is no spike
+const EDGE_SLOPE = 0.35        // m the surface may widen per m along the road
+const CHUNK = 32               // points of a surface drawn or skipped together
 const TURN_DRIVER = "#38d9a9"
 const TURN_CAR_ONLY = "#ffb547"
 const TURN_LANE = { left: "#4dabf7", right: "#ff8787", center: "#b197fc" }
@@ -133,36 +138,112 @@ function onStreets(pixel) {
   })
 }
 
+// How far the surface reaches to one side (-1 left, 1 right) at each point of a turn or road, s metres along it.
+function reaches(edges, side, s, curvature, taper) {
+  const n = s.length
+  const seen = edges.map((e) => (Number.isFinite(e?.[side < 0 ? 0 : 1]) ? e[side < 0 ? 0 : 1] * side : NaN)).map((e) => (e > 0 && e < MAX_HALF_ROAD ? Math.max(e, DRIVEN) : NaN))
+  const out = seen.map((e, i) => {
+    if (Number.isNaN(e)) return NaN
+    const near = []
+    for (let j = i; j >= 0 && s[i] - s[j] <= EDGE_NEAR; j--) if (!Number.isNaN(seen[j])) near.push(seen[j])
+    for (let j = i + 1; j < n && s[j] - s[i] <= EDGE_NEAR; j++) if (!Number.isNaN(seen[j])) near.push(seen[j])
+    near.sort((a, b) => a - b)
+    return near[(near.length - 1) >> 1]
+  })
+  let last = -1
+  for (let i = 0; i < n; i++) {
+    if (Number.isNaN(out[i])) continue
+    if (last >= 0 && s[i] - s[last] <= EDGE_GAP) {
+      for (let j = last + 1; j < i; j++) out[j] = out[last] + (out[i] - out[last]) * (s[j] - s[last]) / (s[i] - s[last])
+    }
+    last = i
+  }
+  for (let i = 0; i < n; i++) {
+    if (Number.isNaN(out[i])) out[i] = DRIVEN
+    // not past the middle of the bend, where the sides would cross
+    const inward = -side * curvature[i]
+    if (inward > 0) out[i] = Math.min(out[i], 0.9 / inward)
+  }
+  // a turn runs out into its roads instead of ending in a step beside them
+  if (taper) out[0] = out[n - 1] = Math.min(DRIVEN, out[0], out[n - 1])
+  for (let i = 1; i < n; i++) out[i] = Math.min(out[i], out[i - 1] + EDGE_SLOPE * (s[i] - s[i - 1]))
+  for (let i = n - 2; i >= 0; i--) out[i] = Math.min(out[i], out[i + 1] + EDGE_SLOPE * (s[i + 1] - s[i]))
+  return out
+}
+
+// Chaikin's corner cutting; both sides of a surface keep the same number of points.
+function rounded(points) {
+  const out = [points[0]]
+  for (let i = 1; i < points.length; i++) {
+    const [a, b] = [points[i - 1], points[i]]
+    out.push([0.75 * a[0] + 0.25 * b[0], 0.75 * a[1] + 0.25 * b[1]], [0.25 * a[0] + 0.75 * b[0], 0.25 * a[1] + 0.75 * b[1]])
+  }
+  out.push(points[points.length - 1])
+  return out
+}
+
+// The surface of one turn or road as pieces { left, right, box }, worked out once.
+const surfaces = new WeakMap()
+function surfaceOf(f) {
+  if (surfaces.has(f)) return surfaces.get(f)
+  const pieces = []
+  surfaces.set(f, pieces)
+  if (!Array.isArray(f.p) || !Array.isArray(f.e) || !Array.isArray(f.h) || f.e.length !== f.p.length || f.h.length !== f.p.length) return pieces
+  const at = f.p.map((_, i) => i).filter((i) => Number.isFinite(f.h[i]))
+  if (at.length < 2) return pieces
+  const p = at.map((i) => f.p[i]), h = at.map((i) => f.h[i] * Math.PI / 180), scale = metersPerDegree * Math.cos(p[0][0] * Math.PI / 180)
+  const s = [0]
+  for (let i = 1; i < p.length; i++) s.push(s[i - 1] + Math.max(0.01, Math.hypot((p[i][0] - p[i - 1][0]) * metersPerDegree, (p[i][1] - p[i - 1][1]) * scale)))
+  // left-positive, as in the map; h is clockwise
+  const curvature = p.map((_, i) => {
+    const a = Math.max(0, i - 1), b = Math.min(p.length - 1, i + 1), turn = h[a] - h[b]
+    return Math.atan2(Math.sin(turn), Math.cos(turn)) / (s[b] - s[a])
+  })
+  const [left, right] = [-1, 1].map((side) => {
+    const reach = reaches(at.map((i) => f.e[i]), side, s, curvature, f.k === "turn")
+    const edge = p.map((q, i) => [q[0] - side * reach[i] * Math.sin(h[i]) / metersPerDegree, q[1] + side * reach[i] * Math.cos(h[i]) / scale])
+    return f.k === "turn" ? rounded(edge) : rounded(rounded(edge))   // a turn has a point every metre already
+  })
+  for (let i = 0; i < left.length - 1; i += CHUNK) {
+    const piece = { left: left.slice(i, i + CHUNK + 1), right: right.slice(i, i + CHUNK + 1) }
+    const all = [...piece.left, ...piece.right]
+    piece.box = [0, 1].map((k) => Math.min(...all.map((q) => q[k]))).concat([0, 1].map((k) => Math.max(...all.map((q) => q[k]))))
+    pieces.push(piece)
+  }
+  return pieces
+}
+
 // The ground between the road edges the cars saw. The street map draws streets as lines of one width with square corners,
-// so a car that follows a rounded curb looks off the road on it.
+// so a car that follows a rounded curb looks off the road on it. All of it is one shape with one curb around it.
 function drawSurface(ctx, pixel) {
   if (!layerState.surface || !index || map.zoom < SURFACE_ZOOM) return
   const view = layers.view(map)
   const deg = index.tile_deg
-  const reach = (edge, side) => side * (Number.isFinite(edge) && edge * side > 0 && edge * side < MAX_HALF_ROAD ? Math.max(edge * side, DRIVEN) : DRIVEN)
-  const inView = ([latitude, longitude]) => latitude > view[0] - 0.0003 && latitude < view[2] + 0.0003 && longitude > view[1] - 0.0004 && longitude < view[3] + 0.0004
+  const at = ([latitude, longitude]) => pixel({ latitude, longitude })
   ctx.save()
-  ctx.fillStyle = SURFACE
+  ctx.beginPath()
   for (const key of index.tiles) {
     const [i, j] = key.split("_").map(Number)
     if (i * deg > view[2] || (i + 1) * deg < view[0] || j * deg > view[3] || (j + 1) * deg < view[1]) continue
     for (const f of layers.aligned.get(key) || []) {
-      if ((f.k !== "turn" && f.k !== "road") || !Array.isArray(f.e) || !Array.isArray(f.h) || f.e.length !== f.p.length || f.h.length !== f.p.length) continue
-      let last = null
-      ctx.beginPath()
-      f.p.forEach((p, n) => {
-        if (!inView(p) || !Number.isFinite(f.h[n])) { last = null; return }
-        const heading = f.h[n] * Math.PI / 180, scale = metersPerDegree * Math.cos(p[0] * Math.PI / 180)
-        const at = (right) => pixel({ latitude: p[0] - right * Math.sin(heading) / metersPerDegree, longitude: p[1] + right * Math.cos(heading) / scale })
-        const here = [at(reach(f.e[n]?.[0], -1)), at(reach(f.e[n]?.[1], 1))]
-        if (last) {
-          ctx.moveTo(...last[0]); ctx.lineTo(...here[0]); ctx.lineTo(...here[1]); ctx.lineTo(...last[1]); ctx.closePath()
-        }
-        last = here
-      })
-      ctx.fill()
+      if (f.k !== "turn" && f.k !== "road") continue
+      for (const { left, right, box } of surfaceOf(f)) {
+        if (box[0] > view[2] + 0.0001 || box[2] < view[0] - 0.0001 || box[1] > view[3] + 0.0001 || box[3] < view[1] - 0.0001) continue
+        left.forEach((q, n) => (n ? ctx.lineTo(...at(q)) : ctx.moveTo(...at(q))))
+        for (let n = right.length - 1; n >= 0; n--) ctx.lineTo(...at(right[n]))
+        ctx.closePath()
+      }
     }
   }
+  // the curb first: the surface then covers it wherever two pieces meet
+  ctx.lineJoin = "round"
+  ctx.strokeStyle = CURB
+  ctx.lineWidth = map.zoom >= 18 ? 5 : 3
+  ctx.stroke()
+  ctx.fillStyle = ctx.strokeStyle = SURFACE
+  ctx.lineWidth = 1
+  ctx.fill()
+  ctx.stroke()
   ctx.restore()
 }
 
@@ -180,17 +261,20 @@ function drawTurns(ctx, pixel) {
     for (const f of features) {
       if (f.k !== "turn" || !Array.isArray(f.p) || f.p.length < 2) continue
       const driver = (f.nh || 0) > 0
-      ctx.beginPath()
-      f.p.forEach(([latitude, longitude], k) => {
-        const xy = pixel({ latitude, longitude })
-        if (k) ctx.lineTo(xy[0], xy[1])
-        else ctx.moveTo(xy[0], xy[1])
-      })
+      const pts = f.p.map(([latitude, longitude]) => pixel({ latitude, longitude }))
+      const last = pts.length - 1
+      const [a, b] = Array.isArray(f.ap) && f.ap[0] >= 0 && f.ap[1] > f.ap[0] && f.ap[1] <= last ? f.ap : [0, last]
       ctx.setLineDash(driver ? [] : [5, 5])
       ctx.strokeStyle = driver ? TURN_DRIVER : TURN_CAR_ONLY
-      ctx.lineWidth = map.zoom >= 15 ? 3 : 2
-      ctx.globalAlpha = 0.85
-      ctx.stroke()
+      // the turn itself stands out; the road before and after it, where many turns lie side by side, is thin and faint
+      for (const [from, to, main] of [[0, a, false], [b, last, false], [a, b, true]]) {
+        if (to <= from) continue
+        ctx.beginPath()
+        for (let k = from; k <= to; k++) k > from ? ctx.lineTo(...pts[k]) : ctx.moveTo(...pts[k])
+        ctx.lineWidth = main ? (map.zoom >= 15 ? 3 : 2) : 1.5
+        ctx.globalAlpha = main ? 0.9 : 0.35
+        ctx.stroke()
+      }
     }
   }
   ctx.restore()

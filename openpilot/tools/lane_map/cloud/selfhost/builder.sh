@@ -33,7 +33,7 @@ while [ "$STOP" -eq 0 ]; do
   if [ -d "$WORK/uploads" ]; then
     before_list=$(find "$WORK/uploads" -name '*.npz' | wc -l)
   fi
-  if python /src/openpilot/tools/lane_map/cloud/build.py --work "$WORK" $joint; then
+  if nice -n 10 python /src/openpilot/tools/lane_map/cloud/build.py --work "$WORK" $joint; then
     after_list=""
     if [ -d "$WORK/uploads" ]; then
       after_list=$(find "$WORK/uploads" -name '*.npz' | wc -l)

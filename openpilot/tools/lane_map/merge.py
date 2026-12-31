@@ -26,6 +26,7 @@ from scipy.spatial import cKDTree
 
 from openpilot.starpilot.lane_map.geometry import (DECIMALS, FUSE_SPACING, MAX_STEP, MIN_POINTS, StationPath, kinds, project, sample_frames,
                                                    sample_weights, samples, split_runs, track_pieces, tracks)
+from openpilot.tools.lane_map import parallel
 
 REF_COVER_M = 12.0
 HEADING_TOL = math.radians(30)
@@ -189,10 +190,13 @@ def fuse(drives: list[Drive]) -> list[Fused]:
   fused = [Fused(r, {'line': [], 'edge': []}, ([], [], [])) for r in refs]
   for kind, m in (('line', 4), ('edge', 2)):
     per_ref: dict[int, list] = {}
-    for g, drv in enumerate(drives):
+
+    def seen(g, kind=kind):
+      """What drive g saw, and its grades, by reference."""
+      drv, found, slopes = drives[g], [], []
       frames = np.flatnonzero(drv.ok)
       if len(frames) < 2:
-        continue
+        return found, slopes
       d = drv.d
       kind_arrays = {k: (off, std, valid) for k, off, std, valid in
                      kinds(d['mv_lanes'], d['mv_lane_probs'], d['mv_lane_stds'], d['mv_edges'], d['mv_edge_stds'])}
@@ -220,15 +224,26 @@ def fuse(drives: list[Drive]) -> list[Fused]:
           psi_smp = psi_smp.copy()
           psi_smp[ok_sl] -= np.arctan(np.clip(slope[ok_sl], -1.0, 1.0))
       for k, st, lat, sel in assign(smp['px'], smp['py'], psi_smp):
-        per_ref.setdefault(k, []).append((st, lat, smp['w'][sel], smp['j'][sel], np.full(len(sel), g)))
+        found.append((k, (st, lat, smp['w'][sel], smp['j'][sel], np.full(len(sel), g))))
       if kind == 'line' and drv.slope is not None:
         f = frames[np.isfinite(drv.slope[frames])]
         for k, st, _, sel in assign(drv.xy[f, 0], drv.xy[f, 1], drv.psi[f]):
-          for acc, v in zip(fused[k].slope, (st, drv.slope[f][sel], ds[f][sel]), strict=True):
-            acc.append(v)
-    for k, parts in per_ref.items():
-      st, lat, w, j, grp = (np.concatenate(a) for a in zip(*parts, strict=True))
-      fused[k].tracks[kind] = tracks(st, lat, w, j, m=m, groups=grp)
+          slopes.append((k, (st, drv.slope[f][sel], ds[f][sel])))
+      return found, slopes
+
+    for found, slopes in parallel.run(seen, range(len(drives))):
+      for k, part in found:
+        per_ref.setdefault(k, []).append(part)
+      for k, part in slopes:
+        for acc, v in zip(fused[k].slope, part, strict=True):
+          acc.append(v)
+
+    def track(k, per_ref=per_ref, m=m):
+      st, lat, w, j, grp = (np.concatenate(a) for a in zip(*per_ref[k], strict=True))
+      return tracks(st, lat, w, j, m=m, groups=grp)
+
+    for k, t in zip(per_ref, parallel.run(track, per_ref), strict=True):
+      fused[k].tracks[kind] = t
   for f in fused:
     f.slope = tuple(np.concatenate(a) if a else np.zeros(0) for a in f.slope)
   return fused

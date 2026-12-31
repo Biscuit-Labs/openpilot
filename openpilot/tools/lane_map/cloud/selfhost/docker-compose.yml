@@ -33,6 +33,7 @@ services:
       LANE_MAP_ADMIN_TOKEN: ${ADMIN_TOKEN}
       BUILD_INTERVAL: ${BUILD_INTERVAL:-3600}
       JOINT_DAYS: ${JOINT_DAYS:-7}
+      LANE_MAP_WORKERS: ${LANE_MAP_WORKERS:-24}   # processes the build is spread over (never more than there are threads)
     volumes:
       - ./work:/work
     restart: unless-stopped

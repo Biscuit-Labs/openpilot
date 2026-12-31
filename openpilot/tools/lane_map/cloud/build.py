@@ -31,6 +31,7 @@ import numpy as np
 import requests
 
 from openpilot.starpilot.lane_map.extract import concat, moved_m, unpack
+from openpilot.tools.lane_map import parallel
 
 MIN_DRIVE_KM = 0.5
 MIN_MAP_MEASUREMENTS = 20  # a new drive with fewer against the map is aligned against the drives instead
@@ -255,14 +256,17 @@ def align_all(paths: list[str], joint: bool, map_dir: str | None = None):
       roads, _ = roadmap.load(roads_path)
       mi = mapmatch.MapIndex(roads)
       unmatched = []
-      for p in free:
+
+      def on_map(p, roads=roads, mi=mi) -> bool:
         D = align.Drive.load(p)
         m, _ = mapmatch.match(D, roads, mi=mi)
-        if len(m.value) >= MIN_MAP_MEASUREMENTS and _map_coverage(D, m) >= MIN_MAP_COVERAGE:
-          D.save()
-          fixed.append(p)
-        else:
-          unmatched.append(p)
+        if len(m.value) < MIN_MAP_MEASUREMENTS or _map_coverage(D, m) < MIN_MAP_COVERAGE:
+          return False
+        D.save()
+        return True
+
+      for p, ok in zip(free, parallel.run(on_map, free), strict=True):
+        (fixed if ok else unmatched).append(p)
       print(f'align: EPSG {epsg}: {len(free) - len(unmatched)} drives fully matched to the map, {len(unmatched)} partial/off-map')
       free = unmatched
       if not free:
@@ -386,7 +390,7 @@ def main():
   args.joint |= os.path.exists(joint)
   to_build = sorted(changed.union(old))
   if len(to_build) > 2:
-    workers = min(8, os.cpu_count() or 1)
+    workers = min(max(parallel.workers(), 8), 16, os.cpu_count() or 1)      # each holds a whole drive's odometry
     try:
       with ProcessPoolExecutor(max_workers=workers) as ex:
         list(ex.map(build_drive, [args.work] * len(to_build), to_build))

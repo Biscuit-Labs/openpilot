@@ -64,7 +64,7 @@ def drive_features(path: str) -> list[dict]:
 def merged_features(drives: list[str], roads_dir: str | None = None) -> list[dict]:
   """Merged lines, edges and 'road' features of the drives. With roads_dir, each UTM zone's roads are also saved
   there as roads_<epsg>.npz, for mapmatch.py."""
-  from openpilot.tools.lane_map import linetypes, merge, roadmap, turnlanes, turnpaths
+  from openpilot.tools.lane_map import linetypes, merge, parallel, roadmap, turnlanes, turnpaths
   loaded, dirs = [], []
   for path in drives:
     try:
@@ -89,7 +89,7 @@ def merged_features(drives: list[str], roads_dir: str | None = None) -> list[dic
     except (ValueError, IndexError, KeyError) as e:   # only shown: the map goes on without
       print(f'  line types: not made ({type(e).__name__}: {e})')
     out += merge.features(merged, to_latlon, looks)
-    rs = [roadmap.build(f) for f in fused]
+    rs = parallel.run(roadmap.build, fused)
     out += roadmap.features(rs, to_latlon, epsg=epsg)
     out += turnpaths.features(turnpaths.build(zone), to_latlon, epsg=epsg)
     try:

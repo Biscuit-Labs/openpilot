@@ -51,6 +51,7 @@ from scipy.sparse.linalg import cg, spsolve
 from scipy.spatial import cKDTree
 
 from openpilot.starpilot.lane_map.geometry import GPS_POS_LAG, LEVER
+from openpilot.tools.lane_map import parallel
 from openpilot.tools.lane_map.lanes import MIN_LINE_PROB as LINE_PROB, observe, LaneObservations
 from openpilot.tools.lane_map.odometry import Trajectory
 
@@ -843,29 +844,64 @@ def along(A: Drive, B: Drive, ai: int, bi: int, m: Measurements, holdout, opposi
     m.add('opp_along' if opposite else 'along', ai, [sa], bi, [pb['s'][cb]], [t], [value], SIG_OPP_ALONG if opposite else SIG_ALONG)
 
 
+class Calls:
+  """Stands in for Measurements in a worker process: keeps what is added, for the parent to add in its own order."""
+
+  def __init__(self):
+    self.calls: list[tuple] = []
+    self.n_nuis = 0
+
+  def add(self, kind, a, sa, b, sb, u, value, sigma, nuis=None):
+    self.calls.append((kind, a, sa, b, sb, u, value, sigma, nuis))
+
+  def new_nuisances(self, n: int) -> int:
+    first = self.n_nuis
+    self.n_nuis += n
+    return first
+
+  def into(self, m: Measurements):
+    first = m.new_nuisances(self.n_nuis)
+    for *rest, nuis in self.calls:
+      m.add(*rest, None if nuis is None else nuis + first)
+
+
 def measure(drives: list[Drive], holdout, aligned: bool, gate: bool = True, state: dict | None = None):
   """All measurements between drives that share road: every pair, except two map drives; a drive with itself only
   the other way. Returns the measurements, the cross-checks (not solved for), the lane group pairs and a few counts."""
   m, checks = Measurements(), Measurements()
   pairs, stats = [], {}
   state = {} if state is None else state
-  cache: dict = {}
-  for ai, A in enumerate(drives):
-    for bi in range(ai, len(drives)):
-      B = drives[bi]
-      if (A.fixed and B.fixed) or not bbox_overlap(A, B):
-        continue
-      stats['pairs'] = stats.get('pairs', 0) + 1
-      if ai != bi:
-        p = lateral_match(A, B, ai, bi, cache=cache)
-        if p is not None:
-          pairs.append(p)
-        street(A, B, ai, bi, m, holdout, aligned, gate)
-        along(A, B, ai, bi, m, holdout, False, stats, aligned, gate, cache=cache)
-      opposite_lateral(A, B, ai, bi, checks, holdout, aligned, gate)
-      if aligned:      # not before each direction is aligned in itself: all its drives are then the same bit off
-        center_line(A, B, ai, bi, m, holdout, aligned, gate, state.get('tied', False))
-      along(A, B, ai, bi, m, holdout, True, stats, aligned, gate, cache=cache)
+  cache: dict = {}      # of one drive A, whose pairs come one after the other
+
+  def pair(ab):
+    ai, bi = ab
+    A, B = drives[ai], drives[bi]
+    if (A.fixed and B.fixed) or not bbox_overlap(A, B):
+      return None
+    if cache.get('of') != ai:
+      cache.clear()
+      cache['of'] = ai
+    p, found, check, count = None, Calls(), Calls(), {'pairs': 1}
+    if ai != bi:
+      p = lateral_match(A, B, ai, bi, cache=cache)
+      street(A, B, ai, bi, found, holdout, aligned, gate)
+      along(A, B, ai, bi, found, holdout, False, count, aligned, gate, cache=cache)
+    opposite_lateral(A, B, ai, bi, check, holdout, aligned, gate)
+    if aligned:      # not before each direction is aligned in itself: all its drives are then the same bit off
+      center_line(A, B, ai, bi, found, holdout, aligned, gate, state.get('tied', False))
+    along(A, B, ai, bi, found, holdout, True, count, aligned, gate, cache=cache)
+    return p, found, check, count
+
+  for r in parallel.run(pair, [(ai, bi) for ai in range(len(drives)) for bi in range(ai, len(drives))], chunk=8):
+    if r is None:
+      continue
+    p, found, check, count = r
+    if p is not None:
+      pairs.append(p)
+    found.into(m)
+    check.into(checks)
+    for k, n in count.items():
+      stats[k] = stats.get(k, 0) + n
   resolve(pairs, drives, aligned, state)
   if aligned:
     state['tied'] = True

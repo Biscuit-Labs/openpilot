@@ -7,7 +7,7 @@ FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir numpy scipy pyproj requests cryptography pyjwt pycapnp zstandard
 
-ENV PYTHONPATH=/src PYTHONUNBUFFERED=1 OPENBLAS_NUM_THREADS=4
+ENV PYTHONPATH=/src PYTHONUNBUFFERED=1 OPENBLAS_NUM_THREADS=1
 COPY src /src
 COPY server.py builder.sh /app/
 COPY web /app/web

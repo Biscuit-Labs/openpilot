@@ -18,6 +18,8 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import requests
 
+from openpilot.tools.lane_map import parallel
+
 API = 'https://api.konik.ai'
 RETRY_H = 6.0
 GIVE_UP_DAYS = 14.0
@@ -133,7 +135,7 @@ def read_all(paths: list[str], budget_s: float = BUDGET_S) -> int:
     return 0
   session = requests.Session()
   session.headers['User-Agent'] = 'lane-map'
-  workers, new = max(min((os.cpu_count() or 2) // 2, 6), 1), 0
+  workers, new = max(min((os.cpu_count() or 2) // 2, 6), min(parallel.workers(), 16)), 0
   for i, p in enumerate(todo):
     if time.monotonic() - start > budget_s:
       print(f'video: {len(todo) - i} drives left for the next run')

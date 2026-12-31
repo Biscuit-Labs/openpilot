@@ -27,6 +27,7 @@ from scipy.ndimage import gaussian_filter1d
 from scipy.spatial import cKDTree
 
 from openpilot.starpilot.lane_map.geometry import LEVER, StationPath, project, sample_weights
+from openpilot.tools.lane_map import parallel
 
 STEP = 1.0                  # m between points of a turn path
 GRID = 0.5                  # m, passes are resampled to this
@@ -478,12 +479,12 @@ def keep_right(turn: Turn) -> Turn:
 
 def build(drives: list) -> list[Turn]:
   """The turn paths of aligned merge.Drives (one UTM zone)."""
-  passes = [p for i, drv in enumerate(drives) for p in find(drv, i)]
-  turns = [t for t in (fuse(g, drives) for g in places(passes)) if t is not None]
+  passes = [p for ps in parallel.run(lambda i: find(drives[i], i), range(len(drives))) for p in ps]
+  turns = [t for t in parallel.run(lambda g: fuse(g, drives), places(passes), chunk=4) if t is not None]
   if not turns:
     return []
   traffic = Traffic(drives)
-  return [keep_right(replace(t, oncoming=oncoming(t, traffic))) for t in turns]
+  return parallel.run(lambda t: keep_right(replace(t, oncoming=oncoming(t, traffic))), turns, chunk=4)
 
 
 def _r(a, nd):

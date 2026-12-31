@@ -10,6 +10,8 @@ from collections import deque
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 from openpilot.starpilot.car.honda.xcp_cut_in import CAMERA_PROB, Lead, snapshot_targets
 
 if TYPE_CHECKING:
@@ -184,6 +186,20 @@ def _xcp_velocity_fresh(xcp_match: dict[str, Any], now_ns: int) -> bool:
       age_s = float("inf")
   return age_s < R.XCP_R1_FRESH_MAX_S
 
+# A side-lane XCP car moving into our path becomes leadTwo before vision picks it as leadOne.
+XCP_MERGE_WINDOW = 10          # radard cycles the sideways speed is measured over
+XCP_MERGE_FRAMES = 12          # cycles in a row before it is published
+XCP_MERGE_RATE_MIN = 0.4       # m/s toward the path
+XCP_MERGE_RATE_MAX = 3.0       # faster is a track jump, not a car
+XCP_MERGE_LOOK_S = 2.5         # it must reach XCP_MERGE_PATH_M within this
+XCP_MERGE_PATH_M = 1.0
+XCP_MERGE_OFF_MAX_M = 2.8
+XCP_MERGE_MIN_D_M = 5.0
+XCP_MERGE_MAX_HEADWAY_S = 2.5
+XCP_MERGE_VREL_MAX = 2.0
+XCP_MERGE_LINE_PROB = 0.5
+XCP_MERGE_SEEN_S = 1.0         # the XCP match drops out for single cycles
+
 
 class LeadPolicyMixin:
   def _raw_cam_lead(self, track: Track, lead_prob: float) -> dict[str, Any]:
@@ -250,11 +266,13 @@ class LeadPolicyMixin:
     return left_at
 
   def _xcp_second_lead(self, output: list[dict[str, Any]], position, now_ns: int) -> dict[str, Any]:
-    """leadTwo, or the XCP car ahead of leadOne if that one needs braking first."""
+    """leadTwo, or the XCP car ahead of leadOne unless leadTwo cuts in or needs braking first."""
     one, two = output
     ahead = self._xcp_lead_ahead(one, position, now_ns)
     # radard drops a leadTwo on leadOne's own radar track, so that one counts as empty
     empty = not two.get('present', False) or two.get('radar', False) and two['radarTrackId'] == one.get('radarTrackId')
+    if one.get('present', False) and not empty and two['dRel'] < one['dRel'] - R.XCP_AHEAD_CUT_IN_M:
+      return two
     if ahead is None or self._passing(one, ahead, position):
       return two
     if not empty and two['dRel'] + two['vLead'] ** 2 / 5.0 <= ahead['dRel'] + ahead['vLead'] ** 2 / 5.0:
@@ -278,6 +296,59 @@ class LeadPolicyMixin:
       return two
     return {'dRel': car.distance, 'yRel': car.y, 'vRel': car.speed - self.v_ego, 'vLead': car.speed, 'vLeadK': car.speed, 'aLeadK': 0.0, 'aLeadTau': 0.3,
             'deprecated': {'fcw': False}, 'modelProb': 0.0, 'present': True, 'radar': True, 'radarTrackId': ident}
+
+  def _merging_second_lead(self, output: list[dict[str, Any]], model, now_ns: int) -> dict[str, Any]:
+    """leadTwo, or the nearest side-lane XCP car moving into our path unless leadTwo needs braking first. Call every cycle."""
+    one, two = output
+    merging = [t for t in self.tracks.values() if self._merging(t, model, now_ns)]
+    if one.get('present', False):
+      merging = [t for t in merging if t.dRel < one['dRel'] - R.XCP_AHEAD_CUT_IN_M]
+    if not merging:
+      return two
+    car = min(merging, key=lambda t: t.dRel)
+    if two.get('present', False) and two['dRel'] + two['vLead'] ** 2 / 5.0 <= car.dRel + car.vLead ** 2 / 5.0:
+      return two
+    return car.get_RadarState()
+
+  def _merging(self, track: Track, model, now_ns: int) -> bool:
+    if track.xcp_active:
+      track.xcp_merge_seen_ns = now_ns
+    history = track.xcp_merge_hist
+    other_car = (track.xcp_active and track.xcp_slot_key != track.xcp_merge_key or
+                 abs(track.vLead - track.xcp_merge_v) >= R.XCP_AHEAD_SAME_SLOT_V_MPS)
+    if track.xcp_active:
+      track.xcp_merge_key = track.xcp_slot_key
+    track.xcp_merge_v = track.vLead
+    path = self._path_left_at(model.position, track.dRel)
+    if other_car or path is None or history and now_ns - history[-1][0] > 0.15e9:
+      history.clear()
+      track.xcp_merge_frames = 0
+    if path is None:
+      return False
+    off = abs(track.yRel - path)
+    history.append((now_ns, off))
+    rate = (history[0][1] - off) / ((now_ns - history[0][0]) * 1e-9) if len(history) > XCP_MERGE_WINDOW else 0.0
+    moving_in = (now_ns - track.xcp_merge_seen_ns <= XCP_MERGE_SEEN_S * 1e9 and track.dRel >= XCP_MERGE_MIN_D_M and
+                 rate <= XCP_MERGE_RATE_MAX and off - rate * XCP_MERGE_LOOK_S <= XCP_MERGE_PATH_M)
+    if track.xcp_merge_frames >= XCP_MERGE_FRAMES:
+      if moving_in:
+        track.xcp_merge_ns = now_ns
+      elif now_ns - track.xcp_merge_ns > XCP_MERGE_SEEN_S * 1e9:
+        track.xcp_merge_frames = 0
+    elif (moving_in and rate >= XCP_MERGE_RATE_MIN and off <= XCP_MERGE_OFF_MAX_M and track.vRel <= XCP_MERGE_VREL_MAX and
+          self.v_ego > 3.0 and track.dRel <= max(XCP_MERGE_MAX_HEADWAY_S * self.v_ego, 25.0) and self._beside_our_lane(track, model)):
+      track.xcp_merge_frames += 1
+      track.xcp_merge_ns = now_ns
+    else:
+      track.xcp_merge_frames = 0
+    return track.xcp_merge_frames >= XCP_MERGE_FRAMES
+
+  @staticmethod
+  def _beside_our_lane(track: Track, model) -> bool:
+    if len(model.laneLines) < 3 or min(model.laneLineProbs[1], model.laneLineProbs[2]) < XCP_MERGE_LINE_PROB:
+      return False
+    left, right = (float(np.interp(track.dRel, line.x, line.y)) for line in (model.laneLines[1], model.laneLines[2]))
+    return track.vLead >= 1.0 and not left <= -track.yRel <= right
 
   def _passing(self, one: dict[str, Any], ahead: dict[str, Any], position) -> bool:
     """leadOne is driving past a car that is moving out of our lane."""

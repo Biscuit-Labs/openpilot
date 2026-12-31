@@ -288,13 +288,14 @@ XCP_FAR_BOUND_LIST_MAX_D = 60.0   # m
 #     0000002c--e09198157b t=1421-1431 (CR-V): leadOne turned left while XCP already tracked a truck stopping beyond it (118 m, 12.8 m/s); vision
 #     and the camera list first separated the truck at 1431 (45 m, 5 m/s). XCP only coasted it from 1426.7, hidden by leadOne, and renumbered it at
 #     1430, so a picked target is followed by its radar slot off the path. Closed loop: contact at 2.0 m/s before, stops with 2.0 m left with
-#     this. leadOne is never touched, and a leadTwo that needs braking first stays.
+#     this. leadOne is never touched, and a leadTwo that cuts in or needs braking first stays.
 XCP_AHEAD_LEAD: bool = True
 XCP_AHEAD_MIN_FRAMES = 20      # radard cycles in the path
 XCP_AHEAD_MIN_SPEED = 3.0      # m/s, to enter only: it was seen moving, so it is not a sign or bridge
 XCP_AHEAD_PATH_ENTER_M = 1.0
 XCP_AHEAD_PATH_STAY_M = 1.6    # the truck read up to 1.4 m off the path at 100 m
 XCP_AHEAD_MIN_GAP_M = 6.0      # past leadOne, so its own far reflection (5-7 m, see XCP_FAR_BOUND) is not a second car
+XCP_AHEAD_CUT_IN_M = 3.0       # a leadTwo this much nearer than leadOne is a cut-in and stays; less is mostly leadOne read twice
 XCP_AHEAD_HOLD_S = 4.0         # after the last in-path pick; the truck was hidden for 3 s
 XCP_AHEAD_REFOUND_D_M = 10.0   # the truck came back 6 m and 1.3 m/s off
 XCP_AHEAD_REFOUND_V_MPS = 2.0
@@ -316,6 +317,7 @@ XCP_AHEAD_OLD_PATH_S = 3.0
 XCP_AHEAD_OLD_PATH_FRAMES = 5  # radard cycles, on the old path only; with this on the new path too, 2c t=735 braked for nothing
 #   XCP_CUT_IN (replay only): a car merging in between us and leadOne, as leadTwo (xcp_cut_in.py). 0000003b--8262d0c914 t=978 (CR-V), 14 mph: XCP
 #     had an SUV 5.6 m ahead and 2.1 m aside, but leadOne stayed on the car at 13 m for 2.3 s more. leadOne is never touched.
+#     Also turns on _merging_second_lead: a side-lane car moving toward our path, before the camera's lead moves to it.
 XCP_CUT_IN: bool = True
 #   Lead-stability combo (replay evidence only, all default True; each independent, False = prior behavior; replay --fix combo turns them all on together
 #   with the guard). None of them deletes or coasts a point (D-041/D-042): hysteresis and the dwell only change WHEN a source switch happens,
@@ -780,6 +782,12 @@ class Track:
     self.xcp_path_key: Any = None  # XCP slot key that xcp_path_frames counts for
     self.xcp_path_frames = 0
     self.xcp_path_v = 0.0  # vLead at the last cycle
+    self.xcp_merge_hist: deque = deque(maxlen=XCP_MERGE_WINDOW + 1)  # (mono_ns, |yRel - path|) of the last cycles
+    self.xcp_merge_key: Any = None
+    self.xcp_merge_v = 0.0
+    self.xcp_merge_frames = 0
+    self.xcp_merge_ns = 0       # last cycle it was still moving into the path
+    self.xcp_merge_seen_ns = 0  # last cycle with an XCP match
     self.xcp_v_lead: float = float(v_lead)
     self.xcp_hold_vlead: float = float(v_lead)   # R3: the radar ground speed held after pairing loss
     self.xcp_hold_d: float = 0.0                 # Anchor-only: kinematic dRel held after pairing loss
@@ -1486,7 +1494,7 @@ def _parse_ns_int(val: Any) -> int:
 
 
 from openpilot.starpilot.car.honda import radar_lead_policy as _lead_policy
-from openpilot.starpilot.car.honda.radar_lead_policy import LeadPolicyMixin, _xcp_velocity_fresh  # noqa: F401
+from openpilot.starpilot.car.honda.radar_lead_policy import XCP_MERGE_WINDOW, LeadPolicyMixin, _xcp_velocity_fresh  # noqa: F401
 
 
 class BoschALeadPolicy(LeadPolicyMixin):
@@ -2173,6 +2181,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
       output[1] = self._xcp_second_lead(output, sm['modelV2'].position, now_ns)
     if self.xcp_assist and XCP_LEAD_POLICY and XCP_ANCHOR_ONLY and XCP_CUT_IN:
       output[1] = self._xcp_cut_in_lead(output, sm['modelV2'], now_ns)
+      output[1] = self._merging_second_lead(output, sm['modelV2'], now_ns)
     return output
 
 

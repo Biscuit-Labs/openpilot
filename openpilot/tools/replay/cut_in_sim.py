@@ -9,8 +9,9 @@ It needs the upstream planner's solver, which ./dev does not build by itself. On
   ./dev python -m SCons openpilot/starpilot/longitudinal/upstream/c_generated_code/acados_ocp_solver_pyx.so
 
 Runs this branch's upstream-planner lead MPC over the recording, with and without the merging car.
-Limits: other cars and the driving model's own braking stay as recorded, brakes follow commands after a fixed lag, and Stock Brake Feel and the
-early stop floor are left out. After the driver brakes, the driving model's braking is left out too.
+Limits: radard's second cut-in rule (`_merging_second_lead`) is not run here. Other cars and the driving model's own braking stay as recorded,
+brakes follow commands after a fixed lag, and Stock Brake Feel and the early stop floor are left out. After the driver brakes, the driving
+model's braking is left out too.
 """
 from __future__ import annotations
 

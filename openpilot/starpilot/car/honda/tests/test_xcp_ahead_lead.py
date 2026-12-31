@@ -167,6 +167,31 @@ def test_second_lead_keeps_the_one_that_needs_braking_first(two, replaced):
   assert (car.policy._xcp_second_lead([one, two], STRAIGHT, car.now_ns + CYCLE_NS) is not two) == replaced
 
 
+@pytest.mark.parametrize('one,two,replaced', [
+  ({**lead_one(), 'radar': True, 'radarTrackId': 41}, {'present': True, 'radar': False, 'radarTrackId': -1, 'dRel': 20.0, 'vLead': 26.0}, False),
+  ({**lead_one(), 'radar': True, 'radarTrackId': 41}, {'present': True, 'radar': True, 'radarTrackId': 7, 'dRel': 20.0, 'vLead': 26.0}, False),
+  ({**lead_one(), 'radar': True, 'radarTrackId': 41}, {'present': True, 'radar': False, 'radarTrackId': -1, 'dRel': 49.0, 'vLead': 14.0}, True),
+  ({**lead_one(), 'radar': True, 'radarTrackId': 41}, {'present': True, 'radar': True, 'radarTrackId': 41, 'dRel': 20.0, 'vLead': 26.0}, True),
+  ({'present': False}, {'present': True, 'radar': False, 'radarTrackId': -1, 'dRel': 20.0, 'vLead': 26.0}, True),
+])
+def test_second_lead_keeps_a_cut_in(one, two, replaced):
+  car = Car().picked()
+  car.policy._xcp_snapshot_now = {'targets': [target(d=70.0, stage='coasting')]}
+  assert (car.policy._xcp_second_lead([one, two], STRAIGHT, car.now_ns + CYCLE_NS) is not two) == replaced
+
+
+def test_second_lead_still_calls_lead_ahead_for_a_cut_in(monkeypatch):
+  car = Car().picked()
+  calls = []
+  ahead = {'present': True, 'radar': True, 'radarTrackId': 10025, 'dRel': 70.0, 'yRel': 0.0, 'vLead': 8.0}
+  monkeypatch.setattr(car.policy, '_xcp_lead_ahead', lambda *args: calls.append(args) or ahead)
+  one = {**lead_one(), 'radar': True, 'radarTrackId': 41}
+  two = {'present': True, 'radar': False, 'radarTrackId': -1, 'dRel': 20.0, 'vLead': 26.0}
+  now_ns = car.now_ns + CYCLE_NS
+  assert car.policy._xcp_second_lead([one, two], STRAIGHT, now_ns) is two
+  assert calls == [(one, STRAIGHT, now_ns)]
+
+
 def test_nothing_ahead_leaves_leadtwo_alone():
   two = {'present': True, 'radar': False, 'dRel': 52.0, 'vLead': 14.0}
   assert Car().policy._xcp_second_lead([lead_one(), two], STRAIGHT, 10**12) is two
@@ -241,3 +266,76 @@ def test_a_car_leadone_drives_past_is_dropped(one, y, path, dropped, monkeypatch
   empty = {'present': False}
   out = policy._xcp_second_lead([{'radar': True, 'radarTrackId': 1} | lead_one() | one, empty], path, 0)
   assert out is (empty if dropped else ahead)
+
+
+def lane_model(prob=0.9, lines=4):
+  lane = [SimpleNamespace(x=[0.0, 200.0], y=[y, y]) for y in (-5.4, -1.8, 1.8, 5.4)]
+  return SimpleNamespace(position=STRAIGHT, laneLines=lane[:lines], laneLineProbs=[prob] * lines)
+
+
+def drift(car, ident=47, d=20.0, v=V_EGO - 1.0, start=3.2, rate=0.8, cycles=50, side=1.0, model=None, one=None, two=None,
+          active=lambda i: True, key=lambda i: KEY, speed=None):
+  """Cycles until a car drifting in from the side lane is leadTwo, else None."""
+  car.policy.v_ego = V_EGO
+  t = car.track(d=d, v=v, y=side * start, ident=ident)
+  for i in range(cycles):
+    car.now_ns += CYCLE_NS
+    vi = speed(i) if speed else v
+    t.update(d, side * (start - rate * i * DT_MDL), vi - V_EGO, vi, True, True)
+    t.xcp_active, t.xcp_slot_key = active(i), key(i)
+    out = car.policy._merging_second_lead([one or lead_one(), two or {'present': False}], model or lane_model(), car.now_ns)
+    if out.get('radarTrackId') == ident:
+      return i
+  return None
+
+
+@pytest.mark.parametrize('side', [1.0, -1.0])
+@pytest.mark.parametrize('ident', [47, XCP_NATIVE_TRACK_ID_BASE + KEY[0]])
+def test_a_car_moving_into_our_lane_is_lead_two(side, ident):
+  cycles = drift(Car(), side=side, ident=ident)
+  assert cycles is not None and 3.2 - 0.8 * cycles * DT_MDL > 1.8  # still in its own lane
+  assert drift(Car(), one={'present': False}) is not None
+
+
+@pytest.mark.parametrize('kw', [
+  {'rate': 0.0},                                    # stays in its lane
+  {'rate': 0.2},                                    # wanders
+  {'v': V_EGO + 4.0},                               # pulls away
+  {'v': 0.0},                                       # parked: only our path bends toward it
+  {'d': 60.0},                                      # too far to matter yet
+  {'d': 48.0, 'one': lead_one(50.0), 'cycles': 40},  # leadOne read twice
+  {'active': lambda i: False},                      # camera list only
+  {'model': lane_model(prob=0.3)},
+  {'model': lane_model(lines=2)},
+  {'key': lambda i: (32, 5311 + i // 8)},           # the slot goes to another car
+  {'speed': lambda i: V_EGO - 1.0 - 6.0 * (i // 8 % 2)},
+])
+def test_not_merging(kw):
+  assert drift(Car(), **kw) is None
+
+
+def test_a_dropped_xcp_match_does_not_restart_the_merge():
+  assert drift(Car(), active=lambda i: i % 3 == 0) == drift(Car())
+
+
+def test_a_wobble_inside_the_side_lane_is_not_a_merge():
+  car = Car()
+  assert all(drift(car, start=3.2 - 0.3 * (n % 2), rate=0.6 * (-1) ** n, cycles=10) is None for n in range(8))
+
+
+def test_a_lead_two_that_needs_braking_first_stays():
+  stopped = {'present': True, 'radar': False, 'dRel': 40.0, 'vLead': 0.0}
+  assert drift(Car(), two=stopped) is None
+  assert drift(Car(), two=stopped | {'vLead': V_EGO}) is not None
+
+
+def test_a_merge_that_is_called_off_is_dropped_after_a_second():
+  car = Car()
+  assert drift(car, cycles=40) is not None
+  t = car.policy.tracks[47]
+  held = []
+  for _ in range(40):
+    car.now_ns += CYCLE_NS
+    t.update(20.0, 2.4, -1.0, V_EGO - 1.0, True, True)
+    held.append(car.policy._merging(t, lane_model(), car.now_ns))
+  assert held[5] and not held[-1]

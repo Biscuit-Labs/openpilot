@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 import openpilot.starpilot.car.honda.radar as radar_mod
+from openpilot.starpilot.car.honda.tests.test_near_newborn_bound import Rig
 from openpilot.starpilot.car.honda.xcp_cut_in import CutInDetector, Lead, Target, snapshot_targets
 
 PATH_X, STRAIGHT = [0.0, 50.0, 100.0], [0.0, 0.0, 0.0]
@@ -123,6 +124,22 @@ def test_radard_keeps_a_stopped_car_farther_ahead():
 @pytest.mark.parametrize('kw', [{'camera_moves': False}, {'one_id': 10005}, {'late_ns': 400_000_000}])
 def test_radard_leaves_the_second_lead_alone(kw):
   assert not any(two['present'] for two in Car().run(**kw))
+
+
+@pytest.mark.parametrize('switch', [True, False])
+def test_one_switch_runs_both_cut_in_rules(switch, monkeypatch):
+  monkeypatch.setattr(radar_mod, 'XCP_CUT_IN', switch)
+  rig = Rig()
+  rig.policy = radar_mod.BoschALeadPolicy(xcp_assist=True)
+  squeezing, merging = {'present': True, 'dRel': 6.0}, {'present': True, 'dRel': 9.0}
+  monkeypatch.setattr(rig.policy, '_xcp_second_lead', lambda out, *_: out[1])
+  monkeypatch.setattr(rig.policy, '_xcp_cut_in_lead', lambda *_: squeezing)
+  monkeypatch.setattr(rig.policy, '_merging_second_lead', lambda out, *_: merging if out[1] is squeezing else out[1])
+  rig.step()
+  monkeypatch.setattr(radar_mod, 'XCP_LEAD_POLICY', True)
+  monkeypatch.setattr(radar_mod, 'XCP_ANCHOR_ONLY', True)
+  rig.sm.msgs['modelV2'].position = SimpleNamespace(x=PATH_X, y=STRAIGHT)
+  assert (rig.policy.leads(rig.sm, rig.radar, V_EGO)[1] is merging) == switch
 
 
 def test_no_snapshot_and_targets_without_an_id():

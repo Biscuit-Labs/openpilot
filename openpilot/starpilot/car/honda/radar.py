@@ -19,6 +19,7 @@ from openpilot.starpilot.car.honda.radar_camera_slow_bound import CameraSlowBoun
 from openpilot.starpilot.car.honda.radar_camera_witness import (CAMERA_PROB_MIN, RADAR_TO_CAMERA, TREND_SAMPLES,
                                                                CameraWitness, camera_contradiction, camera_passed_ratio,
                                                                closing_ttc, range_slope, urgent)
+from openpilot.starpilot.car.honda.xcp_cut_in import CutInDetector
 
 if TYPE_CHECKING:
   from openpilot.selfdrive.controls.radard import KalmanParams
@@ -313,6 +314,9 @@ XCP_AHEAD_PASSING_A = -0.5     # m/s^2
 #     without this, stops 0.3-0.6 m short with it, also when revealed 0.5 s later (contact at 1.0 m/s with 2 s instead of 3 s).
 XCP_AHEAD_OLD_PATH_S = 3.0
 XCP_AHEAD_OLD_PATH_FRAMES = 5  # radard cycles, on the old path only; with this on the new path too, 2c t=735 braked for nothing
+#   XCP_CUT_IN (replay only): a car merging in between us and leadOne, as leadTwo (xcp_cut_in.py). 0000003b--8262d0c914 t=978 (CR-V), 14 mph: XCP
+#     had an SUV 5.6 m ahead and 2.1 m aside, but leadOne stayed on the car at 13 m for 2.3 s more. leadOne is never touched.
+XCP_CUT_IN: bool = True
 #   Lead-stability combo (replay evidence only, all default True; each independent, False = prior behavior; replay --fix combo turns them all on together
 #   with the guard). None of them deletes or coasts a point (D-041/D-042): hysteresis and the dwell only change WHEN a source switch happens,
 #   the stop bound is min-only on dRel.
@@ -1602,6 +1606,7 @@ class BoschALeadPolicy(LeadPolicyMixin):
     self._xcp_snapshot_now: dict[str, Any] | None = None
     self.xcp_ahead: tuple[Any, int, dict[str, Any]] | None = None  # _xcp_lead_ahead: radar key, ns of the last in-path pick, lead
     self.xcp_ahead_paths: deque = deque()  # _old_path: (ns, model path, m driven up to then)
+    self.xcp_cut_in = CutInDetector()
     self.xcp_range = XcpRangeAuthority()
     # R4: shadow witness/slow-bound that always see the raw camera lead, so an unpaired track can
     # publish exactly the assist-off value (their state kept warm through the paired stretches).
@@ -2166,6 +2171,8 @@ class BoschALeadPolicy(LeadPolicyMixin):
       self._last_published_lead_one_ns = now_ns
     if self.xcp_assist and XCP_LEAD_POLICY and XCP_ANCHOR_ONLY and XCP_AHEAD_LEAD:
       output[1] = self._xcp_second_lead(output, sm['modelV2'].position, now_ns)
+    if self.xcp_assist and XCP_LEAD_POLICY and XCP_ANCHOR_ONLY and XCP_CUT_IN:
+      output[1] = self._xcp_cut_in_lead(output, sm['modelV2'], now_ns)
     return output
 
 

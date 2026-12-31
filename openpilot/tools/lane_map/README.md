@@ -644,3 +644,20 @@ Not driven yet, and not tried with a route that is itself wrong.
   arrow not seen from far across the road should not count against it (`turnlanes.REACH`, 7 m).
 - **ONLY and straight arrows** are readable in the strip and not looked for. They tell a turn-only lane from a shared one.
 - MUTCD (3B.20) asks for two arrows in a turn lane, one where it is full width and one near the stop line: one alone is a sign of a miss.
+
+## Darting in curves (route 91, 2026-12-30)
+
+Blend was at full strength. In three bends (6:05, 9:14, 32:18) the map's lines ran wide of the camera's on the way in, by over a metre
+at 22 m ahead, and held the car out; past 0.5 m apart the map was dropped in one frame, the pull was gone and the wheel went in at once.
+
+- Nothing shifts the map in general: over routes 91, 8a and 89 it lags the camera by 0.02-0.07 s, or 0.4-0.9 m along the road. How far
+  along it is, the car cannot tell on a straight; the bend shows it.
+- `assist.py` now takes the map's share down from 0.2 m apart to none at 0.5, and lets it come in 1 s and go in 0.5 s, never at once.
+  Replayed (the lines' certainty ahead is not logged, so Blendful is repeated only roughly, r 0.88), the fastest let-go in those bends
+  falls from 1.3-1.4 to 0.5-1.0 m/s³, without the map 0.5-0.6.
+- Most of the pull outward is Blendful's own: 0.40 of 0.50 m/s² at 9:14 is there without a map, 0.27 of 0.46 at 32:18, 0.12 of 0.33 at
+  6:05. Over all curves the wobble of its correction falls by 8 % only, 0.038 to
+  0.035 m/s²; without a map it is 0.034.
+- Not changed: Turn Assist follows the unevenness of a path's curvature (5:47: -0.26 to +0.55 m/s² within 2 s in a steady bend).
+
+Not driven yet.

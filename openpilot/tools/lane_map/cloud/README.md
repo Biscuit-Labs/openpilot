@@ -39,6 +39,9 @@ deploy again after changing them. The page checks for a new map every minute. Li
 shades the areas the map covers. From zoom 15 lane lines show as painted, yellow or white and dashed or solid, where a
 drive's video was read. Those no video shows are purple, like the road edges.
 
+The same port answers `https://` too, because browsers often switch to it on their own. The certificate is self-signed
+(`data/.meta/tls.pem`), so the browser warns once; choose to continue. Devices and Galaxy keep using `http://`.
+
 It needs no login, like `/v1/map` itself, and shows roads only: uploaded drives, with their GPS tracks and times, stay
 behind the admin token. The browser loads the street map from openstreetmap.org, which therefore sees the area being
 viewed; without internet the lane lines still show on a plain background. The Cloudflare Worker has no web map.

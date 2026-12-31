@@ -14,6 +14,10 @@ instead of an R2 bucket, plus a web map at /. Devices, Galaxy and build.py canno
 Store layout under LANE_MAP_DATA (default /data), the bucket's keys as paths:
   devices/<dongle>.json, uploads/<dongle>/<route>/<segment>.npz, map/index.json, map/tiles/<lat>_<lon>.json
   .meta/<key>.json                          an upload's custom metadata (format, uploaded)
+  .meta/tls.pem                             the key and self-signed certificate for https
+
+The port answers http and https alike: browsers like to turn http:// into https://. The certificate is the server's
+own, so a browser warns once and then opens the page.
 
 Environment: ADMIN_TOKEN (required for /v1/admin), ALLOW_DONGLES (comma-separated, or * for any device),
 MAX_UPLOAD_BYTES (default 8 MiB), LANE_MAP_DATA, PORT (default 8080), GALAXY_JS (Galaxy's web/js, default web/galaxy,
@@ -25,18 +29,22 @@ import json
 import os
 import re
 import signal
+import socket
+import ssl
 import sys
 import tempfile
 import threading
 import time
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import jwt
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
-from cryptography.hazmat.primitives.serialization import load_pem_public_key
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat, load_pem_public_key
 
 DONGLE = re.compile(r'^[0-9a-f]{16}$')
 SEGMENT = re.compile(r'^((?:[0-9a-f]{8}--[0-9a-f]{10})|(?:\d{4}-\d{2}-\d{2}--\d{2}-\d{2}-\d{2}))--(\d{1,6})$')
@@ -47,6 +55,9 @@ MAX_JSON_BYTES = 16 * 1024
 MAX_ADMIN_PUT_BYTES = 64 * 1024 * 1024
 LIST_PAGE = 1000
 SOCKET_TIMEOUT_S = 60
+CERT_DAYS = 825  # the longest Apple accepts
+CERT_RENEW_DAYS = 30
+TLS_HANDSHAKE = b'\x16'  # first byte of a TLS connection, never of an HTTP request
 GZIP_MIN_BYTES = 512
 GZIP_CACHE_MAX = 128
 _GZIP_TYPES = ('application/json', 'text/javascript', 'text/css', 'text/html')
@@ -425,12 +436,66 @@ class Handler(BaseHTTPRequestHandler):
     raise HttpError(404, 'not found')
 
 
+def make_cert() -> bytes:
+  """A new key and self-signed certificate, as one PEM."""
+  key = ec.generate_private_key(ec.SECP256R1())
+  name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, 'lane-map')])
+  now = datetime.now(timezone.utc)
+  cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+          .serial_number(x509.random_serial_number())
+          .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=CERT_DAYS - 1))
+          .add_extension(x509.SubjectAlternativeName([x509.DNSName('lane-map')]), critical=False)
+          .add_extension(x509.ExtendedKeyUsage([x509.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+          .sign(key, hashes.SHA256()))
+  return key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()) + cert.public_bytes(Encoding.PEM)
+
+
+def tls_context() -> ssl.SSLContext:
+  """TLS with the certificate kept in the store, so a browser's exception for it outlives a restart."""
+  path = os.path.join(META, 'tls.pem')
+  try:
+    with open(path, 'rb') as f:
+      left = x509.load_pem_x509_certificate(f.read()).not_valid_after_utc - datetime.now(timezone.utc)
+    fresh = left > timedelta(days=CERT_RENEW_DAYS)
+  except (FileNotFoundError, ValueError):
+    fresh = False
+  if not fresh:
+    write_atomic(path, make_cert())
+  ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+  ctx.load_cert_chain(path)
+  ctx.set_alpn_protocols(['http/1.1'])
+  return ctx
+
+
+class Server(ThreadingHTTPServer):
+  daemon_threads = True
+  tls: ssl.SSLContext | None = None
+
+  def finish_request(self, request, client_address):
+    # runs in the connection's own thread, so a slow client holds up nobody
+    request.settimeout(SOCKET_TIMEOUT_S)
+    try:
+      first = request.recv(1, socket.MSG_PEEK)
+    except OSError:
+      return
+    if self.tls is None or first != TLS_HANDSHAKE:
+      return super().finish_request(request, client_address)
+    try:
+      with self.tls.wrap_socket(request, server_side=True) as conn:
+        super().finish_request(conn, client_address)
+    except (ssl.SSLError, ConnectionError, TimeoutError) as e:  # e.g. a browser that does not trust the certificate yet
+      print(f'{now_iso()} {client_address[0]} https: {e}', file=sys.stderr, flush=True)
+
+
 def main():
   os.makedirs(DATA, exist_ok=True)
   if not ADMIN_TOKEN:
     print('warning: ADMIN_TOKEN is not set; /v1/admin is closed and build.py cannot run', file=sys.stderr)
-  server = ThreadingHTTPServer(('0.0.0.0', int(os.environ.get('PORT', 8080))), Handler)
-  server.daemon_threads = True
+  server = Server(('0.0.0.0', int(os.environ.get('PORT', 8080))), Handler)
+  try:
+    server.tls = tls_context()
+  except (OSError, ValueError) as e:
+    print(f'warning: no https, only http: {e}', file=sys.stderr)
 
   def _stop(signum, _frame):
     print(f'lane-map host stopping on signal {signum}', file=sys.stderr, flush=True)

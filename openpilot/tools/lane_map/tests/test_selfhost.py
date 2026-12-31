@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import re
+import ssl
 import threading
 import urllib.error
 import urllib.request
@@ -25,7 +26,8 @@ def base(tmp_path, monkeypatch):
   spec = importlib.util.spec_from_file_location('selfhost_server', SELFHOST / 'server.py')
   module = importlib.util.module_from_spec(spec)
   spec.loader.exec_module(module)
-  server = ThreadingHTTPServer(('127.0.0.1', 0), module.Handler)
+  server = module.Server(('127.0.0.1', 0), module.Handler)
+  server.tls = module.tls_context()
   threading.Thread(target=server.serve_forever, daemon=True).start()
   yield f'http://127.0.0.1:{server.server_port}'
   server.shutdown()
@@ -64,6 +66,18 @@ def test_page_and_every_module_it_imports_are_served(base):
         assert re.search(rf'export (?:const|class|function) {name.strip()}\b', imported), (target, name)
       todo.append(target)
   assert base + '/galaxy/js/navigation-map.js' in seen
+
+
+def test_the_same_port_answers_https(base, tmp_path):
+  trust = ssl.create_default_context(cafile=str(tmp_path / '.meta/tls.pem'))
+  trust.check_hostname = False
+  url = base.replace('http://', 'https://') + '/v1'
+  with urllib.request.urlopen(url, timeout=5, context=trust) as r:
+    assert json.load(r)['service'] == 'lane-map'
+  # a browser that refuses the certificate leaves the server running, for http too
+  with pytest.raises(urllib.error.URLError):
+    urllib.request.urlopen(url, timeout=5)
+  assert json.loads(get(base + '/v1')[0])['service'] == 'lane-map'
 
 
 def test_deploy_ships_the_galaxy_modules():

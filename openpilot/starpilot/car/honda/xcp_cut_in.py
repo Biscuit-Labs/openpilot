@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-MIN_SPEED = 2.0  # m/s, the car's own; slower things beside us are signs, parked cars or a queue
+MIN_SPEED = 2.0  # m/s, the car's own, to be picked; slower things beside us are signs, parked cars or a queue
 MIN_DISTANCE, MIN_BEFORE_LEAD = 1.0, 4.0  # m, from us and nearer than the lead
 ENTER_OFFSET, STAY_OFFSET = 2.2, 2.6  # m from the middle of our path; two cars side by side in their own lanes are about 3.5 m apart
 CAMERA_PROB = 0.9
@@ -107,8 +107,7 @@ class CutInDetector:
     for t in targets:
       # The model path is right positive, radar left positive.
       offset = abs(t.y + float(np.interp(t.distance, path_x, path_y)))
-      if (t.age < MAX_READING_AGE and MIN_DISTANCE < t.distance < lead.distance - MIN_BEFORE_LEAD and v_ego + t.v_rel > MIN_SPEED and
-          offset < STAY_OFFSET):
+      if (t.age < MAX_READING_AGE and MIN_DISTANCE < t.distance < lead.distance - MIN_BEFORE_LEAD and offset < STAY_OFFSET):
         near[t.track_id] = (t, offset)
 
     if self.car is not None:
@@ -117,7 +116,7 @@ class CutInDetector:
       elif now - self._seen > LOST_AFTER or lead.distance < self.car.distance + MIN_BEFORE_LEAD:
         self.car = None  # gone, or openpilot has made it the lead
     if self.car is None:
-      ready = {i for i, (_, offset) in near.items() if leaving and offset < ENTER_OFFSET}
+      ready = {i for i, (t, offset) in near.items() if leaving and offset < ENTER_OFFSET and v_ego + t.v_rel > MIN_SPEED}
       self._since = {i: self._since.get(i, now) for i in ready}
       confirmed = [near[i][0] for i, since in self._since.items() if now - since >= CONFIRM - 1e-6]
       if not confirmed:

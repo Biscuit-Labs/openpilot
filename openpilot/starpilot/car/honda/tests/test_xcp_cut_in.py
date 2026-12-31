@@ -58,6 +58,15 @@ def test_things_that_stand_still_and_old_readings_are_ignored():
   assert first(drive(age=0.4)) is None
 
 
+def test_a_picked_car_that_brakes_to_a_stop_is_kept():
+  detector = CutInDetector()
+  for i in range(160):
+    t = i * 0.05
+    speed = min(5.5, max(0.0, 5.5 - 2.0 * (t - 3.0)))
+    car = detector.step(t, V_EGO, Lead(13.0, 5.5, 0.0), [Target(2, 5.5, speed - V_EGO, -2.0, 0.0, 2)], 13.0 - min(2.5 * t, 7.5), PATH_X, STRAIGHT)
+  assert car is not None and car.speed == 0.0
+
+
 def test_it_ends_when_the_car_is_gone_or_has_become_the_lead():
   assert max(t for t, car in drive(car_until=3.0) if car is not None) < 3.6
   assert max(t for t, car in drive(lead_until=3.0) if car is not None) < 3.6
@@ -101,9 +110,14 @@ def test_radard_publishes_it_as_the_second_lead():
 
 
 def test_radard_keeps_a_nearer_second_lead_and_replaces_a_farther_one():
-  near = {'present': True, 'dRel': 4.0, 'radar': False, 'radarTrackId': -1}
+  near = {'present': True, 'dRel': 4.0, 'vLead': 5.5, 'radar': False, 'radarTrackId': -1}
   assert Car().run(two=near)[-1] is near
   assert Car().run(two=near | {'dRel': 30.0})[-1]['dRel'] == 5.5
+
+
+def test_radard_keeps_a_stopped_car_farther_ahead():
+  stopped = {'present': True, 'dRel': 10.0, 'vLead': 0.0, 'radar': True, 'radarTrackId': 10007}
+  assert Car().run(two=stopped)[-1] is stopped
 
 
 @pytest.mark.parametrize('kw', [{'camera_moves': False}, {'one_id': 10005}, {'late_ns': 400_000_000}])

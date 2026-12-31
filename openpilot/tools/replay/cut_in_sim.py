@@ -94,9 +94,9 @@ def find_cut_ins(frames: list[Frame]) -> list[CutIn | None]:
 def cut_in_spans(cut_ins: list[CutIn | None]) -> list[tuple[int, int]]:
   """(first, end) of every merging car."""
   out = []
-  for i, car in enumerate(cut_ins):
+  for i, (before, car) in enumerate(zip([None, *cut_ins], cut_ins, strict=False)):
     if car is not None:
-      if out and out[-1][1] == i and cut_ins[i - 1].track_id == car.track_id:
+      if before is not None and before.track_id == car.track_id:
         out[-1] = out[-1][0], i + 1
       else:
         out.append((i, i + 1))
@@ -222,7 +222,9 @@ def main() -> None:
 
   print(f"merging cars: {len(events)} in {len(frames) * DT / 60:.0f} min")
   for first, end, w in events:
-    f, car, after = frames[first], found[first], became_lead(frames, first, found[first])
+    f, car = frames[first], found[first]
+    assert car is not None
+    after = became_lead(frames, first, car)
     pedal = next((g.t - f.t for g in frames[first:first + round(4.0 / DT)] if g.pedal), None)
     seconds = f.t - route_start
     print(f"  {int(seconds // 60)}:{seconds % 60:04.1f} {f.v * 2.237:3.0f} mph |",

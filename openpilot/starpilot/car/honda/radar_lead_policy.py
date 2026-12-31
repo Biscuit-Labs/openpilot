@@ -274,7 +274,7 @@ class LeadPolicyMixin:
     ident = XCP_NATIVE_TRACK_ID_BASE + car.slot
     # radard drops a leadTwo on leadOne's own radar track, so that one counts as empty
     empty = not two.get('present', False) or two.get('radar', False) and two['radarTrackId'] == one.get('radarTrackId')
-    if one.get('radarTrackId') == ident or not empty and two['dRel'] <= car.distance:
+    if one.get('radarTrackId') == ident or not empty and two['dRel'] + two['vLead'] ** 2 / 5.0 <= car.distance + car.speed ** 2 / 5.0:
       return two
     return {'dRel': car.distance, 'yRel': car.y, 'vRel': car.speed - self.v_ego, 'vLead': car.speed, 'vLeadK': car.speed, 'aLeadK': 0.0, 'aLeadTau': 0.3,
             'deprecated': {'fcw': False}, 'modelProb': 0.0, 'present': True, 'radar': True, 'radarTrackId': ident}

@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import gzip
 import hashlib
 from contextlib import nullcontext
 from http.cookies import SimpleCookie
@@ -1228,14 +1229,18 @@ def make_server(*, port=8082, host='127.0.0.1', monitor=None, owner=None, crashe
           self.json(400, {'error': 'Invalid tile'})
           return
         try:
-          body = lane_map_owner().aligned_tile(match.group(1))
+          body = lane_map_owner().aligned_view(match.group(1))
         except ValueError:
           self.json(400, {'error': 'Invalid tile'})
         except OSError:
           self.json(404, {'error': 'Tile is not downloaded'})
         else:
           if self.require_session():
-            self.respond(200, body, 'application/json', cache_control='private, max-age=300')
+            # the page names the tile's version (?v=), so what it got once stays right
+            keep = 'private, max-age=2592000, immutable' if urlsplit(self.path).query else 'private, max-age=300'
+            packed = self.accepts_gzip()
+            self.respond(200, body if packed else gzip.decompress(body), 'application/json', cache_control=keep,
+                         asset_headers={'Vary': 'Accept-Encoding', **({'Content-Encoding': 'gzip'} if packed else {})})
       elif path == '/api/navigation/offline':
         if not self.require_session():
           return

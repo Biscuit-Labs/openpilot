@@ -5,18 +5,26 @@
   segment(name)     one segment's lane lines and road edges (GPS-placed preview)
   aligned_index()   the shared aligned map's tiles downloaded for this area, if any
   aligned_tile(key) one of those tiles
+  aligned_view(key) what the page draws of it, gzipped
   tailscale()       tailnetd's status (starpilot/tailnet), for the Tailscale card
   tailscale_action  turn Tailscale on or off, or log this device out of its tailnet
 """
+import gzip
 import json
 import math
 import os
 import threading
+import time
+from collections import OrderedDict
 
 from openpilot.starpilot.lane_map import store
 from openpilot.starpilot.lane_map.geometry import coarse_path
 
-MAX_SUMMARY_READS = 100  # previews parsed per status call; the rest follow on the next poll
+SUMMARY_READ_S = 1.5  # spent reading previews per status call; the page asks again at once for the rest
+SUMMARIES_FILE = 'summaries.json'  # in the store: read from the previews, which takes the device 9 s for 2000 of them
+SUMMARIES_VERSION = 1              # of what a summary holds
+DRAWN = ('path', 'line', 'edge')   # kinds the page draws; the rest of a tile, for the car, is a third of it
+VIEWS_KEPT = 256
 MAX_TILE_BYTES = 8 * 1024 * 1024
 
 
@@ -30,6 +38,10 @@ class LaneMapSource:
     self._params = None
     self._lock = threading.Lock()
     self._summaries: dict[str, tuple[int, dict]] = {}
+    self._summaries_read = False       # the ones saved before
+    self._summaries_saved = True       # as they are now
+    self._views_lock = threading.Lock()
+    self._views: OrderedDict[tuple, bytes] = OrderedDict()
 
   def params(self):
     if self._params is None:
@@ -40,13 +52,35 @@ class LaneMapSource:
         self._params = Params()
     return self._params
 
+  def _load_summaries(self):
+    self._summaries_read = True
+    try:
+      with open(store.path(SUMMARIES_FILE), 'rb') as f:
+        saved = json.loads(f.read())
+      if saved['version'] == SUMMARIES_VERSION:
+        self._summaries = {name: (int(mtime), s) for name, (mtime, s) in saved['summaries'].items()
+                           if s['name'] == name and len(s['bbox']) == 4 and isinstance(s['path'], list)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+      pass       # read from the previews again
+
+  def _save_summaries(self):
+    self._summaries_saved = True         # once, also if it fails: it only saves time
+    try:
+      store.write_atomic(store.path(SUMMARIES_FILE),
+                         json.dumps({'version': SUMMARIES_VERSION, 'summaries': self._summaries}, separators=(',', ':')).encode())
+    except (OSError, ValueError):
+      pass
+
   def _summaries_now(self) -> tuple[list[dict], bool]:
     names = store.names('preview', '.json')
     complete = True
-    reads = 0
     with self._lock:
+      if not self._summaries_read:
+        self._load_summaries()
+      until = time.monotonic() + SUMMARY_READ_S
       for gone in set(self._summaries) - names:
         del self._summaries[gone]
+        self._summaries_saved = False
       for name in sorted(names, key=store.segment_key, reverse=True):
         try:
           mtime = os.stat(store.path('preview', name + '.json')).st_mtime_ns
@@ -55,10 +89,9 @@ class LaneMapSource:
         cached = self._summaries.get(name)
         if cached is not None and cached[0] == mtime:
           continue
-        if reads >= MAX_SUMMARY_READS:
+        if time.monotonic() > until:
           complete = False
-          continue
-        reads += 1
+          break
         p = store.read_preview(name)
         bbox = p.get('bbox') if isinstance(p, dict) else None
         if (not isinstance(bbox, list) or len(bbox) != 4 or
@@ -69,6 +102,9 @@ class LaneMapSource:
           'name': name, 'route': route, 'segment': n, 'bbox': bbox, 'km': p.get('km', 0),
           'time': p.get('time'), 'gps_rms_m': p.get('gps_rms_m'), 'path': coarse_path(p.get('features', [])),
         })
+        self._summaries_saved = False
+      if complete and not self._summaries_saved:
+        self._save_summaries()
       # Return shallow copies so callers never mutate cached dicts outside self._lock
       out = [dict(s) for _, s in self._summaries.values()]
     out.sort(key=lambda s: (s['time'] or 0, s['route'], s['segment']), reverse=True)
@@ -210,7 +246,11 @@ class LaneMapSource:
     deg = index.get('tile_deg')
     if deg is not None and not (isinstance(deg, (int, float)) and math.isfinite(deg) and 0.001 <= float(deg) <= 1.0):
       deg = None
-    return {'host': base, 'version': str(index.get('version', '')), 'tile_deg': deg, 'tiles': tiles}
+    out = {'host': base, 'version': str(index.get('version', '')), 'tile_deg': deg, 'tiles': tiles}
+    shas = index.get('shas')
+    if isinstance(shas, dict):       # so that the browser keeps the tiles a new map did not change
+      out['shas'] = {t: shas[t] for t in tiles if isinstance(shas.get(t), str)}
+    return out
 
   def aligned_tile(self, key: str) -> bytes:
     if not store.TILE_RE.match(key):
@@ -220,3 +260,26 @@ class LaneMapSource:
     if len(data) > MAX_TILE_BYTES:
       raise ValueError('Tile too large')
     return data
+
+  def aligned_view(self, key: str) -> bytes:
+    """The features of a tile that the page draws, as gzipped JSON. Kept in memory: one takes the device about 0.2 s."""
+    if not store.TILE_RE.match(key):
+      raise ValueError('Invalid tile')
+    st = os.stat(os.path.join(store.path('map'), 'tiles', key + '.json'))
+    at = (key, st.st_mtime_ns, st.st_size)
+    with self._views_lock:
+      if at in self._views:
+        self._views.move_to_end(at)
+        return self._views[at]
+    tile = json.loads(self.aligned_tile(key))
+    if not isinstance(tile, dict) or not isinstance(tile.get('features'), list):
+      raise ValueError('Invalid tile')
+    drawn = [f for f in tile['features'] if isinstance(f, dict) and f.get('k') in DRAWN]
+    body = gzip.compress(json.dumps({'features': drawn}, separators=(',', ':')).encode(), compresslevel=5, mtime=0)
+    with self._views_lock:
+      for old in [k for k in self._views if k[0] == key]:
+        del self._views[old]
+      self._views[at] = body
+      while len(self._views) > VIEWS_KEPT:
+        self._views.popitem(last=False)
+    return body

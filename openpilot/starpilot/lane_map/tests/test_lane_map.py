@@ -1,4 +1,5 @@
 import io
+import gzip
 import json
 import math
 import os
@@ -303,6 +304,50 @@ def test_host_addresses_are_normalized_or_refused():
               'http://8.8.8.8', 'http://172.32.0.1', 'http://192.168.1.256', 'http://192.168.1.1.evil.com', 'http://10.0.0.1/x'):
     with pytest.raises(ValueError):
       normalize_host(bad)
+
+
+def test_galaxy_reads_the_plotted_segments_once(tmp_path, monkeypatch):
+  from openpilot.starpilot.galaxy import lane_map_source
+  from openpilot.starpilot.galaxy.lane_map_source import LaneMapSource
+  monkeypatch.setenv('LANE_MAP_ROOT', str(tmp_path))
+  names = [f'0000000a--0123456789--{i}' for i in range(4)]
+  body = json.dumps(preview(synthetic(), names[0])).encode()
+  for n in names:
+    store.write_atomic(store.path('preview', n + '.json'), body)
+  read, real = [], store.read_preview
+  monkeypatch.setattr(store, 'read_preview', lambda n: read.append(n) or real(n))
+  monkeypatch.setattr(lane_map_source, 'SUMMARY_READ_S', -1.0)
+  assert LaneMapSource()._summaries_now() == ([], False)      # out of time: the page asks again
+  assert not (tmp_path / 'summaries.json').exists()
+  monkeypatch.setattr(lane_map_source, 'SUMMARY_READ_S', 60.0)
+  first, complete = LaneMapSource()._summaries_now()
+  assert complete and len(first) == 4 and len(read) == 4
+  again, complete = LaneMapSource()._summaries_now()          # after a restart: from the saved ones
+  assert complete and again == first and len(read) == 4
+  os.unlink(store.path('preview', names[0] + '.json'))        # one gone, one drawn again
+  os.utime(store.path('preview', names[1] + '.json'), ns=(1, 1))
+  now, _ = LaneMapSource()._summaries_now()
+  assert len(now) == 3 and read[4:] == [names[1]]
+  (tmp_path / 'summaries.json').write_text('{"version": 1, "summaries": {"x": 3}}')
+  assert len(LaneMapSource()._summaries_now()[0]) == 3        # a broken file is not used
+
+
+def test_galaxy_sends_what_it_draws_of_a_tile(tmp_path, monkeypatch):
+  from openpilot.starpilot.galaxy.lane_map_source import LaneMapSource
+  monkeypatch.setenv('LANE_MAP_ROOT', str(tmp_path))
+  line, road = {'k': 'line', 'i': 1, 'p': [[41.6, -81.4], [41.7, -81.4]]}, {'k': 'road', 'p': [[41.6, -81.4]]}
+  tile = store.path('map', 'tiles/832_-1629.json')
+  store.write_atomic(tile, json.dumps({'features': [line, road]}).encode())
+  src = LaneMapSource()
+  got = src.aligned_view('832_-1629')
+  assert json.loads(gzip.decompress(got)) == {'features': [line]}
+  assert src.aligned_view('832_-1629') is got
+  store.write_atomic(tile, json.dumps({'features': [road]}).encode())      # a new map
+  assert json.loads(gzip.decompress(src.aligned_view('832_-1629'))) == {'features': []}
+  store.write_atomic(tile, b'[]')
+  for bad in ('832_-1629', '../x'):
+    with pytest.raises(ValueError):
+      src.aligned_view(bad)
 
 
 def test_galaxy_saves_and_checks_the_host(tmp_path, monkeypatch):

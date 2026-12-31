@@ -8,9 +8,12 @@ import { markRaw } from "../vendor/vue/vue.esm-browser.js"
 // Below this zoom only where lanes were plotted is drawn (each segment's coarse path); from it, the lane lines.
 export const DETAIL_ZOOM = 15
 const MAX_LOADED = 80          // segments kept in memory with full geometry
-const MAX_ALIGNED_TILES = 32   // aligned map tiles kept in memory (LRU)
+const MAX_ALIGNED_TILES = 192  // aligned map tiles kept in memory (LRU); a map of no more is loaded whole (preload)
+const PRELOAD_PARALLEL = 3     // of MAX_PARALLEL: what comes into view does not wait for the rest of the map
 const MAX_PARALLEL = 4
 const POLL_MS = 10000
+const MORE_MS = 100            // until the next poll while the device is still reading its plotted segments
+const TILE_TIMEOUT_MS = 30000
 const RETRY_MS = 15000         // a segment or tile that failed to load is tried again this much later
 const SEGMENT = /^(?:[0-9a-f]{8}--[0-9a-f]{10}|\d{4}-\d{2}-\d{2}--\d{2}-\d{2}-\d{2})--\d{1,6}$/
 const TILE = /^-?\d{1,4}_-?\d{1,4}$/
@@ -63,7 +66,8 @@ export function routes(segments) {
 }
 
 export class LaneLayers {
-  constructor({ fetcher = requestJson, redraw = () => {} } = {}) {
+  constructor({ fetcher = requestJson, redraw = () => {}, preload = false } = {}) {
+    this.preload = preload      // load the tiles out of view too, once those in view are there
     this.fetcher = fetcher
     this.redraw = redraw
     this.segments = []
@@ -137,6 +141,18 @@ export class LaneLayers {
     }
     this.failed.delete(key)
     return true
+  }
+  // The next tiles that are not in memory yet, the nearest to the middle of the view first.
+  loadRest(view) {
+    const index = this.alignedIndex
+    if (!this.preload || !this.show.aligned || !index?.tile_deg || index.tiles.length > MAX_ALIGNED_TILES || this.loading.size >= PRELOAD_PARALLEL) return
+    const lat = (view[0] + view[2]) / 2 / index.tile_deg - 0.5, lon = (view[1] + view[3]) / 2 / index.tile_deg - 0.5
+    const away = (key) => { const [i, j] = key.split("_").map(Number); return Math.hypot(i - lat, j - lon) }
+    const rest = index.tiles.filter((key) => !this.aligned.has(key) && !this.loading.has("tile:" + key)).sort((a, b) => away(a) - away(b))
+    for (const key of rest) {
+      if (this.loading.size >= PRELOAD_PARALLEL) break
+      if (this.wanted("tile:" + key)) this.loadTile(key)
+    }
   }
   // Called from RasterMap.draw after the imagery.
   draw(map, ctx, pixel) {
@@ -230,6 +246,17 @@ export class LaneLayers {
       }
     }
     ctx.restore()
+    this.loadRest(view)
+  }
+}
+
+// Each tile is asked for by its content's hash, so the browser fetches it again only when a new map changed it.
+export function tileFetcher(index, request = requestJson) {
+  return (path) => {
+    const key = path.match(/\/aligned\/(.+)\.json$/)?.[1]
+    if (!key) return request(path)
+    const version = index()?.shas?.[key] || index()?.version || ""
+    return request(`${path}?v=${encodeURIComponent(version)}`, { timeout: TILE_TIMEOUT_MS, request: { cache: "default" } })
   }
 }
 
@@ -284,7 +311,9 @@ export const LaneMapPage = {
   },
   mounted() {
     if (this.mode !== "local") return
-    this.layers = markRaw(new LaneLayers({ redraw: () => this.map?.requestDraw() }))
+    // not over Bluetooth, which is too slow for all of it, nor where memory is short
+    const preload = !globalThis.StarPilotApp?.bluetooth?.() && !(navigator.deviceMemory < 4)
+    this.layers = markRaw(new LaneLayers({ redraw: () => this.map?.requestDraw(), preload, fetcher: tileFetcher(() => this.layers?.alignedIndex) }))
     this._onVis = () => { if (!document.hidden && !this.closed) { clearTimeout(this.timer); this.poll() } }
     document.addEventListener("visibilitychange", this._onVis)
     this.poll()
@@ -336,7 +365,7 @@ export const LaneMapPage = {
         this.error = error?.message || "Lane map is unavailable"
         this.loaded = true
       }
-      if (!this.closed) this.timer = setTimeout(() => this.poll(), document.hidden ? POLL_MS * 6 : POLL_MS)
+      if (!this.closed) this.timer = setTimeout(() => this.poll(), document.hidden ? POLL_MS * 6 : !this.error && this.status?.complete === false ? MORE_MS : POLL_MS)
     },
     frame(bboxes) {
       if (!this.map || !bboxes.length) return false

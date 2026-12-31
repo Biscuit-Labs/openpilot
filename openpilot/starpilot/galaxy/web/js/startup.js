@@ -26,7 +26,7 @@ export async function requestJson(url, { fetcher = (...args) => fetch(...args), 
   try {
     timer = later(() => controller.abort(new DOMException("Galaxy took too long to respond", "TimeoutError")), timeout)
     return await abortable(controller.signal, async () => {
-      const response = await fetcher(url, { ...request, cache: "no-store", credentials: "same-origin", signal: controller.signal })
+      const response = await fetcher(url, { ...request, cache: request.cache || "no-store", credentials: "same-origin", signal: controller.signal })
       if (!response.ok && !withResponse) {
         const body = await response.json?.().catch(() => null)
         const error = new Error(typeof body?.error === "string" ? body.error : "Galaxy could not be reached")

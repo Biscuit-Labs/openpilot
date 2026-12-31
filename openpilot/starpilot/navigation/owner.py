@@ -42,6 +42,7 @@ DISK_TILE_BYTES = 256 * 1024 * 1024
 DISK_TILE_PRUNE_TO = 0.9  # prune to this fraction of the cap so every write past it does not rescan
 TILE_SLOTS = 16
 TILE_SLOT_WAIT_S = 5.0  # a panned-away request still holds its slot until Mapbox answers; wait instead of failing
+TILE_SHARE_WAIT_S = TILE_SLOT_WAIT_S + 8.0  # longest wait for another request's download of the same tile
 AUTOCOMPLETE_TYPES = {'poi', 'address', 'street', 'place', 'neighborhood', 'locality'}
 SUGGESTS_PER_SESSION = 50  # Mapbox starts a new billable session after this many suggestions
 MAX_FAVORITES = 100
@@ -179,6 +180,7 @@ class NavigationOwner:
     self._tiles = OrderedDict()
     self._tile_key = None
     self._tile_bytes = 0
+    self._tile_fetches: dict[tuple, threading.Event] = {}
     self.tile_cache_root: Path | None = self.root / 'tile-cache'
     self._disk_bytes: int | None = None  # counted on the first write
     self._lock = threading.RLock()
@@ -608,20 +610,42 @@ class NavigationOwner:
     with self._tile_lock:
       self._expire_tiles(key)
       cached = self._tiles.get(coordinates)
+      fetching = None
       if cached is not None:
         self._tiles.move_to_end(coordinates)
+      else:
+        fetching = self._tile_fetches.get(coordinates)
+        if fetching is None:
+          fetched = self._tile_fetches[coordinates] = threading.Event()
+    if fetching is not None:
+      # Another tab, or a pan away and back, already asked for this tile: share that download, Mapbox bills each one.
+      fetching.wait(TILE_SHARE_WAIT_S)
+      with self._tile_lock:
+        self._expire_tiles(key)
+        cached = self._tiles.get(coordinates)
+      if cached is None:
+        raise ValidationError('Map tiles are unavailable')
     if cached is not None:
       if self.read()['token'] != token:
         raise ValidationError('Map key changed; try again')
       return cached[1]
-    tile = self._disk_tile(coordinates)
-    if tile is not None:
-      self._remember_tile(key, coordinates, tile)
-      return tile
-    self.tile_budget.spend()  # stops just short of the free allowance; stored tiles are still served
+    try:
+      tile = self._disk_tile(coordinates)
+      if tile is not None:
+        self._remember_tile(key, coordinates, tile)
+        return tile
+      return self._download_tile(key, coordinates, token)
+    finally:
+      with self._tile_lock:
+        del self._tile_fetches[coordinates]
+      fetched.set()
+
+  def _download_tile(self, key, coordinates, token: str) -> bytes:
+    theme, z, x, y = coordinates
     if not self._tile_slots.acquire(timeout=TILE_SLOT_WAIT_S):
       raise ValidationError('Map is busy; try again')
     try:
+      self.tile_budget.spend()  # stops just short of the free allowance; stored tiles are still served
       started = time.monotonic()
       with self.session.get(f'https://api.mapbox.com/styles/v1/{MAP_STYLES[theme]}/tiles/512/{z}/{x}/{y}.png',
                             params={'access_token': token}, timeout=(3.05, 5.0), stream=True, allow_redirects=False) as response:
@@ -672,9 +696,13 @@ class NavigationOwner:
       return None
     try:
       with open(path, 'rb') as handle:
-        if os.fstat(handle.fileno()).st_mtime + DISK_TILE_TTL <= time.time():  # noqa: TID251 - file age
+        info, now = os.fstat(handle.fileno()), time.time()  # noqa: TID251 - file age
+        if info.st_mtime + DISK_TILE_TTL <= now:
           return None
         tile = handle.read(2 * 1024 * 1024 + 1)
+      # Pruning goes by last use. Set it here since the disk may be mounted noatime; mtime stays the download time.
+      with contextlib_suppress(OSError):
+        os.utime(path, ns=(int(now * 1e9), info.st_mtime_ns))
     except OSError:
       return None
     if len(tile) > 2 * 1024 * 1024 or tile[:8] != b'\x89PNG\r\n\x1a\n' or tile[12:16] != b'IHDR' or tile[16:24] != b'\x00\x00\x02\x00' * 2:
@@ -722,11 +750,11 @@ class NavigationOwner:
           info = entry.stat()
         except OSError:
           continue
-        rows.append((info.st_mtime, info.st_size, Path(entry.path)))
+        rows.append((info.st_atime, info.st_size, Path(entry.path)))
     return rows
 
   def _prune_disk_tiles(self) -> None:
-    # Called with the metadata lock held. Oldest downloads go first.
+    # Called with the metadata lock held. Least recently used go first.
     rows = sorted(self._disk_tiles())
     total = sum(size for _, size, _ in rows)
     for _, size, path in rows:

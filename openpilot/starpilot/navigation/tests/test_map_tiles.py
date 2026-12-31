@@ -57,6 +57,7 @@ def test_missing_key_and_busy_fail_without_network(tmp_path):
   finally:
     owner_module.TILE_SLOT_WAIT_S = wait
   assert not provider.calls
+  assert owner.tile_budget.used == 0, "a tile that was never requested does not use up the allowance"
 
 
 def test_busy_slots_wait_for_a_finishing_tile(tmp_path):
@@ -231,6 +232,50 @@ def test_disk_cache_prunes_oldest_past_the_cap(tmp_path, monkeypatch):
   names = sorted(path.name for path in root.glob('*.png'))
   assert 'light-2-0-0.png' not in names and 'light-2-3-0.png' in names
   assert owner._disk_bytes == sum(path.stat().st_size for path in root.glob('*.png')) <= len(PNG) * 3
+
+
+def test_disk_cache_keeps_tiles_still_in_use(tmp_path, monkeypatch):
+  import os
+  import time
+  monkeypatch.setattr('openpilot.starpilot.navigation.owner.DISK_TILE_BYTES', len(PNG) * 3)
+  provider = Provider()
+  owner = tile_owner(tmp_path, provider, disk=True)
+  root = tmp_path / 'tile-cache'
+  start = int(time.time()) - 1000  # noqa: TID251 - file age
+  for x in range(3):
+    owner.map_tile(2, x, 0)
+    os.utime(root / f'light-2-{x}-0.png', (start + x, start + x))
+  tile_owner(tmp_path, provider, disk=True).map_tile(2, 0, 0)
+  assert (root / 'light-2-0-0.png').stat().st_mtime == start, "viewing a tile does not extend its lifetime"
+  owner.map_tile(2, 3, 0)
+  assert {path.name for path in root.glob('*.png')} == {'light-2-0-0.png', 'light-2-3-0.png'}
+
+
+@pytest.mark.parametrize('chunks', [[PNG], [b'not png']])
+def test_simultaneous_requests_share_one_download(tmp_path, chunks):
+  import threading
+  from concurrent.futures import ThreadPoolExecutor
+  started, release = threading.Event(), threading.Event()
+
+  def hold():
+    started.set()
+    assert release.wait(5)
+
+  provider = Provider(mutate=hold, chunks=chunks)
+  owner = tile_owner(tmp_path, provider)
+  with ThreadPoolExecutor(4) as pool:
+    first = pool.submit(owner.map_tile, 2, 3, 1)
+    assert started.wait(5)
+    waiting = [pool.submit(owner.map_tile, 2, 3, 1) for _ in range(3)]
+    threading.Timer(0.2, release.set).start()
+    for request in (first, *waiting):
+      if chunks == [PNG]:
+        assert request.result(5) == PNG
+      else:
+        with pytest.raises(ValidationError):
+          request.result(5)
+  assert len(provider.calls) == owner.tile_budget.used == 1
+  assert not owner._tile_fetches
 
 
 def test_disk_write_failure_still_serves_tile(tmp_path):

@@ -939,6 +939,148 @@ def test_quicker_unwind_leaves_other_hand_backs_alone(v, wheel, plan):
   assert _after_override(v, wheel, plan, True, 3.0)[1] == _after_override(v, wheel, plan, False, 3.0)[1]
 
 
+def test_release_and_rack_end_are_for_the_accord_only(angle_file, monkeypatch):
+  seen = []
+  update = cam.AngleModeSender.update
+  monkeypatch.setattr(cam.AngleModeSender, "update", lambda self, *a, **k: (seen.extend((k["eps_release"], k["rack_end"])), update(self, *a, **k))[1])
+  ci = clarity()
+  ready(ci)
+  e4(ci, True, 5.0, 0.0)
+  assert seen and not any(seen)
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_rack_end_bounds_the_target(sign):
+  # 12-26 drive: the wheel stood at 371 deg, the target went on to 530, and the tracking monitor dropped steering
+  from opendbc.car.honda.meps.stock_status import TRACK_DEG, TRACK_REL
+  for rack_end, most in ((False, 530.0), (True, cam.RACK_TARGET_MAX_DEG)):
+    s = cam.AngleModeSender(PROFILE)
+    s.update(False, 0.0, sign * 371.0, 2.0, True)
+    for _ in range(600):
+      s.update(True, sign * 530.0, sign * 371.0, 2.0, True, 0.0, cam.ENGAGE_FADE_S, rack_end=rack_end)
+    assert s.out_angle == pytest.approx(sign * most, abs=0.1)
+    assert (abs(s.out_angle) - 371.0 > TRACK_DEG + TRACK_REL * abs(s.out_angle)) != rack_end   # the monitor's bound
+  a, b = cam.AngleModeSender(PROFILE), cam.AngleModeSender(PROFILE)
+  for k in range(600):                                                          # inside it nothing changes
+    want = sign * 400.0 * np.sin(k / 150.0)
+    assert a.update(True, want, 0.95 * want, 2.0, True) == b.update(True, want, 0.95 * want, 2.0, True, rack_end=True)
+
+
+def test_eps_override_follows_the_firmware_rule():
+  e = cam.EpsOverride()
+  assert not any(e.update(2600.0) for _ in range(4)) and e.update(-2600.0)      # 50 ms beyond 2.55 Nm, either direction
+  assert all(e.update(700.0) for _ in range(300))                               # a light hand keeps it
+  assert all(e.update(500.0) for _ in range(19)) and not e.update(500.0)        # 0.2 s below 0.6 Nm
+  e = cam.EpsOverride()
+  assert not any(e.update(t) for t in [2600.0] * 4 + [2500.0] + [2600.0] * 4)   # not in a row
+
+
+def _light_release(light_s, plan, **kw):
+  """A hand holds the wheel at 200 deg, away from the plan, then rests on it with 0.7 Nm for light_s. Returns the sender and the sent angles."""
+  s, out = cam.AngleModeSender(PROFILE), []
+  s.update(False, 0.0, plan, 3.0, True)
+  step = 2.0 * np.sign(200.0 - plan)
+  for k in range(150 + round(light_s * 100) + 100):
+    wheel = plan + step * min(k, abs(200.0 - plan) / 2.0)
+    torque = 3000.0 if k < 120 else 700.0 if k < 150 + light_s * 100 else 0.0
+    s.update(True, plan, wheel, 3.0, True, 0.0, cam.ENGAGE_FADE_S, driver_pressed=k < 150, override_follow=True, driver_torque=torque, **kw)
+    out.append(s.out_angle)
+  return s, out
+
+
+def test_release_waits_for_the_eps():
+  _, off = _light_release(1.0, 320.0)
+  s, on = _light_release(1.0, 320.0, eps_release=True)
+  assert abs(off[245] - 200.0) > 30.0                       # the target left while the EPS was still off
+  assert max(abs(a - 200.0) for a in on[150:268]) < 1.0     # it waits at the wheel, until 0.2 s after the hand is off
+  assert on[-1] > 210.0 and not s.follow_open               # and then goes to the plan
+
+
+def test_release_toward_centre_does_not_wait():
+  # the wheel springs that way itself: a target that waits is a bump back into the turn (emulator, ux6030g: 21 deg instead of 9)
+  assert _light_release(1.0, 0.0, eps_release=True)[1] == _light_release(1.0, 0.0)[1]
+
+
+def test_release_waits_until_the_target_has_met_the_wheel_but_not_forever(monkeypatch):
+  def go(wheel_after, hand=3000.0):
+    s = cam.AngleModeSender(PROFILE)
+    s.update(False, 0.0, 0.0, 3.0, True)
+    for k in range(150):
+      s.update(True, 0.0, min(200.0, 2.0 * k), 3.0, True, 0.0, cam.ENGAGE_FADE_S, driver_pressed=True, override_follow=True,
+               driver_torque=hand, eps_release=True)
+    n = 0
+    for k in range(200):
+      s.update(True, 300.0, wheel_after(k), 3.0, True, 0.0, cam.ENGAGE_FADE_S, override_follow=True, driver_torque=0.0, eps_release=True)
+      n += s.follow_open
+    return n
+  off, most = round(cam.EPS_YIELD_OFF_S / cam.DT_CTRL), round(cam.RELEASE_MEET_S / cam.DT_CTRL)
+  assert go(lambda k: 200.0, hand=2000.0) == 0                                   # the EPS never let go: nothing to wait for
+  assert go(lambda k: 200.0) == off - 1                                          # at the wheel already
+  assert off + 5 < go(lambda k: max(100.0, 200.0 - 5.0 * k)) < off + most
+  monkeypatch.setattr(cam, "RELEASE_MEET_S", 0.2)
+  assert go(lambda k: 200.0 - 4.5 * k) == pytest.approx(off + 20, abs=1)
+
+
+def _thrown_back(sign, plan, thrown):
+  """A hand holds 300 deg and lets go; the wheel springs to 280 while the plan is still further out, then the plan comes back to plan
+  and the EPS's first push throws the wheel outward again by thrown deg in 0.15 s.
+  Returns the sent angles and the wheel angles from the moment the EPS pushes again."""
+  s = cam.AngleModeSender(PROFILE)
+  s.update(False, 0.0, 0.0, 3.0, True)
+  off, out, wheels = round(cam.EPS_YIELD_OFF_S / cam.DT_CTRL), [], []
+  for k in range(150 + off + 60):
+    n = k - 150 - off
+    wheel = min(300.0, 2.0 * k) if k < 150 else 300.0 - 20.0 * min(1.0, (k - 150) / off) + thrown * float(np.clip(n / 15.0, 0.0, 1.0))
+    s.update(True, sign * (320.0 if n < 0 else plan), sign * wheel, 3.0, True, 0.0, cam.ENGAGE_FADE_S, driver_pressed=k < 150,
+             override_follow=True, driver_torque=3000.0 if k < 150 else 0.0, eps_release=True)
+    if n >= 0:
+      out.append(sign * s.out_angle)
+      wheels.append(wheel)
+  return np.array(out), np.array(wheels)
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_target_does_not_follow_a_wheel_thrown_outward(sign, monkeypatch):
+  # 12-27 drive: the EPS's first push threw the wheel outward by 20 deg, and the target went out with it
+  after, wheel = _thrown_back(sign, 100.0, 15.0)
+  monkeypatch.setattr(cam, "RELEASE_HOLD_LAG_DEG", 0.0)
+  before, _ = _thrown_back(sign, 100.0, 15.0)
+  assert wheel.max() == 295.0 and np.diff(before).max() > 0.2 and before.max() > before[0] + 3.0
+  assert np.diff(after).max() < 1e-6 and after[-1] < after[0] - 20.0   # never outward, and it goes on to the plan
+
+
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_a_wheel_far_out_takes_the_target_along(sign):
+  # a hard shove: a target that stays far behind the wheel makes the EPS push hard, and that reads as a hand
+  s = cam.AngleModeSender(PROFILE)
+  s.update(False, 0.0, 0.0, 3.0, True)
+  s.update(True, 0.0, 0.0, 3.0, True, override_follow=True, driver_torque=0.0, eps_release=True)
+  s.handback, s.active_frames, s.out_angle, s.apply_angle = True, 0, sign * 100.0, sign * 200.0
+  sent = []
+  for _ in range(60):
+    s.active_frames = 0                                    # the fade has only begun: the target belongs at the wheel
+    s.update(True, 0.0, sign * 200.0, 3.0, True, 0.0, cam.ENGAGE_FADE_S, override_follow=True, driver_torque=0.0, eps_release=True)
+    sent.append(sign * s.out_angle)
+  assert max(sent) == pytest.approx(200.0 - cam.RELEASE_HOLD_LAG_DEG, abs=1.0)
+
+
+@pytest.mark.parametrize("hand", [0.0, 1500.0])
+def test_a_swing_of_the_wheel_is_not_a_hand(hand):
+  # 2 Hz, 200 deg/s: the sensor reads +-1.1 Nm from the wheel's inertia alone, one direction for up to 0.25 s
+  s, held = cam.AngleModeSender(PROFILE), []
+  for k in range(200):
+    phase = 4.0 * np.pi * k * cam.DT_CTRL
+    torque = hand - cam.WHEEL_INERTIA * 200.0 * 4.0 * np.pi * np.cos(phase)
+    held.append((s._driver_holds(True, s._hand_torque(torque, 200.0 * np.sin(phase)), torque), abs(torque)))
+  assert any(h for h, _ in held) == bool(hand) and max(t for _, t in held) > 1100.0
+
+
+def test_a_steady_push_is_a_hand_whatever_the_wheel_speed_says():
+  s = cam.AngleModeSender(PROFILE)
+  held = [s._driver_holds(True, s._hand_torque(3000.0, 800.0 * (k % 3)), 3000.0) for k in range(40)]   # a wheel speed that jumps about
+  assert any(held) and held.index(True) <= round(cam.FOLLOW_HOLD_RAW_S / cam.DT_CTRL)
+
+
 def turn(v=2.0, stall=300.0, **kw):
   """A plan to 440 deg and back at 300 deg/s with a wheel that stalls at `stall`. Returns sent angles, wheel, plan, sender per frame."""
   s = cam.AngleModeSender(PROFILE); wheel, out = 250.0, []

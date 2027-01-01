@@ -198,6 +198,7 @@ XCP_MERGE_MIN_D_M = 5.0
 XCP_MERGE_MAX_HEADWAY_S = 2.5
 XCP_MERGE_VREL_MAX = 2.0
 XCP_MERGE_LINE_PROB = 0.5
+XCP_MERGE_OUTSIDE_M = 0.5      # published once its centre is this close to our lane line
 XCP_MERGE_SEEN_S = 1.0         # the XCP match drops out for single cycles
 
 
@@ -337,18 +338,22 @@ class LeadPolicyMixin:
         track.xcp_merge_frames = 0
     elif (moving_in and rate >= XCP_MERGE_RATE_MIN and off <= XCP_MERGE_OFF_MAX_M and track.vRel <= XCP_MERGE_VREL_MAX and
           self.v_ego > 3.0 and track.dRel <= max(XCP_MERGE_MAX_HEADWAY_S * self.v_ego, 25.0) and self._beside_our_lane(track, model)):
-      track.xcp_merge_frames += 1
+      over_line = self._outside_our_lane(track, model) <= XCP_MERGE_OUTSIDE_M
+      track.xcp_merge_frames = min(track.xcp_merge_frames + 1, XCP_MERGE_FRAMES - (not over_line))
       track.xcp_merge_ns = now_ns
     else:
       track.xcp_merge_frames = 0
     return track.xcp_merge_frames >= XCP_MERGE_FRAMES
 
-  @staticmethod
-  def _beside_our_lane(track: Track, model) -> bool:
+  def _beside_our_lane(self, track: Track, model) -> bool:
     if len(model.laneLines) < 3 or min(model.laneLineProbs[1], model.laneLineProbs[2]) < XCP_MERGE_LINE_PROB:
       return False
+    return track.vLead >= 1.0 and self._outside_our_lane(track, model) > 0.0
+
+  @staticmethod
+  def _outside_our_lane(track: Track, model) -> float:
     left, right = (float(np.interp(track.dRel, line.x, line.y)) for line in (model.laneLines[1], model.laneLines[2]))
-    return track.vLead >= 1.0 and not left <= -track.yRel <= right
+    return max(track.yRel + left, -track.yRel - right)
 
   def _passing(self, one: dict[str, Any], ahead: dict[str, Any], position) -> bool:
     """leadOne is driving past a car that is moving out of our lane."""

@@ -396,12 +396,13 @@ class CarController(CarControllerBase):
       # law. Targets go out only while 0x6A4 reports the v3 build ready (angle_ready); any other firmware ignores these frames
       # (request 0) and eps_cal_status faults it, so nothing steers.
       settings = current_settings(self.modified_eps_settings)
+      accord = self.CP.carFingerprint == CAR.HONDA_ACCORD
       self.apply_angle_raw, sent = self.angle_sender.update(
         lkas_active, actuators.steeringAngleDeg, CS.out.steeringAngleDeg, CS.out.vEgo, angle_ready,
         CS.out.steeringRateDeg, ENGAGE_FADE_S, rate_limit_deg_s=settings.angle_rate_limit_deg_s,
         driver_pressed=bool(CS.out.steeringPressed), override_follow=settings.override_follow,
         quick_unwind=settings.quick_unwind, driver_torque=CS.out.steeringTorque,
-        turn_exit=self.CP.carFingerprint == CAR.HONDA_ACCORD)
+        turn_exit=accord, eps_release=accord, rack_end=accord)
       v3_byte2 = meps_protocol.V3_DRIVE if sent else meps_protocol.V3_STANDBY
       apply_torque = self.apply_angle_raw if sent else 0
       lkas_active = sent

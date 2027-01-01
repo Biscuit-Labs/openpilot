@@ -621,6 +621,19 @@ class DriveStatsTest(unittest.TestCase):
     self.assertEqual(recovered['analysis']['failed'], 0)
     self.assertEqual(recovered['totals']['drives'], 1)
 
+  def test_drive_given_up_at_the_old_time_limit_is_counted_after_an_update(self):
+    for reason, drives in (('Analysis cancelled', 1), ('segment decode cancelled', 1), (drive_analysis.TIMED_OUT, 0)):
+      with self.subTest(reason=reason):
+        self.store.unlink(missing_ok=True)
+        refused = dict(analyzed(self.root, route('abc'), lambda: True), complete=False, reason=reason)
+        owner = self.owner(analyzer=mock.Mock(return_value=refused))
+        owner._run()
+        owner._failures['abc']['attempts'] = drive_stats.MAX_RETRY_ATTEMPTS
+        owner._save()
+        updated = self.owner(analyzer=analyzed)
+        updated._run()
+        self.assertEqual(updated.snapshot()['totals']['drives'], drives)
+
   def test_legacy_failure_gets_fresh_bounded_attempts(self):
     owner = self.owner(analyzer=lambda *args, **kwargs: {**analyzed(*args, **kwargs),
                                                        'complete': False, 'reason': 'gap'})

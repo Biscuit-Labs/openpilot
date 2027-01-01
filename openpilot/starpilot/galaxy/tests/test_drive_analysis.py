@@ -1,6 +1,7 @@
 from pathlib import Path
 import json
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -170,6 +171,33 @@ class DriveAnalysisTest(unittest.TestCase):
     self.assertEqual(snapshot['totals']['distanceMeters'], 5)
     self.assertEqual(snapshot['coverage']['partialRoutes'], 1)
     self.assertFalse(snapshot['lastDrive']['complete'])
+
+  def timed_analysis(self, count, seconds_per_segment):
+    """Analyze a drive of count segments on a device that needs seconds_per_segment for each."""
+    spacing = 500_000_000
+    segments = [write(self.root, n, [*self.sample(BASE + n * spacing, 10, True),
+                                     event('sentinel', BASE + n * spacing, type='endOfRoute' if n == count - 1 else 'endOfSegment')],
+                      kind='qlog') for n in range(count)]
+    now = [1000.0]
+    decode = drive_analysis.decode_segment
+
+    def slow(*args, **kwargs):
+      now[0] += seconds_per_segment
+      return decode(*args, **kwargs)
+
+    with mock.patch.object(drive_analysis, 'decode_segment', side_effect=slow), \
+         mock.patch.object(drive_analysis, 'time', SimpleNamespace(monotonic=lambda: now[0])):
+      return drive_analysis.analyze_recorded_route(self.root, selection(*segments), permitted=lambda: True)
+
+  def test_long_drive_on_a_slow_parked_device_is_counted(self):
+    result = self.timed_analysis(300, 1.0)
+    self.assertTrue(result['complete'], result)
+    self.assertAlmostEqual(result['distanceMeters'], 299 * 5)
+
+  def test_analysis_time_stays_bounded(self):
+    result = self.timed_analysis(20, drive_analysis.SECONDS_PER_SEGMENT + 1)
+    self.assertFalse(result['complete'] or result['partial'])
+    self.assertEqual(result['reason'], drive_analysis.TIMED_OUT)
 
   def test_cancellation_during_optional_model_metadata_never_publishes_stats(self):
     first = write(self.root, 0, [*self.sample(BASE, 10, True), *self.sample(BASE + 500_000_000, 10, True),

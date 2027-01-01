@@ -680,6 +680,12 @@ class Localizer:
             near_turns = index.turns.near(self.place, READ_SIGMA, route)
             res.place_sigma = self.place.sigma
             break
+      if near_turns:
+        # the path the car is nearest, one a person drove first: its curbs are the ones the camera has in view
+        turn = min(near_turns, key=lambda u: (u.human == 0, abs(u.offset)))
+        if self.place.curb(index.turns.paths[turn.path], X_IDXS, model.edges, model.edge_stds):
+          near_turns = index.turns.near(self.place, READ_SIGMA, route)
+          res.place_sigma = self.place.sigma
       near_turns = near_turns + index.turns.coming(self.place, near_turns, READ_SIGMA)
       res.turns = [u for u in near_turns if u.sigma <= SIGMA_MAX]
     return res

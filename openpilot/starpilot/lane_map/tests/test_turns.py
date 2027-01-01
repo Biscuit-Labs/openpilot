@@ -104,6 +104,19 @@ def test_tile_features_and_malformed_ones(monkeypatch):
   assert np.allclose(out[0].xy, path.xy, atol=0.01) and np.allclose(out[0].heading, path.heading) and np.isnan(out[0].edges[:, 1]).all()
 
 
+def test_the_oncoming_line_is_kept_clear_of_but_is_no_curb():
+  """The camera's road edge is matched with the curb (Place.curb), never with the line that steering treats as one."""
+  path = right_turn()
+  lat, lon = enu_to_latlon(path.xy[:, 0], path.xy[:, 1], 40.0, -80.0)
+  n = len(lat)
+  f = {'p': np.c_[lat, lon].tolist(), 'h': (90 - np.degrees(path.heading)).tolist(), 'c': path.curv.tolist(), 'e': [[-5.0, 2.0]] * n,
+       'o': [None] * 30 + [-1.5] * (n - 30), 'ap': list(path.core), 'a': math.degrees(path.turned), 'n': 3, 'nh': 2, 'sd': 0.2}
+  out = turns.parse([f], 40.0, -80.0)[0]
+  assert np.allclose(out.edges[30:, 0], -1.5, atol=turns.EVEN_TOL + 1e-6)
+  assert np.allclose(out.curbs[:, 0], -5.0, atol=turns.EVEN_TOL + 1e-6)
+  assert np.allclose(out.curbs[:, 1], out.edges[:, 1])
+
+
 def test_the_message_carries_it_whole():
   state = TurnState(-1.5, 0.4, 0.1, -5.0, 14.0, 0.2, 0.3, 3, 2, np.linspace(0, -0.1, len(AHEAD)))
   msg = custom.StarPilotLaneMapState.new_message()

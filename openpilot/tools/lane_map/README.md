@@ -711,3 +711,36 @@ loaded, the most even curvature that stays within 5 cm of it, so maps already on
 - `~/lane_map_data/eval_turns/smooth_eval.py` is the simulation, with its turns.
 
 Not driven yet.
+
+## The place in turns: curbs (2027-01-01)
+
+Turn Assist fades where the place is uncertain, and did so in two turns of route 96. Scored with 29 drives aligned together, each replayed
+through `Localizer` on a map built without it, in the 347 turns that map has with a driver-steered pass:
+
+- The error is brought along, not made in the turn. From the true pose 12 m before, the kinematics alone end a turn 0.17 m off across (p90
+  0.52) and 0.12 m along (0.46). What is wrong along the road on the way in is across it on the way out.
+- Before turns the camera is sure of a lane line beside the car in 13 % of the frames. The rest had only the road edge beside it.
+
+`Place.curb` matches the road edges the camera sees up to 12 m ahead with the curbs the map has beside the turn's path. Round a corner they
+say where the car is along the road too. At the true pose they are 0.14 m apart (p90 0.38) where the model's std is under 0.3 m and 0.20
+(0.55) under 0.6; less sure ones are not used. The oncoming lane's line, which steering treats as a curb on the left, is not matched
+(`TurnPath.curbs`). Nothing in the map changes. Settings were chosen on 13 drives; the other 16, with `91`, `96` and `97`, were only scored:
+
+| | 13 drives, before | after | other 16, before | after |
+|---|---|---|---|---|
+| off across, mean (m) | 0.43 | 0.38 | 0.38 | 0.35 (-8 %, 95 % interval 2-14 %) |
+| help given with the place within 0.5 m | 0.63 | 0.68 | 0.68 | 0.73 |
+| help over half with it over 0.7 m off | 0.104 | 0.100 | 0.093 | 0.087 |
+| turns better / worse by over 0.15 m | | 23 / 8 | | 22 / 8 |
+| closed loop at 70 %: widest outside, median | 0.63 | 0.61 | 0.72 | 0.56 |
+| the same, better / worse by over 0.1 m | | 23 / 9 | | 19 / 6 |
+
+With a perfect place the last but one would be 0.37. The p90 does not move (3.2 m; 2.8 with a perfect place: those turns are too fast or asked too late).
+
+The worst tenth of turns is still 1.2 m off. They come in about 1 m off along the road (0.4 in the others), and in half of them no curb is seen. Tried for that and left out:
+
+- The road's grade against the camera's pitch over the last 160 or 300 m: the roads are too flat, about 5 % of stretches place the car to a metre.
+- Every noise setting of the filter, half and double: none gains more than 2-3 %. Edge readings that share an error, less sure curbs at less
+  weight, and taking the turn's shape as evidence: nothing.
+
+Not driven yet.

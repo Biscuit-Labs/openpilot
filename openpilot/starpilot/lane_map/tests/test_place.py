@@ -5,6 +5,7 @@ import pytest
 
 from openpilot.starpilot.lane_map.geometry import GPS_POS_LAG, LEVER, WHEEL_SCALE, TIRE_GROWTH, ground_speed
 from openpilot.starpilot.lane_map.place import BE, BIAS_DOUBT, JUMP_READS, Place, wrap
+from openpilot.starpilot.lane_map.turns import TurnPath
 
 DT = 0.05
 
@@ -147,3 +148,64 @@ def test_a_car_not_taking_the_turn_is_not_placed_by_it(curvature):
   p.track.append((0.0, 0.0, 0.0, -0.3))
   p.turn(curvature, 0.2)
   assert not p.x.any()
+
+
+def corner(n=60, straight=20, r=12.0):
+  """A right turn's path, a point every metre from (0, 0) heading north, with a curb 2.5 m to its right."""
+  curv = np.where((np.arange(n) >= straight) & (np.arange(n) < straight + math.pi / 2 * r), -1.0 / r, 0.0)
+  heading = math.pi / 2 + np.r_[0.0, np.cumsum(curv[:-1])]
+  xy = np.r_[[[0.0, 0.0]], np.cumsum(np.c_[np.cos(heading), np.sin(heading)][:-1], axis=0)]
+  curbs = np.c_[np.full(n, np.nan), np.full(n, 2.5)]
+  return TurnPath(xy, heading, curv, curbs.copy(), (straight, straight + 19), -math.pi / 2, 2, 2, 0.2, curbs)
+
+
+X = np.linspace(0.0, 12.0, 9)
+
+
+def seen(path, device, psi):
+  """The right curb as the model would give it from there: m to the right at X ahead. None on the left."""
+  c = path.xy + 2.5 * np.c_[np.sin(path.heading), -np.cos(path.heading)] - device
+  ahead, right = c @ [math.cos(psi), math.sin(psi)], c @ [math.sin(psi), -math.cos(psi)]
+  ok = np.maximum.accumulate(ahead) <= ahead
+  return np.array([np.full(len(X), np.nan), np.interp(X, ahead[ok], right[ok], right=np.nan)])
+
+
+def at_corner(off, k=18):
+  path, place = corner(), Place()
+  psi = float(path.heading[k])
+  device = path.xy[k] + LEVER * np.array([math.cos(psi), math.sin(psi)])
+  place.ref = (40.0, -80.0)
+  place.x = np.array([*(device + off), psi, 0.0, 0.0, 0.0, 0.0])
+  place.P = np.diag([0.8 ** 2, 0.8 ** 2, math.radians(1) ** 2, 1.0, 1.0, 1e-6, 1e-6])
+  place.track.append((0.0, *place.x[:3]))
+  return path, place, device, psi
+
+
+@pytest.mark.parametrize('off', [(0.5, 0.0), (-0.5, 0.0), (0.0, 0.7), (0.4, -0.5)])
+def test_a_curb_round_the_corner_places_the_car_across_and_along(off):
+  path, place, device, psi = at_corner(off)
+  sigma = place.sigma
+  for _ in range(6):
+    place.curb(path, X, seen(path, device, psi), np.array([2.0, 0.2]))
+    place.driven += 2.0
+  assert np.hypot(*(place.p - device)) < 0.5 * math.hypot(*off)
+  assert place.sigma < sigma
+
+
+@pytest.mark.parametrize('spoil', ['unsure', 'another', 'unmapped', 'too soon', 'not finite'])
+def test_a_curb_that_says_nothing_moves_nothing(spoil):
+  path, place, device, psi = at_corner((0.5, 0.0))
+  edges, stds = seen(path, device, psi), np.array([2.0, 0.2])
+  if spoil == 'unsure':
+    stds[1] = 0.8
+  elif spoil == 'another':
+    edges = edges + 3.0
+  elif spoil == 'unmapped':
+    path.curbs = None
+  elif spoil == 'too soon':
+    place.curb_at = place.driven - 1.0
+  else:
+    edges[:] = np.nan
+  x, P = place.x.copy(), place.P.copy()
+  assert not place.curb(path, X, edges, stds)
+  assert np.array_equal(place.x, x) and np.array_equal(place.P, P)

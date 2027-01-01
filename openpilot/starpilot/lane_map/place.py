@@ -54,6 +54,16 @@ TURN_HEADING = math.radians(12)  # how far a car in a turn is from facing the wa
 TURN_EVERY = 2.0                # m
 TURN_CURV = 1.0 / 40            # 1/m, a gentler path says too little of where along it the car is
 TURN_BEGUN = math.radians(8)    # turned that way over the last 3 s: it is taking the turn
+# the curbs of a turn, seen by the camera. At the true pose, on 13 drives, one is 0.14 m (p90 0.38) from the map's where the
+# model's std is under 0.3 m, 0.20 (0.55) under 0.6, and no longer worth much past that
+CURB_EVERY = 2.0                # m
+CURB_STD = 0.6                  # m, the model's, past which an edge is not used
+CURB_SIGMA = 0.4                # m, one edge at one reading, however many of its points are used: they are wrong together
+CURB_X = (0.0, 12.0)            # m ahead of the device
+CURB_NEAR = 1.2                 # m: farther from the mapped curb it is another one ...
+CURB_SIGMAS = 2.5               # ... or this many of what the place may be off by, if that is less (but not under CURB_SURE)
+CURB_SURE = 0.6                 # m
+CURB_POINTS = 3
 REJECTS = 8                     # ... until this many in a row say so: then the place is wrong, not they
 JUMP = 1.0                      # m across: a reading this far off may be the wrong lane, so it takes ...
 JUMP_READS = 4                  # ... this many in a row, ...
@@ -80,6 +90,7 @@ class Place:
     self.driven = 0.0
     self.read_at = -math.inf
     self.turn_at = -math.inf
+    self.curb_at = -math.inf
     self.rejects = 0
     self.jumps: list[float] = []
 
@@ -244,6 +255,50 @@ class Place:
     ok = self._update(H, np.array([-heading_error]), np.array([[TURN_HEADING ** 2]]), 3.0, state_mask=slice(0, 3))
     self.P = before
     return ok
+
+  def curb(self, path, x: np.ndarray, edges: np.ndarray, stds: np.ndarray) -> bool:
+    """The model's road edges, (2, n) m right of the device at x ahead of it, against the curbs beside a turn's path.
+
+    Round a corner a curb says where the car is along the road too, and before one it is often all there is to see: 87 % of
+    the frames before turns have no sure lane line, and road() goes by what is beside the car only."""
+    if self.x is None or path.curbs is None or self.driven - self.curb_at < CURB_EVERY:
+      return False
+    c, s = math.cos(self.x[PSI]), math.sin(self.x[PSI])
+    fwd, right = np.array([c, s]), np.array([s, -c])
+    use = (x >= CURB_X[0]) & (x <= CURB_X[1])
+    done = False
+    for side in (0, 1):
+      if not stds[side] < CURB_STD:
+        continue
+      have = np.isfinite(path.curbs[:, side])
+      if have.sum() < CURB_POINTS:
+        continue
+      normal = np.c_[np.sin(path.heading), -np.cos(path.heading)]
+      mapped = path.xy + path.curbs[:, side, None] * normal
+      ok = use & np.isfinite(edges[side])
+      xs, ys = x[ok], edges[side][ok]
+      if len(xs) < CURB_POINTS:
+        continue
+      arm = xs[:, None] * fwd + ys[:, None] * right
+      seen = self.x[:2] + arm
+      d2 = np.sum((seen[:, None] - np.where(have[:, None], mapped, np.inf)[None]) ** 2, axis=2)
+      k = np.argmin(d2, axis=1)
+      inner = (k > 0) & (k < len(have) - 1)
+      inner &= have[np.maximum(k - 1, 0)] & have[np.minimum(k + 1, len(have) - 1)]     # past its end, nearest is not beside
+      n = normal[k]
+      miss = np.sum((seen - mapped[k]) * n, axis=1)
+      limit = np.clip(CURB_SIGMAS * np.sqrt(np.einsum('ij,jk,ik->i', n, self.P[:2, :2], n) + CURB_SIGMA ** 2), CURB_SURE, CURB_NEAR)
+      inner &= (np.abs(miss) < limit) & (d2[np.arange(len(k)), k] < CURB_NEAR ** 2)
+      if inner.sum() < CURB_POINTS:
+        continue
+      n, arm, miss = n[inner], arm[inner], miss[inner]
+      H = np.zeros((len(n), STATES))
+      H[:, E:N + 1] = n
+      H[:, PSI] = n[:, 1] * arm[:, 0] - n[:, 0] * arm[:, 1]      # turning left swings what is ahead to the left
+      done = self._update(H, -miss, np.eye(len(n)) * CURB_SIGMA ** 2 * len(n), GATE) or done
+    if done:
+      self.curb_at = self.driven
+    return done
 
   def road(self, road, project, offset: float, heading_error: float | None):
     """The lines put the device `offset` right of the matched road's axis, turned heading_error left of it.

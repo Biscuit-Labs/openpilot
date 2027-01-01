@@ -51,6 +51,7 @@ class TurnPath:
   passes: int
   human: int
   spread: float         # m
+  curbs: np.ndarray | None = None   # edges before the oncoming lane's line went in: what the camera can see (Place.curb)
 
 
 @dataclass
@@ -113,7 +114,8 @@ def even(t: TurnPath) -> TurnPath:
     return t
   slope = np.gradient(d, STEP)
   return replace(t, xy=t.xy + d[:, None] * np.c_[np.sin(t.heading), -np.cos(t.heading)], heading=t.heading - np.arctan(slope),
-                 curv=t.curv - np.gradient(slope, STEP), edges=t.edges - d[:, None])
+                 curv=t.curv - np.gradient(slope, STEP), edges=t.edges - d[:, None],
+                 curbs=None if t.curbs is None else t.curbs - d[:, None])
 
 
 def parse(features: list[dict], ref_lat: float, ref_lon: float) -> list[TurnPath]:
@@ -129,6 +131,7 @@ def parse(features: list[dict], ref_lat: float, ref_lon: float) -> list[TurnPath
       ang = float(f['a'])
       passes, human = int(f['n']), int(f['nh'])
       spread = float(f['sd'])
+      curbs = e.copy()
       if 'o' in f:      # the line to the oncoming lane, on the way out: kept clear of like a curb on the left
         o = np.array([np.nan if v is None else float(v) for v in f['o']])
         if len(o) == len(e):
@@ -139,7 +142,7 @@ def parse(features: list[dict], ref_lat: float, ref_lon: float) -> list[TurnPath
         continue
       east, north = latlon_to_enu(p[:, 0], p[:, 1], ref_lat, ref_lon)
       out.append(even(TurnPath(np.c_[east, north], np.unwrap(np.radians(90.0 - h)), c, e, (a, b), math.radians(ang),
-                               passes, human, spread)))
+                               passes, human, spread, curbs)))
     except (KeyError, TypeError, ValueError, np.linalg.LinAlgError):
       continue
   return out

@@ -35,7 +35,6 @@ LEAD_COAST_MIN_SPEED_MPS = 5.0
 LEAD_COAST_MIN_GAP_M = 10.0
 LEAD_COAST_GAP_FLOOR_M = 20.0
 LEAD_COAST_STOP_DISTANCE_M = 6.0  # the planners' STOP_DISTANCE, on top of the follow time
-LEAD_COAST_ALEADK_MAX = -0.5
 
 
 class HondaCoastRules:
@@ -134,8 +133,9 @@ class HondaCoastRules:
 
   def _lead_coast_metrics(self, v_ego, radar_state, source=None, follow_s=None):
     """The limiting lead of the plan source (lead0 -> leadOne, lead1 -> leadTwo) and its kinematics:
-    a_need (signed decel needed to hold the 1 s / 10 m gap), the minimum gap a coast at -c would reach (the lead
-    keeps its speed) and the safety floor. None when the plan is not lead-limited or the lead is absent.
+    a_need (signed decel needed to hold the 1 s / 10 m gap), the minimum gap a coast at -c would reach (a
+    braking lead keeps braking, a speeding-up lead gets no credit) and the safety floor. None when the plan is not
+    lead-limited or the lead is absent.
     source defaults to self.mpc.source: after mpc.update() that is the lead the solve was limited by."""
     source = self.mpc.source if source is None else source
     if source == LongitudinalPlanSource.lead0:
@@ -155,12 +155,18 @@ class HondaCoastRules:
       a_need = 0.0
     else:
       a_need = -(vRel ** 2) / (2.0 * (dRel - gap_min))
-    pred_min_gap = dRel - vRel ** 2 / (2.0 * c) if vRel < 0.0 else dRel
+    closing_decel = c + min(lead.aLeadK, 0.0)
+    if closing_decel <= 0.0:
+      pred_min_gap = 0.0
+    elif vRel < 0.0:
+      pred_min_gap = dRel - vRel ** 2 / (2.0 * closing_decel)
+    else:
+      pred_min_gap = dRel
     v_lead = v_ego + vRel
     gap_floor = max(1.2 * v_lead, LEAD_COAST_GAP_FLOOR_M)
     if follow_s is not None:  # never coast closer than the distance the planner itself would settle at behind this lead
       gap_floor = max(gap_floor, follow_s * v_lead + LEAD_COAST_STOP_DISTANCE_M)
-    return {'lead': lead, 'c': c, 'a_need': a_need, 'pmg': pred_min_gap, 'gfl': gap_floor}
+    return {'c': c, 'a_need': a_need, 'pmg': pred_min_gap, 'gfl': gap_floor}
 
   def _lead_coast_step(self, v_ego, radar_state, reset_state, *, standstill: bool, stopping: bool, source=None, follow_s=None):
     """Coast Behind Far Cars (HondaLeadCoast): returns the coast decel (m/s^2) while the lead rule is ACTIVE, else
@@ -175,6 +181,6 @@ class HondaCoastRules:
       return None
     if v_ego <= LEAD_COAST_MIN_SPEED_MPS or standstill or stopping or self.fcw or self._stop_forcing():
       return None
-    if m['a_need'] <= -m['c'] or m['pmg'] < m['gfl'] or m['lead'].aLeadK < LEAD_COAST_ALEADK_MAX:
+    if m['a_need'] <= -m['c'] or m['pmg'] < m['gfl']:
       return None
     return m['c']

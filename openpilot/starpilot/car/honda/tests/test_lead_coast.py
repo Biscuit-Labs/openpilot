@@ -235,6 +235,13 @@ class TestStep:
     p.mpc.source = LongitudinalPlanSource.lead0
     assert step(p, rs=radar_state(l1=lead(True, 52.0, -1.65, aLeadK=-1.0))) is None
 
+  @pytest.mark.parametrize("v_rel, a_lead, active", [(-1.65, -0.1, True), (-1.65, -0.27, False), (-1.65, -0.4, False),
+                                                     (0.5, -0.4, False), (-1.65, 1.0, True), (-4.5, 1.0, False)])
+  def test_predicted_gap_counts_the_leads_braking(self, v_rel, a_lead, active):
+    p = make_planner()
+    p.mpc.source = LongitudinalPlanSource.lead0
+    assert step(p, rs=radar_state(l1=lead(True, 52.0, v_rel, aLeadK=a_lead))) == (C if active else None)
+
   def test_pred_min_gap_below_floor_releases(self):
     # v_ego 29, dRel 30, vRel -6: a coast at -0.3 would close to 30 - 36/0.6 = -30 m, below the 1.2 s / 20 m floor
     p = make_planner()

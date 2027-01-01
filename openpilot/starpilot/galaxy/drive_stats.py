@@ -17,11 +17,14 @@ import time
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import min_date, system_time_valid
 from openpilot.starpilot.galaxy.drive_history import DriveHistory, MAX_ROOT_ENTRIES, MAX_STATS_SEGMENTS_PER_ROUTE
-from openpilot.starpilot.galaxy.drive_analysis import ANALYSIS_VERSION, recording_inventory, route_listing
+from openpilot.starpilot.galaxy.drive_analysis import ANALYSIS_VERSION, TIMED_OUT, recording_inventory, route_listing
 from openpilot.starpilot.storage import galaxy_storage_root
 
 SOURCE_LIMITATIONS = frozenset({'Route has no observed duration', 'End of route was not recorded',
                                 'Route has missing segments or logs', 'Route samples are missing or gapped'})
+
+# What a drive was given up with when every analysis had to end within two minutes. Such a drive is tried again.
+OLD_TIME_LIMIT_REASONS = frozenset({'Analysis cancelled', 'segment decode cancelled'})
 
 SCHEMA_VERSION = 1
 MAX_CACHED_ROUTES = 5000
@@ -252,7 +255,7 @@ class DriveStatsOwner:
         raise ValueError('Invalid historical totals')
       self._legacy_totals = legacy_totals
       self._legacy_imported = data.get('legacyImported') is True
-      self._failures = failures
+      self._failures = {key: failure for key, failure in failures.items() if failure['reason'] not in OLD_TIME_LIMIT_REASONS}
       self._records = records
       self._scan_incomplete = data.get('scanIncomplete') is True
       self._scanned = data.get('scanned') is True
@@ -628,7 +631,7 @@ class DriveStatsOwner:
       reasons = defaultdict(int)
       for failed in self._failures.values():
         reason = failed['reason']
-        safe = reason in SOURCE_LIMITATIONS or reason in ('OSError', 'ValueError', 'RuntimeError', 'FileNotFoundError',
+        safe = reason in SOURCE_LIMITATIONS or reason in (TIMED_OUT, 'OSError', 'ValueError', 'RuntimeError', 'FileNotFoundError',
                                                        'PermissionError', 'TimeoutError', 'RouteInputError', 'KeyError')
         reasons[reason if safe else 'route_analysis_error'] += 1
       return {'status': 'readable', 'scheduler_running': self._scheduler is not None and self._scheduler.is_alive(),

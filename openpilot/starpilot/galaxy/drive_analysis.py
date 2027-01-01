@@ -21,7 +21,11 @@ from openpilot.starpilot.models.receipt import logged_model_load
 from openpilot.starpilot.models.status import ModelVariant
 
 
-MAX_ANALYSIS_SECONDS = 30.0
+# A parked device with its screen off runs on the four small cores only, so a drive of several hours takes minutes.
+SECONDS_PER_SEGMENT = 14.0
+MIN_ANALYSIS_SECONDS = 60.0
+MAX_ANALYSIS_SECONDS = 1800.0
+TIMED_OUT = 'Analysis took too long'
 MAX_PAIR_SECONDS = 1.0
 MAX_SPEED_MPS = 70.0
 # Route bytes are processed one bounded segment at a time, never concatenated.
@@ -331,7 +335,7 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
             'distractedMoments': None, 'unresponsiveMoments': None,
             'complete': False, 'partial': False, 'reason': None, 'segmentCount': 0, 'analysisVersion': ANALYSIS_VERSION}
   segment_count = len(route.get('segments', [])) if isinstance(route, dict) else 0
-  deadline = time.monotonic() + min(120.0, max(60.0, segment_count * 14.0))
+  deadline = time.monotonic() + min(MAX_ANALYSIS_SECONDS, max(MIN_ANALYSIS_SECONDS, segment_count * SECONDS_PER_SEGMENT))
   def allowed() -> bool:
     if time.monotonic() > deadline:
       return False
@@ -555,7 +559,7 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
       result['reason'] = 'Recorded portion only; final segment unreadable' if omitted_tail else 'End of route was not recorded'
     return result
   except (_Incomplete, LocalLogUnavailable, LogDecodeError, OSError, ValueError) as error:
-    result['reason'] = str(error) or 'Route analysis unavailable'
+    result['reason'] = TIMED_OUT if time.monotonic() > deadline else str(error) or 'Route analysis unavailable'
     if (not prefer_rlog and result['reason'] in ('Route samples are missing or gapped', 'Route has no observed duration', 'End of route was not recorded') and
         isinstance(route, dict) and route.get('segments') and
         all(segment.get('files', {}).get('rlog') is True for segment in route['segments']) and permitted()):

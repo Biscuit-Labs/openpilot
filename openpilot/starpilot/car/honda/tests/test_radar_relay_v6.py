@@ -180,10 +180,11 @@ def script():
 
 
 @pytest.mark.parametrize("proto", (5, 6))
-def test_the_civic_gets_the_same_link(tmp_path, proto):
-  civic = {"car": CAR.HONDA_CIVIC_BOSCH, "radar_fw": b"36802+TBA+A160\x00\x00"}
-  assert not relay_cp(tmp_path, relay=False, **civic).flags & HondaFlags.RADAR_RELAY
-  cars = [relay_cp(tmp_path, **kwargs) for kwargs in ({}, civic)]
+@pytest.mark.parametrize(("car", "radar_fw"), ((CAR.HONDA_CIVIC_BOSCH, b"36802+TBA+A160\x00\x00"), (CAR.HONDA_ACCORD, b"36802+TVA+A160\x00\x00")))
+def test_every_patched_radar_gets_the_same_link(tmp_path, car, radar_fw, proto):
+  new = {"car": car, "radar_fw": radar_fw}
+  assert not relay_cp(tmp_path, relay=False, **new).flags & HondaFlags.RADAR_RELAY
+  cars = [relay_cp(tmp_path, **kwargs) for kwargs in ({}, new)]
   assert all(cp.flags & HondaFlags.RADAR_RELAY and cp.safetyConfigs[-1].safetyParam & 576 == 576 for cp in cars)
   accord, other = (Drive(cp, proto) for cp in cars)
   requests = 0

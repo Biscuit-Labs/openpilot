@@ -38,8 +38,8 @@ def record_frames(slot, rec):
           (0x0FFF0100 | slot, bytes(rec[22:24] + rec[28:30] + rec[6:8]) + bytes((age, rec[127])))]
 
 
-def reader(**kwargs):
-  r = ct.CanTrackReader(make_cp(), **kwargs)
+def reader(fw=b"36802+TVA+A170\x00\x00"):
+  r = ct.CanTrackReader(make_cp(fw))
   assert r.enabled
   return r
 
@@ -59,7 +59,8 @@ def test_one_track_from_its_two_frames():
   assert t["stage"] == "measured" and not t["ghost"]
 
 
-def test_same_targets_as_the_xcp_reader():
+@pytest.mark.parametrize("part", ("A170", "A160"))
+def test_same_targets_as_the_xcp_reader(part):
   rng = random.Random(1)
   for _ in range(20):
     recs = {}
@@ -68,7 +69,8 @@ def test_same_targets_as_the_xcp_reader():
       rec[2:4] = rng.randrange(256).to_bytes(2, "big")
       rec[106:108] = (rng.randrange(65536) | 0x2000).to_bytes(2, "big")
       recs[slot] = rec
-    can, xcp = reader(), XcpRadarLogger(make_cp(b"36802-TVA-A170\x00\x00"), sender_lock_path=None, shm_path=None)
+    can, xcp = (reader(f"36802+TVA+{part}\0\0".encode()),
+                XcpRadarLogger(make_cp(f"36802-TVA-{part}\0\0".encode()), sender_lock_path=None, shm_path=None))
     can.step_io(wire([f for s, rec in recs.items() for f in record_frames(s, rec)]), T0)
     for slot, rec in recs.items():
       for off, size in ((106, 2), (18, 6), (24, 6), (2, 6), (127, 2)):
@@ -128,6 +130,7 @@ def test_other_frames_are_ignored():
 @pytest.mark.parametrize(("car", "fw", "expected"), [
   (CAR.HONDA_ACCORD, b"36802+TVA+A170\x00\x00", True), (CAR.HONDA_ACCORD, b"36802-TVA-A170\x00\x00", False),
   (CAR.HONDA_ACCORD, b"36802,TVA,A170\x00\x00", False), (CAR.HONDA_CIVIC_BOSCH, b"36802-TBA-A160\x00\x00", False),
+  (CAR.HONDA_ACCORD, b"36802+TVA+A160\x00\x00", True), (CAR.HONDA_ACCORD, b"36802-TVA-A160\x00\x00", False),
   (CAR.HONDA_CIVIC_BOSCH, b"36802+TBA+A160\x00\x00", True)])
 def test_only_the_patched_radar(car, fw, expected, tmp_path):
   car_fw = [structs.CarParams.CarFw(ecu=structs.CarParams.Ecu.fwdRadar, fwVersion=fw, address=0x18DAB0F1, subAddress=0)]

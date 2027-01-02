@@ -23,12 +23,14 @@ from openpilot.starpilot.car.honda.radar_relay_settings import prepare
 
 STOCK_RADAR = b'36802-TVA-A170\x00\x00'
 PLUS_RADAR = b'36802+TVA+A170\x00\x00'
+STOCK_RADAR_A160 = b'36802-TVA-A160\x00\x00'
+PLUS_RADAR_A160 = b'36802+TVA+A160\x00\x00'
 
 
-def vehicle(car=CAR.HONDA_ACCORD, radar_fw=STOCK_RADAR, alpha_long=True):
+def vehicle(car=CAR.HONDA_ACCORD, radar_fw=STOCK_RADAR, alpha_long=True, messages=None):
   car_fw = [structs.CarParams.CarFw(ecu=structs.CarParams.Ecu.fwdRadar, fwVersion=radar_fw,
                                     address=0x18DAB0F1, subAddress=0)]
-  cp = CarInterface.get_params(car, {0: {}, 1: {}, 2: {}}, car_fw, alpha_long, False, False)
+  cp = CarInterface.get_params(car, {0: {}, 1: messages or {}, 2: {}}, car_fw, alpha_long, False, False)
   cp.carFw = car_fw
   return cp
 
@@ -165,7 +167,7 @@ class TestRadarRelayParam(unittest.TestCase):
         self.assertEqual(insight_gas_offset_enabled(cp), not relay_first)
 
   def test_settings_change_nothing_without_a_listed_radar(self):
-    for car, radar_fw in ((CAR.HONDA_ACCORD, STOCK_RADAR), (CAR.HONDA_ACCORD, b'36802,TVA,A170\x00\x00'),
+    for car, radar_fw in ((CAR.HONDA_ACCORD, STOCK_RADAR), (CAR.HONDA_ACCORD, b'36802,TVA,A170\x00\x00'), (CAR.HONDA_ACCORD, STOCK_RADAR_A160),
                           (CAR.HONDA_CIVIC_BOSCH, b'36802-TBA-A160\x00\x00'), (CAR.HONDA_CRV_5G, b'36802-TLA-A070\x00\x00')):
       with self.subTest(car=car, radar_fw=radar_fw):
         cp = vehicle(car, radar_fw)
@@ -176,6 +178,51 @@ class TestRadarRelayParam(unittest.TestCase):
           self.assertEqual(prepare(cp, p).to_dict(), before)
         finally:
           tmp.cleanup()
+
+  def test_the_accords_two_patched_radars_are_the_same_car(self):
+    def prepared(radar_fw, messages, settings):
+      cp = vehicle(radar_fw=radar_fw, messages=messages)
+      with tempfile.TemporaryDirectory() as directory:
+        p = Params(directory)
+        for key in settings:
+          p.put_bool(key, True, block=True)
+        cp = prepare(cp, p)
+      self.assertEqual(bytes(cp.carFw[0].fwVersion), radar_fw)
+      cp.carFw = []
+      return cp
+    for messages in ({0x1A3: 8}, {0x191: 8}):   # torque converter automatic, CVT
+      for settings in ((), ("RadarRelay",), ("RadarRelay", "RadarRelayOwnGas"), ("RadarRelay", "RadarRelayV5Frames")):
+        with self.subTest(messages=messages, settings=settings):
+          a170, a160 = (prepared(fw, messages, settings) for fw in (PLUS_RADAR, PLUS_RADAR_A160))
+          self.assertTrue(a160.flags & HondaFlags.RADAR_RELAY_FW)
+          self.assertEqual(bool(a160.flags & HondaFlags.RADAR_RELAY), bool(settings))
+          self.assertEqual(a160.to_dict(), a170.to_dict())
+          stock = prepared(STOCK_RADAR_A160, messages, settings)
+          self.assertFalse(stock.flags & (HondaFlags.RADAR_RELAY_FW | HondaFlags.RADAR_RELAY | HondaFlags.RADAR_OWN_GAS | HondaFlags.RADAR_RELAY_V5))
+          self.assertEqual(stock.to_dict(), prepared(STOCK_RADAR, messages, settings).to_dict())
+
+  def test_gear_of_a_cvt_with_the_relay(self):
+    # the Accord 1.5T has a CVT: its gear is in GEARBOX_CVT (0x191), and there is no GEARBOX_AUTO (0x1A3) on the bus
+    for radar_fw in (PLUS_RADAR, PLUS_RADAR_A160):
+      for address, name, transmission in ((0x191, "GEARBOX_CVT", structs.CarParams.TransmissionType.cvt),
+                                          (0x1A3, "GEARBOX_AUTO", structs.CarParams.TransmissionType.automatic)):
+        with self.subTest(radar_fw=radar_fw, name=name):
+          cp = vehicle(radar_fw=radar_fw, messages={address: 8})
+          p, tmp = params_with(True)
+          try:
+            cp = prepare(cp, p)
+          finally:
+            tmp.cleanup()
+          self.assertTrue(cp.flags & HondaFlags.RADAR_RELAY)
+          self.assertEqual(cp.transmissionType, transmission)
+          ci, packer = CarInterface(cp), CANPacker(DBC[cp.carFingerprint][Bus.pt])
+          ci.update([])
+          codes = {gear: value for value, gear in ci.CS.shifter_values.items()}
+          for i, (gear, expected) in enumerate((("P", structs.CarState.GearShifter.park), ("D", structs.CarState.GearShifter.drive),
+                                                ("R", structs.CarState.GearShifter.reverse))):
+            frame = packer.make_can_msg(name, 1, {"GEAR_SHIFTER": codes[gear]})
+            self.assertEqual(frame[0], address)
+            self.assertEqual(ci.update([((i + 1) * 100_000_000, [frame])]).gearShifter, expected)
 
   def test_every_listed_radar_belongs_to_one_car(self):
     # the list says what the radar can do, FW_VERSIONS which car it is in: a radar missing there would leave its car unrecognized

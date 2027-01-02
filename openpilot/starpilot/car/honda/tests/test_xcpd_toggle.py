@@ -218,13 +218,14 @@ def test_setup_button_on_the_comma_while_locked(tmp_path, monkeypatch):
   assert files.KEY not in rows and rows[KEY].choices == ("Off", "On")
 
 
+@pytest.mark.parametrize("part", ("A170", "A160"))
 @pytest.mark.parametrize("galaxy", (False, True))
-def test_patched_radar_has_the_same_toggles_without_setup_or_xcp_wording(tmp_path, monkeypatch, galaxy):
+def test_patched_radar_has_the_same_toggles_without_setup_or_xcp_wording(tmp_path, monkeypatch, galaxy, part):
   from openpilot.starpilot.galaxy.setting_descriptions import description
   from openpilot.starpilot.galaxy.settings import _question
   monkeypatch.setattr(files, "DIR", tmp_path / "xcp")  # never set up: not needed on this radar
   params = Params(str(tmp_path / "p"))
-  cp = _device_owner(params, fw="36802+TVA+A170").vehicle_params()
+  cp = _device_owner(params, fw=f"36802+TVA+{part}").vehicle_params()
   owner = _owner(params, cp, galaxy=galaxy, on_device=not galaxy)
   rows = owner.honda_xcp_radar.rows()
   assert [(r.key, r.label, r.value, r.choices) for r in rows] == [
@@ -236,11 +237,12 @@ def test_patched_radar_has_the_same_toggles_without_setup_or_xcp_wording(tmp_pat
   assert params.get_bool(KEY) is False and anchor_only_enabled(params) is False
 
 
-def test_radar_relay_row_is_on_the_vehicle_page_of_the_patched_radar_only(tmp_path):
+@pytest.mark.parametrize("part", ("A170", "A160"))
+def test_radar_relay_row_is_on_the_vehicle_page_of_the_patched_radar_only(tmp_path, part):
   params = Params(str(tmp_path))
-  stock = _device_owner(params, fw="36802-TVA-A170")
+  stock = _device_owner(params, fw=f"36802-TVA-{part}")
   assert all(r.key != "RadarRelay" for r in _vehicle_rows(stock))
-  owner = _device_owner(params, fw="36802+TVA+A170")
+  owner = _device_owner(params, fw=f"36802+TVA+{part}")
   row = next(r for r in _vehicle_rows(owner) if r.key == "RadarRelay")
   assert (row.label, row.value, row.choices, row.available) == ("Radar Relay", "Off", ("Off", "On"), True)
   night_star = owner.snapshot(FeaturePage.NIGHT_STAR, parked=True, system_long=True, lateral_context=True, metric=False).rows
@@ -262,11 +264,12 @@ def test_no_relay_row_when_the_params_library_does_not_know_the_setting(tmp_path
   assert KEY in keys and "RadarRelay" not in keys
 
 
-def test_own_gas_row_only_under_a_radar_relay_that_is_on(tmp_path):
+@pytest.mark.parametrize("part", ("A170", "A160"))
+def test_own_gas_row_only_under_a_radar_relay_that_is_on(tmp_path, part):
   params = Params(str(tmp_path))
   params.put_bool("RadarRelay", True, block=True)
-  assert all(r.key != "RadarRelayOwnGas" for r in _vehicle_rows(_device_owner(params, fw="36802-TVA-A170")))   # stock radar
-  owner = _device_owner(params, fw="36802+TVA+A170")
+  assert all(r.key != "RadarRelayOwnGas" for r in _vehicle_rows(_device_owner(params, fw=f"36802-TVA-{part}")))   # stock radar
+  owner = _device_owner(params, fw=f"36802+TVA+{part}")
   keys = [r.key for r in _vehicle_rows(owner)]
   assert keys[keys.index("RadarRelay") + 1] == "RadarRelayOwnGas"
   row = next(r for r in _vehicle_rows(owner) if r.key == "RadarRelayOwnGas")

@@ -7,6 +7,7 @@ import pytest
 
 from opendbc.can import CANPacker
 from opendbc.car import Bus, structs
+from opendbc.car.can_definitions import CanData
 from opendbc.car.honda import bosch_gas_alpha, radar_relay as rr
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.stock_aol import qualified
@@ -205,6 +206,7 @@ def test_own_gas_is_what_direct_control_sends(tmp_path):
     assert not {addr for addr, *_ in frames} & {0x1DF, 0x1EF, 0x30C, 0x39F}
     radar.receive(next(dat for addr, dat, bus in frames if addr == 0xE4 and bus == 0))
     if relay.frame % 2:
+      assert acc is not None
       expected = (int.from_bytes(acc[:2], "big", signed=True), acc[4])
       continue
     got, (gas, b4) = radar.cycle(), expected   # both halves of this tick are in
@@ -271,9 +273,9 @@ class Status:
   def tick(self, version=None, n=1, dash=None, flags=0):
     for i in range(n):
       self.now += 10_000_000
-      frames = [] if version is None or i % 20 else [(STATUS_ADDR, bytes((version, 1, flags, 0x60, 1, 0, 0, 0)), self.bus)]
+      frames = [] if version is None or i % 20 else [CanData(STATUS_ADDR, bytes((version, 1, flags, 0x60, 1, 0, 0, 0)), self.bus)]
       if dash is not None:
-        frames.append(self.packer.make_can_msg("ACC_HUD", self.bus, {"CRUISE_SPEED": dash}))
+        frames.append(CanData(*self.packer.make_can_msg("ACC_HUD", self.bus, {"CRUISE_SPEED": dash})))
       self.out = self.ci.update([(self.now, frames)])
     return self.ci.CS.radar_proto, self.out.carFaultedNonCritical
 
@@ -396,7 +398,7 @@ def test_the_control_loop_reads_none_of_the_relays_settings(tmp_path, monkeypatc
   for name in ("get", "get_bool"):
     monkeypatch.setattr(Params, name, checked(getattr(Params, name)))
   for i, step in enumerate(script()):
-    status = [(STATUS_ADDR, bytes((6, 1, 0, 0x60, 1, 0, 0, 0)), 1)] if i % 20 == 0 else []
+    status = [CanData(STATUS_ADDR, bytes((6, 1, 0, 0x60, 1, 0, 0, 0)), 1)] if i % 20 == 0 else []
     card_hooks.car_state(card, drive.ci.update([((i + 1) * 10_000_000, status)]))
     drive.step(**step)
 

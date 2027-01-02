@@ -60,7 +60,7 @@ MAX_CURV = 0.08                # 1/m
 OUT_SHARE = 0.6                # of those limits, and of the model's own request, when it steers out of the turn
 MAX_TOTAL = 3.0                # m/s^2, asked for in all: controlsd allows no more (drive_helpers.MAX_LATERAL_ACCEL_NO_ROLL)
 MAX_JERK = 4.0                 # m/s^3
-MAX_RATE = 0.25                # 1/m/s
+MAX_RATE = 0.05                # 1/m/s: 130 deg/s of an RDX's wheel, whose EPS turns it at 170 at most. Asked for faster it only falls behind
 RELEASE = 2.0                  # times that when it lets go
 
 # the car against curbs
@@ -69,6 +69,8 @@ NOSE = 3.7                     # m from the rear axle to the front bumper: its o
 CLEAR = 0.3                    # m the body is kept from it, and further by as much as the car's place is uncertain
 CURB_BAND = 0.25               # m of that over which steering in fades to none
 CURB_AHEAD = 6                 # m along the path
+CURB_HOLD = 1.0                # m driven over which the nearest curb counts: the live state has the curbs at whole metres from the car, so
+                               # beside a gap or a corner in one the nearest comes and goes once a metre (route 9d)
 CURB_SHIFT = 0.5               # m the path is moved off an inside curb at most: a person drove it
 SEEN_STD = 0.4                 # m, a model road edge surer than this is believed
 SEEN_X = 9.0                   # m ahead of the rear axle, as far as it is looked at
@@ -124,11 +126,15 @@ class TurnAssist:
   def __init__(self):
     self.curvature = 0.0
     self.asked: deque[tuple[float, float]] = deque()   # (t, curvature) sent, not all of it in effect yet
+    self.driven = 0.0              # m
+    self.rooms: deque[tuple[float, float, float]] = deque()   # (driven, room inside, room outside) over the last CURB_HOLD
+    self.room_turn = 0.0           # the turn they are of
     self.state = TurnAssistState()
 
   def reset(self):
     self.curvature = 0.0
     self.asked.clear()             # with the driver steering, the car does not do what was asked
+    self.rooms.clear()
     self.state = TurnAssistState()
 
   def sent(self, t: float, curvature: float):
@@ -177,6 +183,7 @@ class TurnAssist:
       return 0.0
     st = TurnAssistState(reason='no turn')
     target = 0.0
+    self.driven += max(v, 0.0) * DT if math.isfinite(v) else 0.0
     if not math.isfinite(driver):
       driver = 0.0
     act_delay = delay if actuation_delay is None else actuation_delay
@@ -266,6 +273,16 @@ class TurnAssist:
       h += step * k - ds * k_mid
     return s, e, h
 
+  def _steady(self, u: TurnState, inside: float, outside: float) -> tuple[float, float]:
+    """The nearest the curbs have been to the turn's path over the last CURB_HOLD driven."""
+    if self.room_turn != u.turned:
+      self.rooms.clear()
+      self.room_turn = u.turned
+    self.rooms.append((self.driven, inside, outside))
+    while self.driven - self.rooms[0][0] > CURB_HOLD:
+      self.rooms.popleft()
+    return min(r[1] for r in self.rooms), min(r[2] for r in self.rooms)
+
   def _target(self, u: TurnState, intent: float, model_curvature: float, horizon: float, since: float, v: float, edges: np.ndarray,
               edge_stds: np.ndarray, edge_x: np.ndarray, strength: float, st: TurnAssistState) -> float:
     way = -math.copysign(1.0, u.turned)          # 1: a right turn
@@ -284,9 +301,9 @@ class TurnAssist:
     inside = way * (u.right if way > 0 else u.left)[j:j + CURB_AHEAD + 1]
     outside = -way * (u.left if way > 0 else u.right)[j:j + CURB_AHEAD + 1]
     clear = HALF_WIDTH + CLEAR + u.sigma
-    room = float(np.nanmin(inside)) - clear if np.isfinite(inside).any() else math.inf
-    room = max(room, -CURB_SHIFT)       # a curb nearer than that to a path a person drove is misplaced (route 82)
-    room_out = float(np.nanmin(outside)) - clear - NOSE ** 2 * abs(k_path) / 2 if np.isfinite(outside).any() else math.inf
+    near_in, near_out = self._steady(u, *(float(np.nanmin(c)) if np.isfinite(c).any() else math.inf for c in (inside, outside)))
+    room = max(near_in - clear, -CURB_SHIFT)       # a curb nearer than that to a path a person drove is misplaced (route 82)
+    room_out = near_out - clear - NOSE ** 2 * abs(k_path) / 2
     aim = way * min(room, 0.0)
 
     settle = min(max(SETTLE * v, SETTLE_DIST[0]), SETTLE_DIST[1])

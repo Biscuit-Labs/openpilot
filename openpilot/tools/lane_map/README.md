@@ -744,3 +744,23 @@ The worst tenth of turns is still 1.2 m off. They come in about 1 m off along th
   weight, and taking the turn's shape as evidence: nothing.
 
 Not driven yet.
+
+## Jerky turns and turns not taken (route 9d, 2027-01-01)
+
+Four turns with Turn Assist were hands-off (16:09, 16:25, 17:40, 18:19), but its correction went to and fro in them. Two faults in `turn_assist.py`:
+
+- The live state has a path's curbs at whole metres from the car. Beside a gap in the inside curb, or a corner in it, the nearest one went
+  from 1.0 to 1.3 m and back once a metre, and the correction with it: 0.031 to 0.006 1/m in one frame at 16:09. Now the nearest over the last
+  metre driven counts (`CURB_HOLD`).
+- `MAX_RATE` was 0.25 1/m/s, 660 deg/s of an RDX's wheel, which its EPS turns at 170 at most. At 18:33 the request ran 140 degrees ahead
+  of the wheel. It is 0.05 now.
+
+The recorded frames of 23 turns on six routes again (what the old code gives matches what was logged), frame-to-frame reversals over 0.001 1/m:
+16:09 from 11 to 5, 16:25 from 15 to 6, all 5.1 to 3.8; largest step at 16:09 0.025 to 0.005. Closed loop on 135 held-out turns, the wheel held to
+145 deg/s: 5 better and 4 worse by over 0.1 m, rms off the path 0.58 to 0.60 m, 7 over the inside curb as before.
+
+Not taken: 3:58 and 12:39 had no driver-steered pass in the map. At 3:58 the car was also over 15 mph, the turn desire speed, until the driver
+steered, so the model was never asked to turn. At 12:49 it was asked 0.3 s before the driver steered, and the place was uncertain (sigma 0.8). At 2:34
+the car was off the map.
+
+Not driven yet.

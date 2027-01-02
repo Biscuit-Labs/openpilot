@@ -136,6 +136,31 @@ def test_a_mapped_curb_on_the_driven_path_does_not_keep_a_wide_car_out():
   assert out < 0.005 and a.state.curb
 
 
+def test_a_gap_in_the_inside_curb_does_not_pump_the_steering():
+  """Route 9d: beside a gap the nearest curb, told at whole metres from the car, came and went once a metre."""
+  station = np.arange(0.0, 60.0)
+  curb = np.interp(station, [0, 10, 14, 22, 26], [2.4, 2.0, 1.05, 1.05, 2.0])
+  curb[15:22] = np.nan
+  a, out = TurnAssist(), []
+  for i in range(60):
+    s, t = 6.0 + i * 0.05 * V, 100 + i * 0.05
+    u = turn(start=4.0 - s, length=40.0, offset=0.1)
+    u.right = np.interp(s + AHEAD, station, curb, right=np.nan)
+    out.append(a.update(0.06, [u], now=t, state_t=t - 0.05, delay=DELAY, v=V, plan=plan(K), edges=FAR_EDGES, edge_stds=np.ones(2), edge_x=X_IDXS,
+                        steering=True, driver=0.0, strength=1.0))
+    a.sent(t, 0.06 + out[-1])
+  step = np.diff(out)
+  step = step[np.abs(step) > 2e-4]
+  assert len(step) and np.sum(np.diff(np.sign(step)) != 0) <= 3
+
+
+@pytest.mark.parametrize('v', [2.0, 5.0])
+def test_it_asks_for_no_more_than_the_wheel_can_follow(v):
+  a = TurnAssist()
+  out = [run(0.0, [turn()], n=1, assist=a, v=v)[0] for _ in range(20)]
+  assert max(out) > 0.01 and np.abs(np.diff(out)).max() <= ta.MAX_RATE * ta.DT + 1e-9
+
+
 def test_the_inside_curb_the_model_sees():
   x = np.asarray(X_IDXS) + ta.LEVER
   edges = FAR_EDGES.copy()

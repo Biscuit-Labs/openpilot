@@ -65,6 +65,10 @@ REQ_MAX = 16       # +2.0 m/s^2
 
 V6 = 6                 # the status frame's VERSION
 V6_GUARD = 0x80        # its FLAGS: the radar takes no request yet (until about 5 s after its power-up)
+V6_CRUISE_RUNNING = frozenset((0x8, 0x9, 0xA, 0xB, 0xC, 0xD))  # its CRUISE_STATE: the radar's own cruise is on (8 = driver on the gas)
+# Its BUILD, for radars that end their own cruise by themselves after openpilot (moving: 0.5 s after ENABLED 0; at a stop they keep
+# holding the car) and start it by themselves for an enabled openpilot.
+V6_ENDS_CRUISE_BUILDS = frozenset((91,))
 V6_MARKER = 0xC0       # byte 4 bits 7:6
 V6_SCALE = 128         # request counts per m/s^2
 V6_LIMIT = 448         # 3.5 m/s^2

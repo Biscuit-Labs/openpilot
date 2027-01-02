@@ -35,6 +35,7 @@ from openpilot.starpilot.audio.availability_warning import AvailabilityWarningDe
 from openpilot.starpilot.audio.blindspot_alert import ALERT_TYPE as BSM_ALERT, blindspot_alert
 from openpilot.starpilot.audio.departure_alert import ALERT_TYPES as DEPARTURE_ALERTS, DepartureAlertDelivery, protect_safety_alerts
 from openpilot.starpilot.car.gm.radar_recovery import EVENT_TYPE as RADAR_RECOVERY_EVENT, RecoveryNotification
+from openpilot.starpilot.car.honda.radar_cruise_alert import EVENT_TYPE as RADAR_CRUISE_EVENT, create as create_radar_cruise_alert
 from openpilot.starpilot.bookmark_state import BookmarkCheckpoint
 from openpilot.starpilot.longitudinal.enhanced_stop_alert import HoldAlertState, EVENT_TYPE as FORCE_STOP_HOLD
 TURNING_EVENT = 'turning'
@@ -307,6 +308,7 @@ class SelfdriveD:
     self.kona_label_pedal_guard = early_kona_ev_label_profile(self.CP)
     self.kona_factory_pedal_override = False
     self.last_steering_pressed_frame = 0
+    self.radar_cruise_alert = create_radar_cruise_alert(self.CP)
     self.hkg_angle_steering = bool(self.CP.brand == 'hyundai' and not self.CP.notCar and
       self.CP.steerControlType == car.CarParams.SteerControlType.angle and
       self.CP.flags & HyundaiFlags.CANFD and self.CP.flags & HyundaiFlags.CANFD_ANGLE_STEERING)
@@ -1512,6 +1514,13 @@ class SelfdriveD:
       alerts.append(notification)
     if not recovery.monitor.visible(now_ns):
       clear_event_types.add(RADAR_RECOVERY_EVENT)
+    radar_cruise = getattr(self, 'radar_cruise_alert', None)   # None without a patched Honda radar
+    if radar_cruise is not None:
+      radar_cruise_alert = radar_cruise.update(self.enabled, CS.vEgo)
+      if radar_cruise_alert is not None:
+        alerts.append(radar_cruise_alert)
+      else:
+        clear_event_types.add(RADAR_CRUISE_EVENT)
     # A cold/unarmed fault classification is not a pause of expected steering.
     # Qualified availability retention already carries both fields even while
     # ordinary cruise is disabled; this only selects its presentation.
@@ -1597,6 +1606,8 @@ class SelfdriveD:
         selected.audible_alert == log.SelfdriveState.AudibleAlert.prompt),
       requested_until_ns=getattr(self, 'aol_availability_chime_until_ns', 0))
     recovery.selected(self.AM.current_alert)
+    if radar_cruise is not None:
+      radar_cruise.shown(self.AM.current_alert)
 
   def ordinary_source_availability(self, CS, now_ns, native=None):
     """Classify lost host source; never renew a command or change engagement."""

@@ -33,7 +33,9 @@ class TestUpstreamPlanner(unittest.TestCase):
       np.testing.assert_equal(np.diag(stock.solver.costs[0, 'W']), [3., 0., 0., 0., 200., 5.])
       stock.set_weights(personality=log.LongitudinalPersonality.aggressive)
       np.testing.assert_equal(np.diag(stock.solver.costs[0, 'W']), [3., 0., 0., 0., 100., 2.5])
-      np.testing.assert_equal(stock.solver.costs[mpc.N, 'Zl'], stock.solver.costs[0, 'Zl'])
+      # comma's OCP has no terminal slack (long_stock, ns_e = 0): Zl is set on stages 0..N-1 only
+      self.assertNotIn((mpc.N, 'Zl'), stock.solver.costs)
+      np.testing.assert_equal(stock.solver.costs[mpc.N - 1, 'Zl'], stock.solver.costs[0, 'Zl'])
       stock.set_weights(prev_accel_constraint=False)
       self.assertEqual(stock.solver.costs[0, 'W'][4, 4], 0)
       self.assertEqual(mpc.get_T_FOLLOW(log.LongitudinalPersonality.relaxed), 1.75)
@@ -78,9 +80,9 @@ class TestUpstreamPlanner(unittest.TestCase):
     self.assertIn(('planner', cp, {}), calls)
     self.assertEqual([item for item in calls if item[0] == 'publish'], [('publish', ['longitudinalPlan', 'driverAssistance'])])
     subscribed = next(item[1] for item in calls if item[0] == 'subscribe')
-    # deviceState (optional, ignored for liveness) carries the drive id the Faster Lead Takeoff port keys on
+    # optional, ignored for liveness: deviceState carries the drive id the Faster Lead Takeoff port keys on, deviceMotion the age of the pitch (Coast Downhills)
     self.assertEqual(subscribed, ['carControl', 'carState', 'controlsState', 'vehicleParameters', 'radarState', 'modelV2', 'selfdriveState',
-                                  'deviceState'])
+                                  'deviceState', 'deviceMotion'])
     self.assertFalse(any('starpilot' in value.lower() or value.startswith('slc') for value in subscribed))
     root = Path(__file__).parents[1] / 'upstream'
     self.assertEqual(Path(plannerd.__file__).resolve(), (root / 'plannerd.py').resolve())
@@ -156,15 +158,15 @@ def test_upstream_planner_applies_confirmed_slc_with_op_long(tmp_path, monkeypat
     starpilot_plannerd.main()
 
   assert 'slcDashboardObservation' in subscriber.call_args.kwargs['ignore_valid']
-  assert cruise.call_args_list[0].args[1] == pytest.approx(100. / 3.6)
+  assert cruise.call_args_list[0].args[0] == pytest.approx(100. / 3.6)
   assert sm['carState'].vCruise == 100.
   state = outputs[1].slcState
   if choice == 'stock_cruise':
     assert state.displayOnly and not state.hasPending and not state.hasCeiling
-    assert cruise.call_args.args[1] == pytest.approx(100. / 3.6)
+    assert cruise.call_args.args[0] == pytest.approx(100. / 3.6)
   else:
     assert state.hasCeiling and state.actionStatus == 'accept'
-    assert cruise.call_args.args[1] == 15.
+    assert cruise.call_args.args[0] == 15.
     # The planner queues history persistence without blocking its control loop.
     deadline = time.monotonic() + 5.
     while (saved_history := params.get('SLCQualifiedHistory')) is None and time.monotonic() < deadline:

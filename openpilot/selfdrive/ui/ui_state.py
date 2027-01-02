@@ -30,6 +30,17 @@ from openpilot.tools.replay.display_clock import BOOT_TIME_SERVICES, DisplayCloc
 MICI_NIGHT_MODE = HARDWARE.get_device_type() == "mici"
 BACKLIGHT_OFFROAD = 65 if MICI_NIGHT_MODE else 50
 BACKLIGHT_MIN = 30
+BACKLIGHT_DARK = 10  # Auto minimum at light reading 0, large screens only
+# Filter times are nominal: updates count as 1 / target_fps, and a drive on the comma 3 runs 2 to 3 times slower than that.
+BACKLIGHT_RC = 10.0
+BACKLIGHT_FADE_RC = 1.0  # from a chosen level back to Auto
+DAYLIGHT_READING = 95.0
+DAYLIGHT_SECONDS = 3.0  # bright lights at night and the camera's first 1.5 s of a drive also read above 95, but shorter
+CRITICAL_ALERT_TIMEOUT = 5.0  # a selfdriveState silent for this long is shown as a critical alert
+ALERT_LIGHT_SECONDS = 5.0  # the screen stays lit this long after an important alert
+# Orange, but no warning: shown at every drive start, or all the time while the car stands.
+QUIET_PROMPTS = ("startup", "brakeHold/", "resumeRequired/")
+GREY_WARNINGS = ("aolAvailability/",)  # "Steering Paused": steering stops, but the alert is not orange
 PARAM_UPDATE_TIME = 1 / 5.0
 
 
@@ -549,7 +560,13 @@ class Device:
 
     self._offroad_brightness: int = BACKLIGHT_OFFROAD
     self._last_brightness: int = 0
-    self._brightness_filter = FirstOrderFilter(BACKLIGHT_OFFROAD, 10.00, 1 / gui_app.target_fps)
+    self._brightness_filter = FirstOrderFilter(BACKLIGHT_OFFROAD, BACKLIGHT_RC, 1 / gui_app.target_fps)
+    self._brightness_fade = False
+    self._brightness_started = False
+    self._daylight_since: float | None = None
+    # What Auto would show now, for alerts while a level is chosen by hand
+    self._auto_filter = FirstOrderFilter(BACKLIGHT_MIN, BACKLIGHT_RC, 1 / gui_app.target_fps)
+    self._alert_lit_until = 0.0
     self._brightness_thread: threading.Thread | None = None
     self._brightness_event = threading.Event()
     self._brightness_target: int = 0
@@ -587,10 +604,11 @@ class Device:
   def toggle_screen_off(self) -> bool:
     if ui_state.projection_read_only or not ui_state.started:
       return False
-    self._screen_off = self._awake
+    alert_lit = time.monotonic() < self._alert_lit_until
+    self._screen_off = not self._screen_off if alert_lit else self._awake  # an alert lights the screen over the choice
     self._screen_off_started = ui_state.started
     self._reset_interactive_timeout()
-    self._set_awake(not self._screen_off)
+    self._set_awake(not self._screen_off or alert_lit)  # off after the alert
     return True
 
   def set_override_interactive_timeout(self, timeout: int | None) -> None:
@@ -654,6 +672,41 @@ class Device:
       brightness = BACKLIGHT_OFFROAD
     self._offroad_brightness = min(max(brightness, 0), 100)
 
+  def _critical_alert_shown(self) -> bool:
+    # Same conditions as the alert view, which keeps the last alert through short message gaps.
+    sm = ui_state.sm
+    if not ui_state.started or not sm.valid.get('selfdriveState', False) or not ui_state.received_since_started('selfdriveState'):
+      return False
+    return (sm['selfdriveState'].alertStatus == log.SelfdriveState.AlertStatus.critical or
+            not sm.alive.get('selfdriveState', False) and time.monotonic() - sm.recv_time['selfdriveState'] > CRITICAL_ALERT_TIMEOUT)
+
+  def _blindspot_warning(self) -> bool:
+    """Signaling toward a car in the blind spot. Read from the car: with lateral only, or steering off, the warning is drawn by the view
+    alone and selfdriveState carries no alert."""
+    sm = ui_state.sm
+    if not sm.valid.get('carState', False) or not sm.alive.get('carState', False):
+      return False
+    CS = sm['carState']
+    return (CS.canValid and not CS.canTimeout and CS.vEgo > 0.5 and CS.leftBlinker != CS.rightBlinker and
+            bool(CS.leftBlindspot if CS.leftBlinker else CS.rightBlindspot))
+
+  def _alert_lit(self) -> bool:
+    """An important alert (orange or red, or a blind spot warning) is on the drive view, or was within the last ALERT_LIGHT_SECONDS."""
+    now = time.monotonic()
+    if not ui_state.started:
+      self._alert_lit_until = 0.0
+      return False
+    important = self._critical_alert_shown() or self._blindspot_warning()
+    sm = ui_state.sm
+    if not important and sm.valid.get('selfdriveState', False) and sm.alive.get('selfdriveState', False):
+      state = sm['selfdriveState']
+      important = (state.alertStatus == log.SelfdriveState.AlertStatus.userPrompt and
+                   not state.alertType.startswith(QUIET_PROMPTS) or state.alertType.startswith(GREY_WARNINGS)) and \
+                  ui_state.received_since_started('selfdriveState')
+    if important:
+      self._alert_lit_until = now + ALERT_LIGHT_SECONDS
+    return now < self._alert_lit_until
+
   def _update_brightness(self):
     clipped_brightness = self._offroad_brightness
     night_auto = MICI_NIGHT_MODE and ui_state.started and ui_state.light_sensor >= 0
@@ -668,7 +721,12 @@ class Device:
         clipped_brightness = ((clipped_brightness + 16.0) / 116.0) ** 3.0
 
       clipped_brightness = float(np.interp(clipped_brightness, [0, 1], [BACKLIGHT_MIN * 0.6 if night_auto else BACKLIGHT_MIN, 100]))
+      if not MICI_NIGHT_MODE and ui_state.light_sensor < 8:
+        # Only the dark end: straight from BACKLIGHT_DARK at 0 to the curve's own value at 8.
+        dark_end = float(np.interp(8 / 903.3, [0, 1], [BACKLIGHT_MIN, 100]))
+        clipped_brightness = float(np.interp(ui_state.light_sensor, [0, 8], [BACKLIGHT_DARK, dark_end]))
 
+    auto_level = clipped_brightness
     saved = AUTO
     if self._display_preferences.enabled:
       saved = (self._display_preferences.driving_brightness if ui_state.started else
@@ -676,6 +734,25 @@ class Device:
       if saved != AUTO:
         clipped_brightness = saved
         night_auto = False
+    if not MICI_NIGHT_MODE:
+      now = time.monotonic()
+      if not ui_state.started or ui_state.light_sensor <= DAYLIGHT_READING:
+        self._daylight_since = None
+      elif self._daylight_since is None:
+        self._daylight_since = now
+      if saved != AUTO:
+        self._brightness_filter.x = saved  # a chosen level shows at once
+      elif self._daylight_since is not None and now - self._daylight_since >= DAYLIGHT_SECONDS:
+        self._brightness_filter.x = max(self._brightness_filter.x, BACKLIGHT_MIN)  # out of the dark into daylight
+      # Only for a choice back to Auto. A drive that starts with Auto keeps the slow filter: the camera reads 100 at first, also at night.
+      same_state = self._brightness_started == bool(ui_state.started)
+      self._brightness_started = bool(ui_state.started)
+      if not same_state:
+        self._auto_filter.x = BACKLIGHT_MIN  # no glare at a night start, daylight raises it
+      self._auto_filter.update(auto_level)
+      self._brightness_fade = saved != AUTO or (self._brightness_fade and same_state and
+                                                abs(clipped_brightness - self._brightness_filter.x) > 1)
+      self._brightness_filter.update_alpha(BACKLIGHT_FADE_RC if self._brightness_fade else BACKLIGHT_RC)
     brightness = self._brightness_filter.update(clipped_brightness)
     if night_auto:
       critical = ui_state.sm['selfdriveState'].alertStatus == log.SelfdriveState.AlertStatus.critical
@@ -684,6 +761,9 @@ class Device:
       gui_app.set_dim(0.0)
     if MICI_NIGHT_MODE and saved == AUTO:
       brightness = max(brightness, BACKLIGHT_MIN)
+    elif not MICI_NIGHT_MODE and self._alert_lit():
+      # A dimmed screen has to be readable now. The filter keeps the normal level for after the alert.
+      brightness = max(brightness, BACKLIGHT_MIN, self._auto_filter.x if saved != AUTO else 0)
     brightness = round(brightness)
     if not self._awake:
       brightness = 0
@@ -737,7 +817,8 @@ class Device:
     screen_timeout = (now >= self._onroad_screen_off_at and self._override_interactive_timeout is None
                       if minutes_timer else interaction_timeout)
     auto_screen_off = ui_state.started and self._display_preferences.turn_off_screen and screen_timeout and not critical and not gpu_loading
-    self._set_awake(not self._screen_off and not auto_screen_off and (ui_state.started or not interaction_timeout or PC),
+    # An orange alert lights a dark screen only for its own time; a red one keeps it on as before.
+    self._set_awake(self._alert_lit() or not self._screen_off and not auto_screen_off and (ui_state.started or not interaction_timeout or PC),
                     after_frame=self.defer_ignition_wake and self._ignition and not critical)
     # The entire wake gesture belongs to the display, including its release.
     # Widgets were not rendered while asleep, so their touch state can be stale.

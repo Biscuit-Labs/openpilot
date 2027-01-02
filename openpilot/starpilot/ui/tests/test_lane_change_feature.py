@@ -9,13 +9,14 @@ import unittest
 from unittest.mock import Mock, patch
 
 from opendbc.car.car_helpers import interfaces
+from opendbc.car.honda.values import CAR as HONDA, HondaFlags
 from opendbc.car.hyundai.values import CAR as HYUNDAI
 from openpilot.common.test import require_value
 from openpilot.common.params import Params
 from openpilot.starpilot.lateral.lane_change_preferences import DOCUMENT_VERSION, KEY, LaneChangePolicy, decode, effective, read_saved, to_value
 from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
 from openpilot.starpilot.ui.feature_settings_state import FeaturePage, FeatureSettingsRequest, row_change, row_default
-from openpilot.starpilot.ui.lane_change_feature import ABORT, AUTO, CLOSE, DELAY, ENABLED, GAP, ONE, PACE, REQUIRE_CRUISE, RESET, SPEED, WIDTH
+from openpilot.starpilot.ui.lane_change_feature import ABORT, AUTO, CLOSE, DELAY, ENABLED, FINISH, GAP, ONE, PACE, REQUIRE_CRUISE, RESET, SPEED, WIDTH
 from openpilot.starpilot.ui import feature_settings_compact as compact
 from openpilot.starpilot import saved_document
 
@@ -168,6 +169,27 @@ class LaneChangeFeatureTests(unittest.TestCase):
     self.assertTrue(saved.policy.abort_on_blindspot)
     assert saved.raw is not None
     self.assertEqual(json.loads(saved.raw)["abortOnBlindspot"], True)
+
+  def test_finish_stalled_row_only_for_the_accord_in_angle_mode(self):
+    rows = self.owner.snapshot(FeaturePage.LANE_CHANGE, parked=self.parked, system_long=False, lateral_context=True, metric=False).rows
+    self.assertFalse(any(row.key == FINISH for row in rows))
+    self.cp = interfaces[HONDA.HONDA_ACCORD].get_non_essential_params(HONDA.HONDA_ACCORD)
+    self.fingerprint = str(self.cp.carFingerprint)
+    rows = self.owner.snapshot(FeaturePage.LANE_CHANGE, parked=self.parked, system_long=False, lateral_context=True, metric=False).rows
+    self.assertFalse(any(row.key == FINISH for row in rows))
+    self.cp.flags |= int(HondaFlags.MEPS_ANGLE_MODE)
+    self.cp.steerControlType = "angle"
+    row = self.row(FINISH)
+    self.assertEqual((row.label, row.value, row.default_value, row.available), ("Finish Stalled Lane Changes", "Off", "Off", True))
+    self.assertTrue(self.owner.apply(self.request(row)))
+    saved = read_saved(self.params)
+    self.assertTrue(saved.policy.finish_stalled)
+    assert saved.raw is not None
+    self.assertIs(json.loads(saved.raw)["finishStalled"], True)
+    self.assertTrue(self.owner.apply(self.request(self.row(FINISH), -1)))
+    saved = read_saved(self.params)
+    assert saved.raw is not None
+    self.assertNotIn("finishStalled", json.loads(saved.raw))
 
   def test_force_turn_desires_rows_edit_the_saved_policy(self):
     from openpilot.starpilot.ui.lane_change_feature import TURN, TURN_SPEED

@@ -2089,6 +2089,26 @@ def test_native_lead_gate_novision_stopped_far_needs_ego_slowing():
   assert set(rd._lead_policy_native_gate({nid: SimpleNamespace(dRel=24.2, vLead=5.0, cnt=4)}, weak, 4.0, -1)) == {nid}
 
 
+def test_native_lead_gate_ego_slowing_exemption_is_low_speed_only():
+  from openpilot.starpilot.car.honda import radar_lead_policy as lp
+
+  # Drive 2026-12-28: 34 m/s, slowing 0.6 m/s^2 to the set speed, overhead object 112 m ahead, model prob 0.16.
+  nid = lp.XCP_NATIVE_TRACK_ID_BASE + 1
+  weak = SimpleNamespace(x=[127.0], prob=0.16, v=[32.3])
+  far = SimpleNamespace(dRel=111.6, vLead=0.2, cnt=16)
+
+  def gate(v0: float) -> set:
+    rd = _native_gate_policy(v0)
+    for i in range(lp.XCP_NATIVE_GATE_NOVISION_SLOW_FRAMES + 1):
+      rd.v_ego = v0 - 0.033 * i
+      rd._lead_policy_note_v_ego()
+    return set(rd._lead_policy_native_gate({nid: far}, weak, rd.v_ego, -1))
+
+  assert gate(34.3) == set()
+  assert gate(lp.XCP_NATIVE_GATE_NOVISION_SLOW_MAX_V_EGO_MPS + 0.5) == set()
+  assert gate(lp.XCP_NATIVE_GATE_NOVISION_SLOW_MAX_V_EGO_MPS - 0.1) == {nid}
+
+
 def test_native_lead_gate_ego_history_fed_once_per_frame():
   src = Path(radar_mod.__file__).read_text()
   assert src.count("self._lead_policy_note_v_ego()") == 1

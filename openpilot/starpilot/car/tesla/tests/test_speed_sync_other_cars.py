@@ -18,6 +18,7 @@ from openpilot.starpilot.car.tesla import set_speed
 from openpilot.starpilot.common import car_control_config
 from openpilot.starpilot.controllers import cruise_action
 from openpilot.starpilot.speed_limits import planner_host, tesla_set_speed_card
+from openpilot.starpilot.speed_limits.runtime_settings import software_set_supported
 from openpilot.starpilot.tests.tesla_set_speed_fixture import switch, tesla
 from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsRequest
 from openpilot.starpilot.ui.tesla_controls_feature import TeslaControlsFeature
@@ -76,15 +77,16 @@ def test_no_other_platform_passes_any_gate_and_the_switch_is_never_read_for_it(t
                                               not cp.notCar), 'the software cruise rule other cars had'
   helper = VCruiseHelper(cp)
   card = SimpleNamespace(CP=cp, params=saved, v_cruise_helper=helper, slc_transport_available=True)
-  with patch.object(tesla_set_speed_card.messaging, 'sub_sock', side_effect=AssertionError('no receiver for another car')), \
-       patch.object(tesla_set_speed_card.messaging, 'recv_one_or_none', side_effect=AssertionError('nothing to read')):
+  capable = software_set_supported(cp)
+  with patch.object(tesla_set_speed_card.messaging, 'sub_sock'), patch.object(tesla_set_speed_card.messaging, 'recv_one_or_none', return_value=None):
     tesla_set_speed_card.refresh(card)
     card.slc_set_speed = tesla_set_speed_card.attach(card)
     tesla_set_speed_card.apply_commands(card, car.CarState.new_message(), None, 1, long_active=True)
-  assert card.slc_set_speed is None and not tesla_set_speed_card.rule(card)
+  assert (card.slc_set_speed is not None) == capable
+  assert not tesla_set_speed_card.writes_set(card) and not tesla_set_speed_card.rule(card)
   assert helper.tesla_set_speed is False and helper.slc_pcm is False
-  with patch.object(planner_host.messaging, 'pub_sock', side_effect=AssertionError('no command publisher for another car')):
-    assert planner_host.SavedSlcLifecycle(saved.params, cp, {}).command_sock is None
+  with patch.object(planner_host.messaging, 'pub_sock'):
+    assert (planner_host.SavedSlcLifecycle(saved.params, cp, {}).command_sock is not None) == capable
   assert saved.opened == [], 'the switch is not read for a car that cannot own its set speed'
 
 
@@ -161,7 +163,7 @@ GATES = {
   'openpilot/selfdrive/car/cruise.py': [
     'self.tesla_set_speed = False',
     'stock_software = subaru_software_selected(self.CP) or self.hyundai_software_cruise or self.tesla_set_speed',
-    'self.slc_pcm = bool(slc_enabled and self.tesla_set_speed)',
+    'self.slc_pcm = bool(slc_enabled and (self.tesla_set_speed or (pcm_cruise and self.icbm)))',
     'if self.CP.pcmCruise and (not self.slc_pcm or slc_target_mps is None):',
     'if resume and self.v_cruise_initialized and not (self.slc_pcm and slc_target_mps is not None):',
   ],
@@ -172,9 +174,10 @@ GATES = {
   ],
   'openpilot/starpilot/speed_limits/tesla_set_speed_card.py': [
     'if selected(card.CP): card.v_cruise_helper.tesla_set_speed = set_speed.active(card.params, card.CP)',
-    'if not (card.slc_transport_available and selected(card.CP)): return None',
+    'if not (card.slc_transport_available and (selected(card.CP) or software_set_supported(card.CP))): return None',
     "receiver = getattr(card, 'slc_set_speed', None) if receiver is None: return",
-    'if not helper.tesla_set_speed: receiver.commands.clear()',
+    'if not writes_set(card): receiver.commands.clear()',
+    'return bool(card.v_cruise_helper.tesla_set_speed or software_mode(card) != SetSpeedMode.LIMIT_ONLY)',
     "return bool(getattr(card, 'slc_set_speed', None) is not None and card.v_cruise_helper.tesla_set_speed)",
     "if kind in ('commandApplied', 'commandRejected'):",
   ],
@@ -183,12 +186,12 @@ GATES = {
     'if not selected(cp): return False',
   ],
   'openpilot/starpilot/speed_limits/planner_host.py': [
-    "self.command_sock = messaging.pub_sock('slcCruiseCommand') if tesla_set_speed_selected(cp) else None",
-    'if self.command_sock is not None and tesla_set_speed.active(self.params, self.cp):',
+    'self.tesla, self.software_set = tesla_set_speed_selected(cp), software_set_supported(cp)',
+    'elif self.tesla and tesla_set_speed.active(self.params, self.cp):',
     'if output.command is not None and self.command_sock is not None:',
   ],
   'openpilot/starpilot/speed_limits/runtime.py': [
-    'self.set_speed_rule = bool(self.settings.set_speed_rule and tesla_set_speed_selected(CP))',
+    'self.set_speed_rule = bool(self.settings.set_speed_rule and (software_set or tesla_set_speed_selected(CP)))',
     'command = self._command(result, frame, sm, now_ns, old_pending, action, adopt) if self.set_speed_rule else None',
   ],
   'openpilot/starpilot/controllers/cruise_action.py': [
@@ -247,14 +250,16 @@ GATES = {
 SOFTWARE = 'stock_software = subaru_software_selected(self.CP) or self.hyundai_software_cruise or self.tesla_set_speed'
 SHARED = {
   'openpilot/selfdrive/car/cruise.py': (r'tesla_set_speed|speed_sync', [
-    'self.tesla_set_speed = False', SOFTWARE, 'self.slc_pcm = bool(slc_enabled and self.tesla_set_speed)', SOFTWARE]),
+    'self.tesla_set_speed = False', SOFTWARE, 'self.slc_pcm = bool(slc_enabled and (self.tesla_set_speed or (pcm_cruise and self.icbm)))', SOFTWARE]),
   'openpilot/selfdrive/car/card.py': (r'tesla_set_speed|speed_sync', [
     'self.slc_set_speed = tesla_set_speed_card.attach(self)',
     'enabled=bool((host_control_enabled or cruise_helper.tesla_set_speed and host_enabled) and',
     "if getattr(cruise_helper, 'tesla_set_speed', False):",
     'tesla_set_speed_card.apply_driver_steps(self, CS, enabled=bool(host_enabled and can_rcv_valid))',
     'tesla_set_speed_card.apply_commands(self, CS, observation, now_ns, long_active=slc_long_active, after_ns=floor_ns)',
+    'if not tesla_set_speed_card.down_only(self) or slc_target_kph(target, self.is_metric, helper.floor_kph) <= selected_kph:',
     'rule = tesla_set_speed_card.rule(self)',
+    'if (hooks.slc_match_on_engage(self, rule) and not tesla_set_speed_card.down_only(self) and',
     'tesla_set_speed_card.write_receipt(record, kind, detail)',
     'if getattr(self.CI.CC, "speed_sync", None) is not None:',
     'tesla_set_speed_card.refresh(self)']),
@@ -270,10 +275,10 @@ SHARED = {
     'tesla_screen_brake=screen_brake, tesla_cooperative=cooperative, tesla_speed_sync=speed_sync, toyota_auto_hold=toyota,',
     'prepare_speed_sync(cp, self.tesla_speed_sync)', 'prepare_speed_sync(cp, self.tesla_speed_sync)']),
   'openpilot/starpilot/speed_limits/planner_host.py': (r'tesla_set_speed', [
-    "self.command_sock = messaging.pub_sock('slcCruiseCommand') if tesla_set_speed_selected(cp) else None",
-    'if self.command_sock is not None and tesla_set_speed.active(self.params, self.cp):']),
+    'self.tesla, self.software_set = tesla_set_speed_selected(cp), software_set_supported(cp)',
+    'elif self.tesla and tesla_set_speed.active(self.params, self.cp):']),
   'openpilot/starpilot/speed_limits/runtime.py': (r'tesla_set_speed', [
-    'self.set_speed_rule = bool(self.settings.set_speed_rule and tesla_set_speed_selected(CP))']),
+    'self.set_speed_rule = bool(self.settings.set_speed_rule and (software_set or tesla_set_speed_selected(CP)))']),
 }
 
 

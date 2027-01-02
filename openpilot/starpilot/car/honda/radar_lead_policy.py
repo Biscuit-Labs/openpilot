@@ -79,6 +79,7 @@ XCP_NATIVE_GATE_NOVISION_STOPPED = True
 XCP_NATIVE_GATE_NOVISION_MIN_D_M = 15.0      # closer than this a stopped native may take the lead (real cases <= 13.5 m)
 XCP_NATIVE_GATE_NOVISION_SLOW_FRAMES = 10    # 0.5 s of v_ego history at DT_MDL
 XCP_NATIVE_GATE_NOVISION_SLOW_DV_MPS = 0.25  # v_ego drop over that window counted as slowing (0.5 m/s^2 mean)
+XCP_NATIVE_GATE_NOVISION_SLOW_MAX_V_EGO_MPS = 15.0  # at or above this, slowing down lets no far stopped native take the lead
 
 
 def _xcp_anchor_stage_kin_ok(t: dict[str, Any], *, is_locked: bool = False, coast_elapsed_s: float = 0.0) -> bool:
@@ -425,9 +426,10 @@ class LeadPolicyMixin:
     hist.append(float(self.v_ego))
 
   def _lead_policy_ego_slowing(self) -> bool:
-    """True when v_ego fell by at least NOVISION_SLOW_DV_MPS over the full history window; unknown counts as not slowing."""
+    """True when v_ego fell by at least NOVISION_SLOW_DV_MPS over the full history window; unknown counts as not slowing.
+    Always False at or above NOVISION_SLOW_MAX_V_EGO_MPS."""
     hist = getattr(self, '_gate_v_ego_hist', None)
-    if hist is None or len(hist) < hist.maxlen:
+    if hist is None or len(hist) < hist.maxlen or hist[-1] >= XCP_NATIVE_GATE_NOVISION_SLOW_MAX_V_EGO_MPS:
       return False
     return hist[0] - hist[-1] >= XCP_NATIVE_GATE_NOVISION_SLOW_DV_MPS
 

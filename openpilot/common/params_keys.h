@@ -186,6 +186,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"BlindSpotMetrics", {PERSISTENT, BOOL, "1"}},
     {"GreenLightAlert", {PERSISTENT, BOOL, "0"}},
     {"LeadDepartingAlert", {PERSISTENT, BOOL, "0"}},
+    {"SpeedSignChime", {PERSISTENT, BOOL, "1"}},
     {"LoudBlindspotAlert", {PERSISTENT, BOOL, "0"}},
     {"LoudBlindspotAlertWhenDisengaged", {PERSISTENT, BOOL, "0"}},
     {"LoudBlindspotAlertMuteAtStandstill", {PERSISTENT, BOOL, "0"}},
@@ -392,6 +393,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HidePersonalityAlerts", {PERSISTENT, BOOL, "0"}},
     {"ShowSpeedLimits", {PERSISTENT, BOOL, "1"}},
     {"SLCOnEngage", {PERSISTENT, BOOL, "0"}},
+    {"SLCSetSpeedMode", {PERSISTENT, INT, "0"}},
     {"SLCConfirmation", {PERSISTENT, INT, "0"}},
     {"SLCVisionMinimumMPH", {PERSISTENT, INT, "0"}},
     {"SLCAdvanceHigherSeconds", {PERSISTENT, INT, "0"}},
@@ -480,6 +482,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"HondaAngleLookaheadMs", {PERSISTENT, INT, "0"}},  // Steering Prediction Time (nrdr 25f309ef): Honda angle mode, absolute lateral horizon 5-400 ms step 5 for a timed action head; 0 = previous timing; read at modeld start (offroad). Was NrdrClarityAngleLookaheadMs (migrated once, honda_eps_settings)
     {"DisableSeatbeltCheck", {PERSISTENT, BOOL, "0"}},  // Night Star: card clears seatbeltUnlatched
     {"HondaEpsOverrideFollow", {PERSISTENT, BOOL, "1"}},  // angle mode: the steering target follows the wheel while the driver presses, capped hand-back after the release
+    {"HondaEpsQuickUnwind", {PERSISTENT, BOOL, "0"}},  // angle mode: quicker unwind out of a sharp turn after an override
     {"HondaMinSteerSpeed", {PERSISTENT, INT, "1"}},  // mph; angle mode sends no steering below this
     // Radar relay: a patched Bosch radar stays on and carries out openpilot's request (opendbc/car/honda/radar_relay.py)
     {"RadarRelay", {PERSISTENT, BOOL, "0"}},  // patched radar with openpilot longitudinal only; read at car start
@@ -500,6 +503,10 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     // Coast Before Braking on Honda Bosch-A longitudinal (opendbc/car/honda/bosch_longitudinal.py); read once at car start.
     // Default on; every car, the Civic and Accord included, waits until its own learner is trusted (200 HondaCoastSamples and a covered speed bin).
     {"HondaBoschCoast", {PERSISTENT, BOOL, "1"}},
+    // Coast toward a lower set speed: cap the cruise brake at the coast value while the plan's limit is the set speed (longitudinal_planner.py)
+    {"HondaCoastToSetSpeed", {PERSISTENT, BOOL, "0"}},
+    // Coast behind far cars: cap the lead candidate at the coast value while a far lead limits the plan (longitudinal_planner.py)
+    {"HondaLeadCoast", {PERSISTENT, BOOL, "0"}},
     {"HondaCoastC0", {PERSISTENT, FLOAT, "0.21"}},
     {"HondaCoastC2", {PERSISTENT, FLOAT, "5.6e-05"}},
     {"HondaCoastSamples", {PERSISTENT, INT, "0"}},

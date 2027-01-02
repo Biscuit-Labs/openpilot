@@ -15,6 +15,7 @@ DESCRIPTIONS = {
   HOLD_KEY: HOLD_DESCRIPTION,
   'GreenLightAlert': 'Chimes once when the model’s traffic-light stop prediction clears while you remain stopped.',
   'LeadDepartingAlert': 'Chimes once when the tracked vehicle ahead starts moving while you remain stopped.',
+  'SpeedSignChime': 'Chimes once for each speed limit sign the camera reads, also when the limit stays the same.',
   'DriveModeProfiles': 'Matches acceleration and deceleration profiles to the vehicle’s Eco, Normal or Sport drive mode.',
   'DriveModeAcceleration': 'Matches the acceleration profile to the vehicle’s drive mode.',
   'DriveModeDeceleration': 'Matches the deceleration profile to the vehicle’s drive mode.',
@@ -68,6 +69,8 @@ DESCRIPTIONS = {
   'lane_change:abort_blindspot': ('Cancels a lane change during its first three seconds if the target-side blind spot lights and ' +
     'alerts the driver to take control. The car may still finish the lane change, so be ready to steer back; ' +
     'signal again to retry.'),
+  'lane_change:finish_stalled': ('Above 60 mph, steers slightly more toward the new lane when a lane change you started with a nudge ' +
+    'slows down before the line. Stops when you steer or the blind spot lights. Not used with Automatic Lane Changes.'),
   'lane_change:require_cruise': ('Limits nudgeless lane changes to when factory cruise or openpilot speed control is engaged. ' +
     'With cruise off, use a wheel nudge. If cruise engages after signaling, release and reapply the signal. ' +
     'Off also allows automatic changes during lateral-only driving; lane and blindspot checks still apply.'),
@@ -143,7 +146,10 @@ DESCRIPTIONS = {
   'CurveSpeedControllerNoLead': 'Pauses curve-speed adjustments while following a lead vehicle.',
   'ShowCSCStatus': 'Shows when Curve Speed Controller is adjusting speed on the driving screen.',
   'curve_reset': 'Deletes saved cornering learning so Curve Speed Controller can learn your preferences again.',
-  'SpeedLimitController': 'Follows accepted limits plus offsets up to SET speed. Missing data uses the previous accepted limit.',
+  'SpeedLimitController': 'Follow accepted speed limits with your configured offsets.',
+  'SLCSetSpeedMode': ('Limit Only keeps your SET as a ceiling. Adjust Down Only lowers SET and leaves increases to you. ' +
+                      'Adjust Up & Down can raise SET automatically, even for a misread sign. ' +
+                      'Your manual SET holds until the next different accepted limit.'),
   'SLCVisionMinimumMPH': 'Ignores speed limits below this speed when detected by the camera. Off accepts all detected speeds.',
   'SLCOnEngage': ('Starts software cruise SET at the SLC limit plus offset. ' +
                   'A limit accepted this session remains available during data gaps. Previous-drive history does not initialize SET. ' +
@@ -198,6 +204,10 @@ DESCRIPTIONS = {
                           'acceleration more closely. Takes effect the next time the car is started.',
   'HondaBoschCoast': ("Lets the car coast with the gas off before using the brakes, with a buffer so it doesn't flip between " +
                       "gas and coasting. Honda Bosch only; on by default. Experimental: tested only in replay."),
+  'HondaCoastToSetSpeed': 'When you lower the set speed and there is no car close ahead, the car coasts down to the new speed ' +
+                          'instead of braking.',
+  'HondaLeadCoast': 'When the car ahead is far enough that lifting off is enough, the car coasts instead of braking, and ' +
+                    'brakes normally as soon as more is needed.',
   'HondaAngleLookaheadMs': ('Honda angle mode only: how far ahead (ms) the driving model\'s steering action is taken, in place of the ' +
                             'learned delay. 0 keeps the previous timing. Only models with a timed action output use it. Applies at the next start.'),
   'HondaMepsAngleMode': ("Steers by wheel angle through the EPS's own angle loop. Needs an angle-mode EPS image " +
@@ -210,6 +220,9 @@ DESCRIPTIONS = {
                                 'steer, and shows a steering fault about 2 seconds after each engage. Does nothing when the EPS firmware can be ' +
                                 'read. This setting will be removed once the firmware can be detected without comma power. Takes effect at the ' +
                                 'next car start.'),
+  'HondaEpsQuickUnwind': ('Honda Accord, angle mode, test feature: after an override below about 27 mph, the steering target returns toward ' +
+    'straight faster when the planned path has already straightened and the wheel is still turned far. ' +
+    'Off: the gentle hand-back everywhere.'),
   'HondaEpsOverrideFollow': ('Honda Accord, angle mode: below about 27 mph, once you have turned the wheel more than 10 degrees away from where ' +
                              'openpilot wants it, the steering target follows the wheel, so the EPS has nothing to pull against. ' +
                              'After you let go it eases back onto the planned path from where the wheel is. Smaller corrections ' +

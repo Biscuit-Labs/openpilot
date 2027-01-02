@@ -14,6 +14,7 @@ from openpilot.starpilot.ui.feature_settings_state import FeatureRow
 
 SEATBELT_KEY = "DisableSeatbeltCheck"
 ANGLE_MODE_KEY = "HondaMepsAngleMode"
+QUICK_UNWIND_KEY = "HondaEpsQuickUnwind"   # opendbc meps/angle_mode.QUICK_UNWIND_PARAM; CarController reads it live
 OVERRIDE_FOLLOW_KEY = "HondaEpsOverrideFollow"   # opendbc meps/angle_mode.OVERRIDE_FOLLOW_PARAM; CarController reads it live
 FORCE_ANGLE_KEY = "HondaAccordForceAngleMode"   # opendbc meps/angle_mode.FORCE_ANGLE_TEST_PARAM; read once at car start
 LOOKAHEAD_KEY = "HondaAngleLookaheadMs"   # nrdr's semantics (selfdrive/modeld/honda_angle_lookahead.py)
@@ -69,6 +70,9 @@ BOOL_ROWS = {
                       ("Off: the radar works out the gas itself, which gives smoother take-offs. On: openpilot controls the gas, as " +
                        "without Radar Relay. Braking is the same either way. Needs radar firmware v6, an older one ignores this. " +
                        "Applies at the next start.")),
+  QUICK_UNWIND_KEY: ("Quicker Unwind (Test)",
+                     ("After an override below about 27 mph, the steering target returns toward straight faster when the planned " +
+                      "path has already straightened and the wheel is still turned far. Off: the gentle hand-back everywhere.")),
   SEATBELT_KEY: ("Disable Seatbelt Check", "Allow engaging and staying engaged with the driver's seatbelt unlatched."),
 }
 # key -> (label, reason, minimum, maximum, step, unit, integer)
@@ -133,6 +137,7 @@ class NightStarFeature:
           keys.append(OVERRIDE_FOLLOW_KEY)
           if flags & int(HondaFlags.EPS_DECLARED):   # running on Force angle-based steering mode: keep the way back
             keys.append(FORCE_ANGLE_KEY)
+          keys.append(QUICK_UNWIND_KEY)
         keys.extend((ANGLE_MODE_KEY, LOOKAHEAD_KEY))
     keys.append(SEATBELT_KEY)
     return tuple(keys)

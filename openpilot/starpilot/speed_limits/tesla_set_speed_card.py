@@ -1,9 +1,4 @@
-"""Card side of the Tesla set-speed rule: the saved switch decides who owns SET, and SLC's qualified commands become
-software SET.
-
-Only a Model 3/Y selected by opendbc.car.tesla.speed_sync gets a receiver or reads the switch. Every other car has
-neither, so nothing here subscribes, reads or writes for it.
-"""
+"""Shared software SET command receiver and Tesla-specific driver controls."""
 import math
 import time
 from collections import deque
@@ -15,7 +10,7 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_MIN, slc_targe
 from openpilot.starpilot.car.tesla import set_speed
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.speed_limits import physical_actions
-from openpilot.starpilot.speed_limits.runtime_settings import PEDAL_OVERRIDE_KEY, PedalOverride
+from openpilot.starpilot.speed_limits.runtime_settings import PEDAL_OVERRIDE_KEY, PedalOverride, SetSpeedMode, software_set_supported
 
 PEDAL_HOLD = str(int(PedalOverride.SPEED_REACHED)).encode()
 
@@ -41,14 +36,30 @@ def refresh(card) -> None:
 def attach(card) -> Receiver | None:
   """Read the switch, and return the command receiver for a car where SLC may write SET, else None."""
   refresh(card)
-  if not (card.slc_transport_available and selected(card.CP)):
+  if not (card.slc_transport_available and (selected(card.CP) or software_set_supported(card.CP))):
     return None
   return Receiver(messaging.sub_sock('slcCruiseCommand', conflate=False))
 
 
 def rule(card) -> bool:
-  """SLC writes SET on this car now."""
+  """SLC writes SET on this Tesla now."""
   return bool(getattr(card, 'slc_set_speed', None) is not None and card.v_cruise_helper.tesla_set_speed)
+
+
+def software_mode(card) -> SetSpeedMode:
+  if getattr(card, 'slc_control_enabled', False) and software_set_supported(card.CP):
+    settings = getattr(card, 'slc_configuration', (False, None))[1]
+    if settings is not None:
+      return settings.set_speed_mode
+  return SetSpeedMode.LIMIT_ONLY
+
+
+def down_only(card) -> bool:
+  return software_mode(card) == SetSpeedMode.DOWN_ONLY
+
+
+def writes_set(card) -> bool:
+  return bool(card.v_cruise_helper.tesla_set_speed or software_mode(card) != SetSpeedMode.LIMIT_ONLY)
 
 
 def apply_driver_steps(card, CS, *, enabled: bool) -> None:
@@ -131,8 +142,8 @@ def apply_commands(card, CS, observation, now_ns: int, *, long_active: bool, aft
       break
     if card.slc_replay and message.valid:
       receiver.commands.append(message)
-  if not helper.tesla_set_speed:
-    receiver.commands.clear()  # the switch is off: the car owns SET
+  if not writes_set(card):
+    receiver.commands.clear()  # the switch is off: SLC does not own SET
     receiver.pedal_peak_mps = 0.
     return
   held = pedal_hold(card, CS, now_ns)
@@ -164,6 +175,8 @@ def apply_commands(card, CS, observation, now_ns: int, *, long_active: bool, aft
     applicable = physical_actions.command_applicable(
       command, state, observation, card.slc_producer_session, now_ns, previous_mps,
       long_active=long_active, button_event=driver_input)
+    if applicable and down_only(card):
+      applicable = slc_target_kph(float(command.targetMps), card.is_metric, helper.floor_kph) <= helper.v_cruise_kph
     if applicable:
       helper.apply_slc_target(float(command.targetMps), card.is_metric)
     card.slc_receipts.append(('commandApplied' if applicable else 'commandRejected', command,

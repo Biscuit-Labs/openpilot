@@ -40,9 +40,11 @@ GROSS_REL = 0.25
 
 class LinearAngle:
   """enabled: angle mode. Until the first valid linear angle it never steers, whatever build 0x6A4 reports."""
-  def __init__(self, enabled: bool, from_14a: bool = False, from_carry: bool = False):
+  def __init__(self, enabled: bool, from_14a: bool = False, from_carry: bool = False,
+               tva_map: tva_angle.TvaMap = tva_angle.MAP_A160):
     self.enabled = enabled
     self.from_14a = enabled and from_14a   # gateway car: the linear angle from 0x14A, never 0x6A2
+    self.tva_map = tva_map   # the gateway car's firmware map (meps/tva_angle.py map_for_fw)
     self.from_carry = enabled and from_carry and not from_14a   # RDX carry build: the linear angle from 0x18F pairs
     self.carry = carry_18f.Carry18F()
     self.latched = False
@@ -113,7 +115,7 @@ class LinearAngle:
       self.last_ts, self.frames_since = ts, 0
       sensors = cp.vl[MSG_14A]
       self.published_deg = float(sensors["STEER_ANGLE"])
-      linear = tva_angle.linear_deg(self.published_deg)
+      linear = tva_angle.linear_deg(self.published_deg, self.tva_map)
       self.ref_latched = linear is not None and all(sensors[f"STEER_SENSOR_STATUS_{i}"] == 1 for i in (1, 2, 3))
       if self.ref_latched:
         self.latched, self.angle_deg = True, linear

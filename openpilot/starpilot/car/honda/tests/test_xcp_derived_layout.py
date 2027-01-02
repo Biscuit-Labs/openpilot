@@ -179,9 +179,17 @@ def test_auto_finish_stores_candidate_and_runs_parked_check(tmp_path, monkeypatc
   tool._auto_derive_layout(survey, radar_fw=FW, xcp=X(), backup_dir=tmp_path, auto_info=info)
   assert dl.status(FW, tmp_path) == "candidate" and info["parked_check"]["ok"] and enabled == [1]
 
-  # fail: a bank that is not there -> rejected_parked, toggles untouched
+  # nothing in view: stays a candidate for the drive check
+  empty = X()
+  empty.read_ram = lambda addr, n: bytes(n)
+  (tmp_path / dl.SUBDIR / f"{FW}.json").unlink()
+  enabled.clear()
+  tool._auto_derive_layout(survey, radar_fw=FW, xcp=empty, backup_dir=tmp_path, auto_info={})
+  assert dl.status(FW, tmp_path) == "candidate" and enabled == [1]
+
+  # fail: not a bank -> rejected_parked, toggles untouched
   bad = X()
-  bad.read_ram = lambda addr, n: bytes(n)
+  bad.read_ram = lambda addr, n: b"\xff" * n
   (tmp_path / dl.SUBDIR / f"{FW}.json").unlink()
   enabled.clear()
   tool._auto_derive_layout(survey, radar_fw=FW, xcp=bad, backup_dir=tmp_path, auto_info={})
@@ -193,6 +201,39 @@ def test_auto_finish_stores_candidate_and_runs_parked_check(tmp_path, monkeypatc
   tool._auto_derive_layout({"reconstructed": {**RECONSTRUCTED, "status": "low_confidence"}, "pages": PAGES},
                            radar_fw=FW, xcp=bad, backup_dir=tmp_path, auto_info={})
   assert not (tmp_path / dl.SUBDIR / f"{FW}.json").exists()
+
+
+@pytest.mark.parametrize("reason", ["no_stable_slot", "unstable_slots", "kin_out_of_range", "read_failure"])
+def test_real_parked_failures_stay_rejected(tmp_path, reason):
+  dl.write_candidate(FW, RECONSTRUCTED, PAGES, tmp_path)
+  dl.record_parked_result(FW, {"ok": False, "reason": reason}, tmp_path)
+  assert dl.status(FW, tmp_path) == "rejected_parked" and dl.load_usable(FW, tmp_path) is None
+
+
+def test_old_no_live_slot_rejection_recovers_and_can_verify(tmp_path):
+  dl.write_candidate(FW, RECONSTRUCTED, PAGES, tmp_path)
+  dl.set_status(FW, dl.REJECTED_PARKED, tmp_path, parked_check={"ok": False, "reason": "no_live_slot"})
+  assert json.loads(dl.layout_path(FW, tmp_path).read_text())["status"] == "rejected_parked"
+  assert dl.load_usable(FW, tmp_path) is not None
+  for drive in ("a", "b"):
+    v = dl.DriveVerifier(FW, tmp_path, drive_id=drive)
+    _drive(v, 310)
+    v.flush()
+  assert json.loads(dl.layout_path(FW, tmp_path).read_text())["status"] == "verified"
+
+
+def test_ui_reports_when_drives_find_no_xcp_targets(tmp_path):
+  v = _candidate(tmp_path)
+  _drive(v, 310, lead=None, xcp=None)
+  _drive(v, 310, lead=(80.0, 0.0), xcp=None, t0=2000.0)
+  v.flush()
+  assert "Verifying" in _nn(dl.ui_message(FW, tmp_path))
+  _drive(v, 310, xcp=None, t0=3000.0)
+  v.flush()
+  assert "found no targets in 5 min" in _nn(dl.ui_message(FW, tmp_path)) and dl.status(FW, tmp_path) == "candidate"
+  _drive(v, 70, t0=4000.0)
+  v.flush()
+  assert "Verifying" in _nn(dl.ui_message(FW, tmp_path))
 
 
 def test_ram_read_window_is_enforced():

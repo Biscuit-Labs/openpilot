@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 import json
@@ -21,7 +21,11 @@ from openpilot.starpilot.models.receipt import logged_model_load
 from openpilot.starpilot.models.status import ModelVariant
 
 
-MAX_ANALYSIS_SECONDS = 30.0
+# A parked device with its screen off runs on the four small cores only, so a drive of several hours takes minutes.
+SECONDS_PER_SEGMENT = 14.0
+MIN_ANALYSIS_SECONDS = 60.0
+MAX_ANALYSIS_SECONDS = 1800.0
+TIMED_OUT = 'Analysis took too long'
 MAX_PAIR_SECONDS = 1.0
 MAX_SPEED_MPS = 70.0
 # Route bytes are processed one bounded segment at a time, never concatenated.
@@ -124,62 +128,71 @@ def _closed_source(root: Path, segment_name: str, expected: dict, allowed: Calla
       os.close(fd)
 
 
+def _segments(root: Path | int, allowed: Callable[[], bool]) -> Iterator[tuple[str, str]]:
+  """Walk the drive folder once, yielding the route and folder name of each segment."""
+  with os.scandir(root) as entries:
+    for count, entry in enumerate(entries, 1):
+      if not allowed():
+        raise _Incomplete('Analysis cancelled')
+      if count > MAX_ROOT_ENTRIES:
+        raise _Incomplete('Route inventory is incomplete')
+      matched = SEGMENT_NAME.fullmatch(entry.name)
+      if matched is not None:
+        yield matched.group('route').replace('_', '|'), entry.name
+
+
 def _route_names(root: Path, route_id: str, allowed: Callable[[], bool]) -> set[str]:
-  names: set[str] = set()
   try:
-    with os.scandir(root) as entries:
-      for count, entry in enumerate(entries, 1):
-        if not allowed():
-          raise _Incomplete('Analysis cancelled')
-        if count > MAX_ROOT_ENTRIES:
-          raise _Incomplete('Route inventory is incomplete')
-        matched = SEGMENT_NAME.fullmatch(entry.name)
-        if matched is not None and matched.group('route').replace('_', '|') == route_id:
-          names.add(entry.name)
+    return {name for route, name in _segments(root, allowed) if route == route_id}
   except OSError as error:
     raise _Incomplete('Route directory is unavailable') from error
-  return names
 
 
-def recording_inventory(root: Path, route_id: str, allowed: Callable[[], bool]) -> dict[str, tuple]:
+def route_listing(root: Path, allowed: Callable[[], bool]) -> dict[str, list[str]]:
+  """The segment folder names of every route, for one scan over many routes."""
+  listing: dict[str, list[str]] = {}
+  try:
+    for route, name in _segments(root, allowed):
+      listing.setdefault(route, []).append(name)
+  except OSError as error:
+    raise _Incomplete('Route directory is unavailable') from error
+  return listing
+
+
+def recording_inventory(root: Path, route_id: str, allowed: Callable[[], bool], names: Iterable[str] | None = None) -> dict[str, tuple]:
   """Snapshot source and lock metadata, including tails omitted by DriveHistory.
 
   Open directories without following links. An abandoned logger lock remains
   evidence of unavailable recording; this reader never removes or overrides it.
+  names comes from this scan's route_listing; without it the folder is walked again.
   """
   inventory = {}
   try:
     root_fd = os.open(root, DIR_FLAGS)
     try:
       root_info = os.fstat(root_fd)
-      with os.scandir(root_fd) as entries:
-        for count, entry in enumerate(entries, 1):
-          if not allowed():
-            raise _Incomplete('Analysis cancelled')
-          if count > MAX_ROOT_ENTRIES:
-            raise _Incomplete('Route inventory is incomplete')
-          matched = SEGMENT_NAME.fullmatch(entry.name)
-          if matched is None or matched.group('route').replace('_', '|') != route_id:
-            continue
-          segment_fd = os.open(entry.name, DIR_FLAGS, dir_fd=root_fd)
-          try:
-            segment_info = os.fstat(segment_fd)
-            sources = []
-            with os.scandir(segment_fd) as files:
-              for file_count, source in enumerate(files, 1):
-                if not allowed():
-                  raise _Incomplete('Analysis cancelled')
-                if file_count > MAX_SEGMENT_ENTRIES:
-                  raise _Incomplete('Route inventory is incomplete')
-                if source.name in LOGS or source.name.endswith('.lock'):
-                  info = source.stat(follow_symlinks=False)
-                  sources.append((source.name, info.st_mode, _revision(info)))
-            current = os.stat(entry.name, dir_fd=root_fd, follow_symlinks=False)
-            if not stat.S_ISDIR(current.st_mode) or (current.st_dev, current.st_ino) != (segment_info.st_dev, segment_info.st_ino):
-              raise _Incomplete('Route source changed')
-            inventory[entry.name] = (int(matched.group('number')), (segment_info.st_dev, segment_info.st_ino), tuple(sorted(sources)))
-          finally:
-            os.close(segment_fd)
+      if names is None:
+        names = [name for route, name in _segments(root_fd, allowed) if route == route_id]
+      for name in names:
+        segment_fd = os.open(name, DIR_FLAGS, dir_fd=root_fd)
+        try:
+          segment_info = os.fstat(segment_fd)
+          sources = []
+          with os.scandir(segment_fd) as files:
+            for file_count, source in enumerate(files, 1):
+              if not allowed():
+                raise _Incomplete('Analysis cancelled')
+              if file_count > MAX_SEGMENT_ENTRIES:
+                raise _Incomplete('Route inventory is incomplete')
+              if source.name in LOGS or source.name.endswith('.lock'):
+                info = source.stat(follow_symlinks=False)
+                sources.append((source.name, info.st_mode, _revision(info)))
+          current = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+          if not stat.S_ISDIR(current.st_mode) or (current.st_dev, current.st_ino) != (segment_info.st_dev, segment_info.st_ino):
+            raise _Incomplete('Route source changed')
+          inventory[name] = (int(name.rsplit('--', 1)[1]), (segment_info.st_dev, segment_info.st_ino), tuple(sorted(sources)))
+        finally:
+          os.close(segment_fd)
       current = os.stat(root, follow_symlinks=False)
       if not stat.S_ISDIR(current.st_mode) or (current.st_dev, current.st_ino) != (root_info.st_dev, root_info.st_ino):
         raise _Incomplete('Route source changed')
@@ -322,7 +335,7 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
             'distractedMoments': None, 'unresponsiveMoments': None,
             'complete': False, 'partial': False, 'reason': None, 'segmentCount': 0, 'analysisVersion': ANALYSIS_VERSION}
   segment_count = len(route.get('segments', [])) if isinstance(route, dict) else 0
-  deadline = time.monotonic() + min(120.0, max(60.0, segment_count * 14.0))
+  deadline = time.monotonic() + min(MAX_ANALYSIS_SECONDS, max(MIN_ANALYSIS_SECONDS, segment_count * SECONDS_PER_SEGMENT))
   def allowed() -> bool:
     if time.monotonic() > deadline:
       return False
@@ -546,7 +559,7 @@ def analyze_route(root: Path, route: dict, *, permitted: Callable[[], bool], pre
       result['reason'] = 'Recorded portion only; final segment unreadable' if omitted_tail else 'End of route was not recorded'
     return result
   except (_Incomplete, LocalLogUnavailable, LogDecodeError, OSError, ValueError) as error:
-    result['reason'] = str(error) or 'Route analysis unavailable'
+    result['reason'] = TIMED_OUT if time.monotonic() > deadline else str(error) or 'Route analysis unavailable'
     if (not prefer_rlog and result['reason'] in ('Route samples are missing or gapped', 'Route has no observed duration', 'End of route was not recorded') and
         isinstance(route, dict) and route.get('segments') and
         all(segment.get('files', {}).get('rlog') is True for segment in route['segments']) and permitted()):

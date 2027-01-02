@@ -12,6 +12,7 @@ honda_tva_linear_of), and the status comes from stock frames (meps/stock_status.
 The ',' angle-loop firmware (39990-TVA,A16x / A34x, test_accord_angle_loop.py) is a different EPS law with its own path: these
 tests also check that the two never mix. Same harness as the RDX (test_rdx_angle_mode.Car): the real CarInterface / CarController /
 packer, every 0xE4 through panda's own safety code (libsafety, hondaBosch with the angle bit and profile 8)."""
+import dataclasses
 import json
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from opendbc.car.honda.meps import tva_angle
 from opendbc.car.honda.meps.linear_angle import SEND_FRAMES, STALE_FRAMES
 from opendbc.car.honda.steer_ratio import ACCORD_ANGLE_LOOP_STEER_RATIO
 from opendbc.car.honda.meps import stock_status
+from opendbc.car.honda.meps.modified_eps import DEFAULT_SETTINGS
 from opendbc.car.honda.tests.test_modified_eps import params as _params
 from opendbc.car.honda.tests.test_rdx_angle_mode import DRIVE, SAFETY, Car as _ProfileCar, request
 from opendbc.car.honda.values import CAR, HondaFlags, HondaSafetyFlags, MODIFIED_EPS_FW, is_accord_eps_angle_loop_fw, is_angle_image
@@ -286,7 +288,7 @@ def test_sender_at_its_clamp_passes_panda(alpha_long, v, sign):
     assert ok, (v, i, target)
     car.wheel = target
   assert request(dat) and dat[2] == DRIVE
-  assert abs(target) > 0.98 * min(lim, abs(desired))
+  assert abs(target) > 0.98 * min(lim, abs(desired), cam.RACK_TARGET_MAX_DEG)
   assert abs(target) <= vm_angle_limit(max(v - 1., 1.), PROFILE) + 0.1
 
 
@@ -298,7 +300,7 @@ def test_standstill_below_min_steer_speed_is_standby():
     assert ok and not request(dat), i
 
 
-@pytest.mark.parametrize("v", [2.2, 10., 20.])
+@pytest.mark.parametrize("v", [2.2, 4.9, 5.5, 6.5, 8., 10., 11.5, 20.])
 def test_sender_through_an_override_passes_panda(v):
   car = Car(accord(), v=v)
   plan = 0.5 * vm_angle_limit(v, PROFILE)
@@ -313,6 +315,51 @@ def test_sender_through_an_override_passes_panda(v):
     tg.append(target)
   assert set(b2[21:]) == {DRIVE}   # DRIVE through the press: the EPS owns the override law
   assert tg[399] == pytest.approx(plan, abs=0.06) and target == pytest.approx(plan, abs=0.06)
+
+
+@pytest.mark.parametrize("light", [0, 100])
+@pytest.mark.parametrize("v,held,plan", [(2.7, 340., 250.), (2.2, 460., 520.), (4.1, 249., 120.), (6.0, 150., -60.), (9.0, 60., 45.), (11.5, 50., 0.)])
+def test_release_in_a_turn_passes_panda(v, held, plan, light):
+  """The wheel springs back at 400 deg/s after the hand, the EPS brings it to the target again; light: frames with 0.7 Nm left on the wheel."""
+  held = min(held, 0.95 * vm_angle_limit(v, PROFILE))
+  car = Car(accord(), v=v, wheel=0.5 * held)
+  car.ci.CC.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, override_follow=True)})()
+  followed = 0
+  for i in range(800):
+    pressed = 150 <= i < 300
+    if pressed:
+      car.wheel = min(car.wheel + 3.5, held)
+    elif 300 <= i < 340 + light:
+      car.wheel = max(car.wheel - (4.0 if i >= 300 + light else 0.5), 0.3 * held)
+    else:
+      car.wheel += min(max(0.2 * (car.ci.CC.angle_sender.out_angle - car.wheel), -3.0), 3.0)
+    _, _, ok, target = car.step(True, plan, pressed=pressed, torque=3000. if pressed else 700. if 300 <= i < 300 + light else 0.)
+    assert ok, (v, i, target, car.wheel)
+    followed += car.ci.CC.angle_sender.follow_open and not pressed
+  assert plan < 0.75 * held or followed > 10   # with the plan further into the turn the follow outlasted the press
+  assert target == pytest.approx(min(plan, cam.RACK_TARGET_MAX_DEG), abs=1.5)
+
+
+@pytest.mark.parametrize("thrown", [10., 25., 60.])
+@pytest.mark.parametrize("v,held,plan", [(2.7, 340., 150.), (2.2, 460., 200.), (4.1, 249., 60.), (6.0, 150., -60.), (9.0, 60., 10.)])
+def test_wheel_thrown_outward_after_a_release_passes_panda(v, held, plan, thrown):
+  """The wheel springs back after the hand, the EPS's first push throws it outward again, then it goes to the target."""
+  held = min(held, 0.8 * vm_angle_limit(v, PROFILE))
+  car = Car(accord(), v=v, wheel=0.5 * held)
+  car.ci.CC.modified_eps_settings = type("S", (), {"current": lambda self: dataclasses.replace(DEFAULT_SETTINGS, override_follow=True)})()
+  for i in range(700):
+    pressed = 150 <= i < 300
+    if pressed:
+      car.wheel = min(car.wheel + 3.5, held)
+    elif 300 <= i < 325:
+      car.wheel = max(car.wheel - 4.0, 0.6 * held)
+    elif 325 <= i < 340:
+      car.wheel = min(car.wheel + thrown / 15., 0.95 * vm_angle_limit(v, PROFILE))
+    elif i >= 340:
+      car.wheel += min(max(0.2 * (car.ci.CC.angle_sender.out_angle - car.wheel), -3.0), 3.0)
+    _, _, ok, target = car.step(True, plan, pressed=pressed, torque=3000. if pressed else 0.)
+    assert ok, (v, i, target, car.wheel)
+  assert target == pytest.approx(plan, abs=1.5)
 
 
 def test_waits_for_the_wheel_inside_the_limit():
